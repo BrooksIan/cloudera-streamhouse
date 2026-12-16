@@ -95,6 +95,20 @@ body {
   white-space: nowrap;
 }
 
+/* Camera-detail frame fallback when the proxy/upstream fails */
+.img-error {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 160px;
+  border: 1px dashed var(--panel-edge);
+  border-radius: 4px;
+  color: var(--text-dim);
+  font-size: 11px;
+  text-align: center;
+  padding: 12px;
+}
+
 .agent-card {
   border: 1px solid var(--panel-edge);
   border-radius: 6px;

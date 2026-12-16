@@ -78,7 +78,11 @@ export function App() {
         </div>
         {selectedCamera && (
           <aside className="detail">
-            <CameraDetail camera={selectedCamera} onClose={() => setSelected(null)} />
+            <CameraDetail
+              camera={selectedCamera}
+              onClose={() => setSelected(null)}
+              serverTime={snapshot?.serverTime}
+            />
           </aside>
         )}
         <aside className="feed">
