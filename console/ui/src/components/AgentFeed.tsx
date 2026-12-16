@@ -6,11 +6,18 @@ const KIND_LABEL: Record<string, string> = {
   "camera-dead": "CAMERA DEAD",
   "camera-stale": "FRAME STALE",
   "infrastructure-fault": "INFRA FAULT · MULTI-DOMAIN",
+  "dock-rebalance": "DOCK REBALANCE · CITIZEN MOBILITY",
 };
 
 function evidenceSummary(evidenceJson: string): string {
   try {
-    const ev = JSON.parse(evidenceJson) as { staleness_ms?: number; freshness_sla_ms?: number };
+    const ev = JSON.parse(evidenceJson) as {
+      staleness_ms?: number; freshness_sla_ms?: number;
+      bikes?: number; empty_docks?: number; total_docks?: number;
+    };
+    if (ev.bikes !== undefined && ev.total_docks !== undefined) {
+      return `${ev.bikes} bikes · ${ev.empty_docks} free of ${ev.total_docks} docks`;
+    }
     if (ev.staleness_ms === undefined || ev.staleness_ms === null) return "capture timestamp missing";
     return `stale by ${Math.max(0, Math.round(ev.staleness_ms / 60_000))} min vs ${Math.round((ev.freshness_sla_ms ?? 0) / 60_000)} min SLA`;
   } catch {

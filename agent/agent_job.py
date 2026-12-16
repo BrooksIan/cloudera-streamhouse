@@ -66,6 +66,32 @@ CONTEXT_ROW = Types.ROW_NAMED(
 )
 
 
+def apply_context_write(bstate, value):
+    """Shared broadcast-state writer: value = (domain, key, payload).
+    Tombstoned disruptions (active false) and recovered transit lines leave
+    their dicts entirely; only disrupted lines are kept for correlation."""
+    try:
+        payload = json.loads(value[2]) if value[2] else None
+    except (TypeError, ValueError):
+        return
+    if value[0] == "disruption":
+        merged = dict(bstate.get("disruptions") or {})
+        if payload and payload.get("active", False):
+            merged[value[1]] = payload
+        else:
+            merged.pop(value[1], None)
+        bstate.put("disruptions", merged)
+    elif value[0] == "transit":
+        merged = dict(bstate.get("transit") or {})
+        if payload and payload.get("disrupted", False):
+            merged[value[1]] = payload
+        else:
+            merged.pop(value[1], None)
+        bstate.put("transit", merged)
+    elif value[0] in ("weather", "air") and payload:
+        bstate.put(value[0], payload)
+
+
 class BreachDetector(KeyedBroadcastProcessFunction):
     """Keyed by camera_id; throttles breach actions per camera.
 
@@ -87,25 +113,11 @@ class BreachDetector(KeyedBroadcastProcessFunction):
         # "disruptions" key: PyFlink's read-only broadcast state has no
         # key enumeration, so per-id keys would be unreadable here.
         disruptions = list((bstate.get("disruptions") or {}).values())
-        return disruptions, bstate.get("weather"), bstate.get("air")
+        transit = list((bstate.get("transit") or {}).values())
+        return disruptions, bstate.get("weather"), bstate.get("air"), transit
 
     def process_broadcast_element(self, value, ctx):
-        # value = (domain, key, payload); tombstoned disruptions (active
-        # false) leave the disruption dict entirely.
-        bstate = ctx.get_broadcast_state(self.CONTEXT_DESCRIPTOR)
-        try:
-            payload = json.loads(value[2]) if value[2] else None
-        except (TypeError, ValueError):
-            return
-        if value[0] == "disruption":
-            merged = dict(bstate.get("disruptions") or {})
-            if payload and payload.get("active", False):
-                merged[value[1]] = payload
-            else:
-                merged.pop(value[1], None)
-            bstate.put("disruptions", merged)
-        elif value[0] in ("weather", "air") and payload:
-            bstate.put(value[0], payload)
+        apply_context_write(ctx.get_broadcast_state(self.CONTEXT_DESCRIPTOR), value)
 
     def process_element(self, value, ctx):
         ev = {
@@ -125,7 +137,7 @@ class BreachDetector(KeyedBroadcastProcessFunction):
             return
         evidence = detector.evidence(
             ev["available"], ev["capture_ts"], ev["ingested_at"], stale, SLA_MS)
-        disruptions, weather, air = self._context(ctx)
+        disruptions, weather, air, _transit = self._context(ctx)
         kind, evidence, override = fusion.correlate(
             kind, evidence, camera_lat, camera_lon, disruptions, weather, air)
         recommendation = (mistral.draft_with_mistral(kind, evidence)
@@ -138,6 +150,67 @@ class BreachDetector(KeyedBroadcastProcessFunction):
             recommendation,
         )
         self.state.update(detector.next_state(kind, now_ms, prev))
+        yield Row8(action)
+
+
+# --- Citizen mobility: dock rebalancing pipeline ---------------------------
+
+DOCK_ROW = Types.ROW_NAMED(
+    ["dock_id", "common_name", "lat", "lon", "bikes", "empty_docks",
+     "total_docks", "installed", "ingested_at"],
+    # This PyFlink build refuses the legacy Types.BIG_INT bridge to a SQL
+    # BIGINT column (ValidationException in to_append_stream), so the counts
+    # are read as DOUBLE and re-int'd in DockDetector.process_element.
+    [Types.STRING(), Types.STRING(), Types.DOUBLE(), Types.DOUBLE(),
+     Types.DOUBLE(), Types.DOUBLE(), Types.DOUBLE(), Types.BOOLEAN(), Types.STRING()],
+)
+
+
+class DockDetector(KeyedBroadcastProcessFunction):
+    """Keyed by dock_id; raises rebalance actions when a dock hits an
+    extreme (empty / full), enriched with why-now context from the same
+    broadcast city context the camera detector consumes."""
+
+    CONTEXT_DESCRIPTOR = BreachDetector.CONTEXT_DESCRIPTOR
+
+    def open(self, ctx):
+        self.state = ctx.get_state(ValueStateDescriptor("dupe", Types.PICKLED_BYTE_ARRAY()))
+
+    def process_broadcast_element(self, value, ctx):
+        # Shared broadcast stream: both detectors apply the same idempotent
+        # write, so each keeps its own read-side view up to date.
+        apply_context_write(ctx.get_broadcast_state(self.CONTEXT_DESCRIPTOR), value)
+
+    def _context(self, ctx):
+        return BreachDetector._context(self, ctx)
+
+    def process_element(self, value, ctx):
+        dock = value.as_dict()
+        # Counts arrive as DOUBLE (see DOCK_ROW); downstream evidence and
+        # classify_dock expect ints.
+        for field in ("bikes", "empty_docks", "total_docks"):
+            if dock.get(field) is not None:
+                dock[field] = int(dock[field])
+        now_ms = time.time() * 1000
+        dock_state = detector.classify_dock(dock.get("bikes"), dock.get("empty_docks"))
+        prev = self.state.value()
+        _disruptions, weather, _air, transit = self._context(ctx)
+        disrupted = [t for t in transit if t.get("disrupted", False)]
+        correlation = detector.dock_correlation(dock_state, disrupted, weather)
+        if not detector.dock_should_emit(
+                prev, dock_state, correlation is not None, now_ms, RE_EMIT_MS):
+            self.state.update(detector.dock_next_state(dock_state, now_ms, prev))
+            return
+        evidence = detector.dock_evidence(dock)
+        if correlation:
+            evidence["correlation"] = correlation
+        action = detector.make_action(
+            dock["dock_id"], dock["common_name"], detector.KIND_DOCK_REBALANCE, evidence,
+            datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
+            f"dock-{uuid.uuid4().hex[:12]}",
+            detector.dock_recommendation(dock_state, evidence, correlation),
+        )
+        self.state.update(detector.dock_next_state(dock_state, now_ms, prev))
         yield Row8(action)
 
 
@@ -235,6 +308,31 @@ def build(env: StreamExecutionEnvironment):
         )""")
 
     t_env.execute_sql(f"""
+        CREATE TABLE context_docks (
+          dock_id STRING, common_name STRING, lat DOUBLE, lon DOUBLE,
+          bikes BIGINT, empty_docks BIGINT, total_docks BIGINT,
+          installed BOOLEAN, ingested_at STRING
+        ) WITH (
+          'connector'='kafka', 'topic'='city.bikes',
+          'properties.bootstrap.servers'='{brokers}',
+          'properties.group.id'='flink-agent-context-docks',
+          'scan.startup.mode'='earliest-offset',
+          'format'='json', 'json.ignore-parse-errors'='true'
+        )""")
+
+    t_env.execute_sql(f"""
+        CREATE TABLE context_transit (
+          line_id STRING, line_name STRING, mode STRING, status STRING,
+          reason STRING, disrupted BOOLEAN, ingested_at STRING
+        ) WITH (
+          'connector'='kafka', 'topic'='city.transit',
+          'properties.bootstrap.servers'='{brokers}',
+          'properties.group.id'='flink-agent-context-transit',
+          'scan.startup.mode'='earliest-offset',
+          'format'='json', 'json.ignore-parse-errors'='true'
+        )""")
+
+    t_env.execute_sql(f"""
         CREATE TABLE agent_actions (
           action_id STRING, camera_id STRING, common_name STRING, kind STRING,
           evidence STRING, recommendation STRING, status STRING, updated_ts STRING
@@ -295,6 +393,12 @@ def build(env: StreamExecutionEnvironment):
         Types.ROW_NAMED(
             ["location", "forecast_band", "forecast_summary", "updated_at"],
             [Types.STRING(), Types.STRING(), Types.STRING(), Types.STRING()]))
+    transit_rows = t_env.to_append_stream(t_env.sql_query(
+        "SELECT line_id, line_name, mode, status, reason, disrupted, ingested_at FROM context_transit"),
+        Types.ROW_NAMED(
+            ["line_id", "line_name", "mode", "status", "reason", "disrupted", "ingested_at"],
+            [Types.STRING(), Types.STRING(), Types.STRING(), Types.STRING(),
+             Types.STRING(), Types.BOOLEAN(), Types.STRING()]))
 
     context = disruption_rows.map(
         lambda r: Row("disruption", str(r[0]), json.dumps(r.as_dict())),
@@ -302,7 +406,9 @@ def build(env: StreamExecutionEnvironment):
         weather_rows.map(lambda r: Row("weather", str(r[0]), json.dumps(r.as_dict())),
                          output_type=CONTEXT_ROW)).union(
         air_rows.map(lambda r: Row("air", str(r[0]), json.dumps(r.as_dict())),
-                     output_type=CONTEXT_ROW))
+                     output_type=CONTEXT_ROW)).union(
+        transit_rows.map(lambda r: Row("transit", str(r[0]), json.dumps(r.as_dict())),
+                         output_type=CONTEXT_ROW))
 
     context_descriptor = BreachDetector.CONTEXT_DESCRIPTOR
     actions = (obs_stream
@@ -311,6 +417,19 @@ def build(env: StreamExecutionEnvironment):
                .process(BreachDetector(), output_type=ACTION_ROW))
     # ROW_NAMED output types carry their field names; the Table derives them.
     actions_table = t_env.from_data_stream(actions)
+
+    # Pipeline C: dock occupancy -> extreme detection -> rebalance actions.
+    docks_table = t_env.from_data_stream(
+        t_env.to_append_stream(
+            t_env.sql_query(
+                "SELECT dock_id, common_name, lat, lon, "
+                "CAST(bikes AS DOUBLE) AS bikes, CAST(empty_docks AS DOUBLE) AS empty_docks, "
+                "CAST(total_docks AS DOUBLE) AS total_docks, installed, ingested_at "
+                "FROM context_docks"),
+            DOCK_ROW)
+        .key_by(lambda r: r[0])
+        .connect(context.broadcast(context_descriptor))
+        .process(DockDetector(), output_type=ACTION_ROW))
 
     # Pipeline B: control decisions -> executed/rejected records + audit
     control = t_env.sql_query(
@@ -332,6 +451,7 @@ def build(env: StreamExecutionEnvironment):
     # exhausts the task slots — attach everything to a single StatementSet.
     statement = t_env.create_statement_set()
     statement.add_insert("default_catalog.default_database.agent_actions", actions_table)
+    statement.add_insert("default_catalog.default_database.agent_actions", docks_table)
     statement.add_insert("default_catalog.default_database.agent_actions",
                          t_env.from_data_stream(actions_out))
     statement.add_insert("default_catalog.default_database.agent_audit",

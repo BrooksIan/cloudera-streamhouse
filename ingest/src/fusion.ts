@@ -52,6 +52,98 @@ export interface AirEvent {
   updated_at: string;
 }
 
+// --- Citizen mobility domains: cycle-hire docks + transit line status -----
+
+interface TfLBikePoint {
+  id?: string;
+  commonName?: string;
+  lat?: number;
+  lon?: number;
+  additionalProperties?: { key?: string; value?: string }[];
+}
+
+export interface BikeDockEvent {
+  dock_id: string;
+  common_name: string;
+  lat: number | null;
+  lon: number | null;
+  bikes: number | null;
+  empty_docks: number | null;
+  total_docks: number | null;
+  installed: boolean;
+  ingested_at: string;
+}
+
+interface TfLLineStatus {
+  id?: string;
+  name?: string;
+  modeName?: string;
+  lineStatuses?: {
+    statusSeverity?: number;
+    statusSeverityDescription?: string;
+    reason?: string;
+  }[];
+}
+
+export interface TransitLineEvent {
+  line_id: string;
+  line_name: string;
+  mode: string;
+  status: string;
+  reason: string | null;
+  disrupted: boolean;
+  ingested_at: string;
+}
+
+export function transformBikeDocks(
+  raw: TfLBikePoint[],
+  ingestedAt: Date = new Date(),
+): BikeDockEvent[] {
+  return raw
+    .filter((b) => b.id)
+    .map((b) => {
+      const props = new Map(
+        (b.additionalProperties ?? []).map((p) => [p.key ?? "", p.value ?? ""]),
+      );
+      const num = (key: string): number | null => {
+        const v = Number(props.get(key));
+        return Number.isFinite(v) ? v : null;
+      };
+      return {
+        dock_id: b.id!,
+        common_name: b.commonName ?? b.id!,
+        lat: typeof b.lat === "number" ? b.lat : null,
+        lon: typeof b.lon === "number" ? b.lon : null,
+        bikes: num("NbBikes"),
+        empty_docks: num("NbEmptyDocks"),
+        total_docks: num("NbDocks"),
+        installed: props.get("Installed") === "true",
+        ingested_at: ingestedAt.toISOString(),
+      };
+    });
+}
+
+export function transformTransitLines(
+  raw: TfLLineStatus[],
+  ingestedAt: Date = new Date(),
+): TransitLineEvent[] {
+  return raw
+    .filter((l) => l.id && l.lineStatuses && l.lineStatuses.length > 0)
+    .map((l) => {
+      const status = l.lineStatuses![0];
+      const description = status.statusSeverityDescription ?? "Unknown";
+      return {
+        line_id: l.id!,
+        line_name: l.name ?? l.id!,
+        mode: l.modeName ?? "unknown",
+        status: description,
+        reason: status.reason ?? null,
+        disrupted: description !== "Good Service",
+        ingested_at: ingestedAt.toISOString(),
+      };
+    });
+}
+
 /** "[-0.15332,51.504823]" -> {lon, lat} (TfL writes geo order lon,lat). */
 export function parsePoint(point: string | undefined): { lat: number | null; lon: number | null } {
   if (!point) return { lat: null, lon: null };
@@ -155,6 +247,11 @@ const weatherUrl = () =>
   process.env.WEATHER_URL ??
   "https://api.open-meteo.com/v1/forecast?latitude=51.507&longitude=-0.105&current=temperature_2m,precipitation,wind_speed_10m";
 const airUrl = () => process.env.TFL_AIR_URL ?? "https://api.tfl.gov.uk/AirQuality";
+const bikesUrl = () =>
+  process.env.TFL_BIKES_URL ?? "https://api.tfl.gov.uk/BikePoint";
+const transitUrl = () =>
+  process.env.TFL_TRANSIT_URL ??
+  "https://api.tfl.gov.uk/Line/Mode/tube,overground,dlr,elizabeth-line,bus/Status";
 
 async function fetchJson<T>(url: string): Promise<T> {
   const response = await fetch(url, {
@@ -169,10 +266,12 @@ async function fetchJson<T>(url: string): Promise<T> {
  *  a single feed failing must not stop the others (the correlation agent
  *  degrades gracefully on missing domains). */
 export async function pollFusion(produce: (records: { topic: string; key: string; value: unknown }[]) => Promise<void>): Promise<void> {
-  const [disruptions, weather, air] = await Promise.allSettled([
+  const [disruptions, weather, air, bikes, transit] = await Promise.allSettled([
     fetchJson<TfLDisruption[]>(disruptionsUrl()),
     fetchJson<Parameters<typeof transformWeather>[0]>(weatherUrl()),
     fetchJson<TfLAirForecast>(airUrl()),
+    fetchJson<TfLBikePoint[]>(bikesUrl()),
+    fetchJson<TfLLineStatus[]>(transitUrl()),
   ]);
 
   const records: { topic: string; key: string; value: unknown }[] = [];
@@ -191,6 +290,24 @@ export async function pollFusion(produce: (records: { topic: string; key: string
     records.push({ topic: "city.air", key: "london", value: transformAir(air.value) });
   } else {
     console.error(`[fusion] air fetch failed: ${air.reason}`);
+  }
+  // Array feeds: a malformed (non-array) response counts as a failed feed,
+  // not a crash — the whole point of per-domain fault isolation.
+  if (bikes.status === "fulfilled" && Array.isArray(bikes.value)) {
+    const events = transformBikeDocks(bikes.value);
+    records.push(...events.map((e) => ({ topic: "city.bikes", key: e.dock_id, value: e })));
+  } else if (bikes.status === "rejected") {
+    console.error(`[fusion] bikes fetch failed: ${bikes.reason}`);
+  } else {
+    console.error("[fusion] bikes feed malformed (non-array response)");
+  }
+  if (transit.status === "fulfilled" && Array.isArray(transit.value)) {
+    const events = transformTransitLines(transit.value);
+    records.push(...events.map((e) => ({ topic: "city.transit", key: e.line_id, value: e })));
+  } else if (transit.status === "rejected") {
+    console.error(`[fusion] transit fetch failed: ${transit.reason}`);
+  } else {
+    console.error("[fusion] transit feed malformed (non-array response)");
   }
   await produce(records);
 }

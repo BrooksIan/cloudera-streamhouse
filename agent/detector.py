@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 KIND_OK = "ok"
 KIND_STALE = "camera-stale"
 KIND_DEAD = "camera-dead"
+KIND_DOCK_REBALANCE = "dock-rebalance"
 
 
 def parse_ts(value: str | None) -> datetime | None:
@@ -92,3 +93,95 @@ def make_action(camera_id: str, common_name: str, kind: str, ev: dict,
         "status": "PENDING_APPROVAL",
         "updated_ts": now_iso,
     }
+
+
+# --- Citizen mobility: cycle-hire dock rebalancing -------------------------
+
+def classify_dock(bikes: int | None, empty_docks: int | None) -> str:
+    """Dock extremes are the actionable states: nothing to take, nowhere to
+    leave. Anything in between is business as usual."""
+    if bikes is None or empty_docks is None:
+        return KIND_OK
+    if bikes == 0:
+        return "dock-empty"
+    if empty_docks == 0:
+        return "dock-full"
+    return KIND_OK
+
+
+def dock_evidence(dock: dict) -> dict:
+    return {
+        "dock_id": dock.get("dock_id"),
+        "bikes": dock.get("bikes"),
+        "empty_docks": dock.get("empty_docks"),
+        "total_docks": dock.get("total_docks"),
+    }
+
+
+def dock_correlation(
+    dock_state: str,
+    disrupted_lines: list[dict],
+    weather: dict | None,
+) -> dict | None:
+    """Why-now context for a dock extreme. A dock running empty while the
+    tube line it feeds is suspended (riders divert to bikes) or in heavy
+    rain (returns dry up, hires drop) is the rebalancing story."""
+    if not disrupted_lines and not adverse_weather_like(weather):
+        return None
+    return {
+        "disrupted_lines": [
+            {"line_id": l.get("line_id"), "line_name": l.get("line_name"), "status": l.get("status")}
+            for l in disrupted_lines[:3]
+        ],
+        "weather": weather,
+    }
+
+
+def adverse_weather_like(weather: dict | None) -> bool:
+    """Docks care about the same thresholds as street works."""
+    if not weather:
+        return False
+    return ((weather.get("precipitation_mm") or 0) >= 1.0
+            or (weather.get("wind_kph") or 0) >= 40.0)
+
+
+def dock_should_emit(prev: dict | None, dock_state: str, correlated: bool,
+                     now_ms: float, re_emit_ms: float) -> bool:
+    """Emit on entering an extreme state; re-emit a persistent extreme only
+    when there is why-now context (disrupted lines / adverse weather)."""
+    if dock_state == KIND_OK:
+        return False
+    if prev is None or prev.get("dock_state") != dock_state:
+        return True
+    return correlated and (now_ms - prev.get("emit_ms", 0)) > re_emit_ms
+
+
+def dock_next_state(dock_state: str, now_ms: float, prev: dict | None) -> dict:
+    return {
+        "dock_state": dock_state,
+        "emit_ms": now_ms if dock_state != KIND_OK else (prev or {}).get("emit_ms", 0),
+    }
+
+
+def dock_recommendation(dock_state: str, ev: dict, correlation: dict | None) -> str:
+    name = ev.get("dock_id", "dock")
+    if dock_state == "dock-empty":
+        base = (f"Dock {name} has NO bikes available. Rebalance: move bikes in "
+                f"from surplus docks nearby.")
+    else:
+        base = (f"Dock {name} is FULL (no free docks). Rebalance: move bikes out "
+                f"so returning riders can dock.")
+    if correlation:
+        lines = ", ".join(l["line_name"] for l in correlation["disrupted_lines"])
+        bits = []
+        if lines:
+            bits.append(f"disrupted transit nearby ({lines}) is diverting riders")
+        wx = correlation.get("weather")
+        if wx:
+            if (wx.get("precipitation_mm") or 0) >= 1.0:
+                bits.append("heavy rain is suppressing hires and slowing returns")
+            elif (wx.get("wind_kph") or 0) >= 40.0:
+                bits.append("strong winds are suppressing hires")
+        if bits:
+            base += " Why now: " + " and ".join(bits) + "."
+    return base

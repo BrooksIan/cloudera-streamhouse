@@ -19,7 +19,9 @@ import type {
   CameraState,
   CameraView,
   CityAir,
+  CityBikeDock,
   CityDisruption,
+  CityTransitLine,
   CityWeather,
   FleetStats,
   StateSnapshot,
@@ -32,6 +34,8 @@ const STATE_TOPIC = "camera_state";
 const DISRUPTIONS_TOPIC = "city_disruption_state";
 const WEATHER_TOPIC = "city_weather_state";
 const AIR_TOPIC = "city_air_state";
+const BIKES_TOPIC = "city_bike_state";
+const TRANSIT_TOPIC = "city_transit_state";
 const AGENT_ACTIONS_TOPIC = "agent.actions";
 const AGENT_CONTROL_TOPIC = "agent.control";
 /** Freshness SLA: a camera is "fresh" while its capture is younger than this. */
@@ -43,6 +47,8 @@ const agentActions = new Map<string, AgentAction>();
 const cityDisruptions = new Map<string, CityDisruption>();
 let cityWeather: CityWeather | null = null;
 let cityAir: CityAir | null = null;
+const cityBikes = new Map<string, CityBikeDock>();
+const cityTransit = new Map<string, CityTransitLine>();
 let controlProducer: { send(args: { topic: string; messages: { key: string; value: string }[] }): Promise<unknown> } | null = null;
 /**
  * HITL enforcement switch. Enforced (default): actions wait at the gate for a
@@ -96,25 +102,36 @@ async function startConsumer(): Promise<void> {
       await consumer.subscribe({ topic: DISRUPTIONS_TOPIC, fromBeginning: true });
       await consumer.subscribe({ topic: WEATHER_TOPIC, fromBeginning: true });
       await consumer.subscribe({ topic: AIR_TOPIC, fromBeginning: true });
+      await consumer.subscribe({ topic: BIKES_TOPIC, fromBeginning: true });
+      await consumer.subscribe({ topic: TRANSIT_TOPIC, fromBeginning: true });
       await consumer.run({
         eachMessage: async ({ topic, message }) => {
           if (!message.value) return;
           try {
-            if (topic === DISRUPTIONS_TOPIC || topic === WEATHER_TOPIC || topic === AIR_TOPIC) {
-              // City-domain upsert topics: the key carries disruption_id or
-              // location (value.fields-include = EXCEPT_KEY).
+            if (
+              topic === DISRUPTIONS_TOPIC || topic === WEATHER_TOPIC || topic === AIR_TOPIC ||
+              topic === BIKES_TOPIC || topic === TRANSIT_TOPIC
+            ) {
+              // City-domain upsert topics: the key carries disruption_id,
+              // location, dock_id or line_id (value.fields-include = EXCEPT_KEY).
               const key = message.key
-                ? (JSON.parse(message.key.toString()) as { disruption_id?: string; location?: string })
+                ? (JSON.parse(message.key.toString()) as {
+                    disruption_id?: string; location?: string; dock_id?: string; line_id?: string;
+                  })
                 : undefined;
-              const id = key?.disruption_id ?? key?.location;
+              const id = key?.disruption_id ?? key?.location ?? key?.dock_id ?? key?.line_id;
               if (!id) return;
               const value = JSON.parse(message.value.toString());
               if (topic === DISRUPTIONS_TOPIC) {
                 cityDisruptions.set(id, { ...(value as CityDisruption), disruption_id: id });
               } else if (topic === WEATHER_TOPIC) {
                 cityWeather = { ...(value as CityWeather), location: id };
-              } else {
+              } else if (topic === AIR_TOPIC) {
                 cityAir = { ...(value as CityAir), location: id };
+              } else if (topic === BIKES_TOPIC) {
+                cityBikes.set(id, { ...(value as CityBikeDock), dock_id: id });
+              } else {
+                cityTransit.set(id, { ...(value as CityTransitLine), line_id: id });
               }
               return;
             }
@@ -229,6 +246,8 @@ function snapshot(): StateSnapshot {
     disruptions: [...cityDisruptions.values()].filter((d) => d.active),
     weather: cityWeather,
     air: cityAir,
+    bikes: [...cityBikes.values()],
+    transit: [...cityTransit.values()],
   };
 }
 

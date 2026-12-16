@@ -168,6 +168,85 @@ CREATE TABLE air_source (
   'json.ignore-parse-errors' = 'true'
 );
 
+-- Citizen-mobility domains: cycle-hire dock occupancy and transit line status.
+CREATE TABLE bike_docks_state (
+  dock_id STRING,
+  common_name STRING,
+  lat DOUBLE,
+  lon DOUBLE,
+  bikes BIGINT,
+  empty_docks BIGINT,
+  total_docks BIGINT,
+  installed BOOLEAN,
+  ingested_at TIMESTAMP_LTZ(3),
+  PRIMARY KEY (dock_id) NOT ENFORCED
+) WITH (
+  'connector' = 'upsert-kafka',
+  'topic' = 'city_bike_state',
+  'properties.bootstrap.servers' = 'kafka:9092',
+  'key.format' = 'json',
+  'value.format' = 'json',
+  'value.fields-include' = 'EXCEPT_KEY'
+);
+
+CREATE TABLE bike_docks_source (
+  dock_id STRING,
+  common_name STRING,
+  lat DOUBLE,
+  lon DOUBLE,
+  bikes BIGINT,
+  empty_docks BIGINT,
+  total_docks BIGINT,
+  installed BOOLEAN,
+  ingested_at TIMESTAMP_LTZ(3)
+) WITH (
+  'connector' = 'kafka',
+  'topic' = 'city.bikes',
+  'properties.bootstrap.servers' = 'kafka:9092',
+  'properties.group.id' = 'flink-current-state-bikes',
+  'scan.startup.mode' = 'earliest-offset',
+  'format' = 'json',
+  'json.timestamp-format.standard' = 'ISO-8601',
+  'json.ignore-parse-errors' = 'true'
+);
+
+CREATE TABLE transit_state (
+  line_id STRING,
+  line_name STRING,
+  mode STRING,
+  status STRING,
+  reason STRING,
+  disrupted BOOLEAN,
+  ingested_at TIMESTAMP_LTZ(3),
+  PRIMARY KEY (line_id) NOT ENFORCED
+) WITH (
+  'connector' = 'upsert-kafka',
+  'topic' = 'city_transit_state',
+  'properties.bootstrap.servers' = 'kafka:9092',
+  'key.format' = 'json',
+  'value.format' = 'json',
+  'value.fields-include' = 'EXCEPT_KEY'
+);
+
+CREATE TABLE transit_source (
+  line_id STRING,
+  line_name STRING,
+  mode STRING,
+  status STRING,
+  reason STRING,
+  disrupted BOOLEAN,
+  ingested_at TIMESTAMP_LTZ(3)
+) WITH (
+  'connector' = 'kafka',
+  'topic' = 'city.transit',
+  'properties.bootstrap.servers' = 'kafka:9092',
+  'properties.group.id' = 'flink-current-state-transit',
+  'scan.startup.mode' = 'earliest-offset',
+  'format' = 'json',
+  'json.timestamp-format.standard' = 'ISO-8601',
+  'json.ignore-parse-errors' = 'true'
+);
+
 
 
 -- Current-state sinks: all four run as ONE statement-set job;
@@ -207,6 +286,24 @@ FROM (
   SELECT *,
          ROW_NUMBER() OVER (PARTITION BY location ORDER BY updated_at DESC) AS rn
   FROM air_source
+)
+WHERE rn = 1;
+
+INSERT INTO bike_docks_state
+SELECT dock_id, common_name, lat, lon, bikes, empty_docks, total_docks, installed, ingested_at
+FROM (
+  SELECT *,
+         ROW_NUMBER() OVER (PARTITION BY dock_id ORDER BY ingested_at DESC) AS rn
+  FROM bike_docks_source
+)
+WHERE rn = 1;
+
+INSERT INTO transit_state
+SELECT line_id, line_name, mode, status, reason, disrupted, ingested_at
+FROM (
+  SELECT *,
+         ROW_NUMBER() OVER (PARTITION BY line_id ORDER BY ingested_at DESC) AS rn
+  FROM transit_source
 )
 WHERE rn = 1;
 

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef } from "react";
 import maplibregl, { type Map as MapLibreMap } from "maplibre-gl";
-import type { CameraView, CityDisruption } from "@streamhouse/types";
+import type { CameraView, CityBikeDock, CityDisruption } from "@streamhouse/types";
 
 const STATE_COLOR: Record<CameraView["freshness"], string> = {
   fresh: "#3fb96f",
@@ -12,6 +12,16 @@ const SEVERITY_COLOR: Record<string, string> = {
   Serious: "#e05555",
   Severe: "#e05555",
 };
+
+/** Dock occupancy color: empty/full = red (can't take/leave a bike). */
+function dockColor(dock: CityBikeDock): string {
+  if (!dock.installed || dock.total_docks === null || dock.bikes === null) return "#7d8b9a";
+  if (dock.bikes === 0) return "#e05555";
+  if (dock.empty_docks === 0) return "#e05555";
+  const occupancy = dock.bikes / Math.max(1, dock.total_docks);
+  if (occupancy <= 0.15 || occupancy >= 0.85) return "#e0a83a";
+  return "#4da3ff";
+}
 
 // OpenFreeMap Liberty: proper city detail (streets, boroughs, POIs), free,
 // no token. Camera dots overlay the TLRN road network they sit on.
@@ -27,6 +37,7 @@ export function MapPanel({
   disruptions,
   focusFault,
   focusWorkzones,
+  bikes,
 }: {
   cameras: CameraView[];
   onSelect: (cameraId: string) => void;
@@ -44,6 +55,8 @@ export function MapPanel({
   /** Correlated work sites for the focused fault event; drawn as labeled
    *  red zone rings and included in the fly-to framing. */
   focusWorkzones?: CityDisruption[];
+  /** Citizen mobility: cycle-hire dock occupancy. */
+  bikes?: CityBikeDock[];
 }) {
   const container = useRef<HTMLDivElement>(null);
   const mapRef = useRef<MapLibreMap | null>(null);
@@ -145,6 +158,19 @@ export function MapPanel({
           "text-halo-width": 1.5,
         },
       });
+      // Citizen mobility: cycle-hire docks, colored by occupancy state.
+      map.addSource("bike-docks", { type: "geojson", data: emptyCollection() });
+      map.addLayer({
+        id: "bike-dock-marks",
+        type: "circle",
+        source: "bike-docks",
+        paint: {
+          "circle-radius": 3,
+          "circle-color": ["get", "color"],
+          "circle-stroke-width": 0.5,
+          "circle-stroke-color": "#0b0f14",
+        },
+      });
       map.on("click", "camera-dots", (event) => {
         const id = event.features?.[0]?.properties?.camera_id;
         if (typeof id === "string") onSelect(id);
@@ -243,6 +269,27 @@ export function MapPanel({
       (source as maplibregl.GeoJSONSource).setData(disruptionGeojson as never);
     }
   }, [disruptionGeojson]);
+
+  const bikeGeojson = useMemo(
+    () => ({
+      type: "FeatureCollection" as const,
+      features: (bikes ?? [])
+        .filter((d) => d.lat !== null && d.lon !== null)
+        .map((d) => ({
+          type: "Feature" as const,
+          geometry: { type: "Point" as const, coordinates: [d.lon!, d.lat!] },
+          properties: { dock_id: d.dock_id, color: dockColor(d) },
+        })),
+    }),
+    [bikes],
+  );
+
+  useEffect(() => {
+    const source = mapRef.current?.getSource("bike-docks");
+    if (source && "setData" in source) {
+      (source as maplibregl.GeoJSONSource).setData(bikeGeojson as never);
+    }
+  }, [bikeGeojson]);
 
   // Fly to and mark the focused camera (agent-card click → map location).
   useEffect(() => {

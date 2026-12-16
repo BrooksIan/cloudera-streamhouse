@@ -87,6 +87,29 @@ export function App() {
         <span className="context-chip" title="Active TfL road disruptions in the current-state store">
           DISRUPTIONS {snapshot ? snapshot.disruptions.length : "…"}
         </span>
+        <span
+          className="context-chip"
+          title={
+            snapshot?.transit.filter((l) => l.disrupted).map((l) => `${l.line_name}: ${l.status}`).join(" · ") ||
+            "Transit line status from the current-state store"
+          }
+        >
+          TRANSIT{" "}
+          {snapshot
+            ? snapshot.transit.filter((l) => l.disrupted).length > 0
+              ? `${snapshot.transit.filter((l) => l.disrupted).length} DISRUPTED`
+              : "OK"
+            : "…"}
+        </span>
+        <span
+          className="context-chip"
+          title="Cycle-hire docks with no bikes (red) or no free docks (red), amber = near extremes"
+        >
+          DOCKS{" "}
+          {snapshot
+            ? `${snapshot.bikes.filter((b) => b.bikes !== null && (b.bikes === 0 || b.empty_docks === 0)).length} EXTREME / ${snapshot.bikes.length}`
+            : "…"}
+        </span>
         <span className="sla-clock">
           SLA: fresh ≤ {snapshot ? Math.round(snapshot.freshnessSlaMs / 60_000) : 10} min
         </span>
@@ -102,6 +125,7 @@ export function App() {
             disruptions={snapshot?.disruptions ?? []}
             focusFault={selectedKind === "infrastructure-fault"}
             focusWorkzones={focusWorkzones}
+            bikes={snapshot?.bikes ?? []}
           />
         </div>
         {selectedCamera && (

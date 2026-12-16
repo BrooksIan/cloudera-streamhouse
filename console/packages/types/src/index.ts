@@ -70,6 +70,30 @@ export interface CityAir {
   updated_at: string;
 }
 
+/** Cycle-hire dock current state (live occupancy). */
+export interface CityBikeDock {
+  dock_id: string;
+  common_name: string;
+  lat: number | null;
+  lon: number | null;
+  bikes: number | null;
+  empty_docks: number | null;
+  total_docks: number | null;
+  installed: boolean;
+  ingested_at: string;
+}
+
+/** Transit line current status (tube/overground/DLR/Elizabeth/bus). */
+export interface CityTransitLine {
+  line_id: string;
+  line_name: string;
+  mode: string;
+  status: string;
+  reason: string | null;
+  disrupted: boolean;
+  ingested_at: string;
+}
+
 export interface StateSnapshot {
   cameras: CameraView[];
   stats: FleetStats;
@@ -78,6 +102,8 @@ export interface StateSnapshot {
   disruptions: CityDisruption[];
   weather: CityWeather | null;
   air: CityAir | null;
+  bikes: CityBikeDock[];
+  transit: CityTransitLine[];
 }
 
 /** UI-facing camera with derived freshness state. */

@@ -5,7 +5,9 @@ import {
   pollFusion,
   tombstonesFor,
   transformAir,
+  transformBikeDocks,
   transformDisruptions,
+  transformTransitLines,
   transformWeather,
 } from "../src/fusion.js";
 
@@ -69,6 +71,63 @@ test("transformAir takes the current forecast band", () => {
     forecast_summary: null,
     updated_at: a.updated_at,
   });
+});
+
+test("transformBikeDocks reads occupancy from additionalProperties", () => {
+  const docks = transformBikeDocks([
+    {
+      id: "BikePoints_1",
+      commonName: "River Street , Clerkenwell",
+      lat: 51.529,
+      lon: -0.11,
+      additionalProperties: [
+        { key: "NbBikes", value: "12" },
+        { key: "NbEmptyDocks", value: "3" },
+        { key: "NbDocks", value: "15" },
+        { key: "Installed", value: "true" },
+      ],
+    },
+    { id: undefined }, // dropped
+  ]);
+  assert.equal(docks.length, 1);
+  const d = docks[0];
+  assert.equal(d.dock_id, "BikePoints_1");
+  assert.equal(d.bikes, 12);
+  assert.equal(d.empty_docks, 3);
+  assert.equal(d.total_docks, 15);
+  assert.equal(d.installed, true);
+  assert.equal(d.lat, 51.529);
+});
+
+test("transformTransitLines flags non-Good-Service lines as disrupted", () => {
+  const lines = transformTransitLines([
+    {
+      id: "victoria",
+      name: "Victoria",
+      modeName: "tube",
+      lineStatuses: [
+        {
+          statusSeverity: 6,
+          statusSeverityDescription: "Minor Delays",
+          reason: "Signal failure at Brixton",
+        },
+      ],
+    },
+    {
+      id: "central",
+      name: "Central",
+      modeName: "tube",
+      lineStatuses: [{ statusSeverity: 10, statusSeverityDescription: "Good Service" }],
+    },
+    { id: undefined }, // dropped
+  ]);
+  assert.equal(lines.length, 2);
+  const victoria = lines.find((l) => l.line_id === "victoria")!;
+  assert.equal(victoria.status, "Minor Delays");
+  assert.equal(victoria.disrupted, true);
+  assert.equal(victoria.reason, "Signal failure at Brixton");
+  const central = lines.find((l) => l.line_id === "central")!;
+  assert.equal(central.disrupted, false);
 });
 
 test("pollFusion produces per-domain records and survives a failing feed", async () => {
