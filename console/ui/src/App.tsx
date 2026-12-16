@@ -6,6 +6,9 @@ import { FreshnessStrip } from "./components/FreshnessStrip";
 import { AgentFeed } from "./components/AgentFeed";
 import { useConsoleState } from "./api";
 
+/** Max pulsing rings on the map: the N most-stale pending breaches. */
+const MAP_PENDING_CAP = 25;
+
 export function App() {
   const { snapshot, agentActions, hitlEnforced } = useConsoleState();
   const [selected, setSelected] = useState<string | null>(null);
@@ -15,10 +18,22 @@ export function App() {
     [snapshot, selected],
   );
 
-  const pendingCameraIds = useMemo(
-    () => agentActions.filter((a) => a.status === "PENDING_APPROVAL").map((a) => a.camera_id),
-    [agentActions],
-  );
+  // Ring only the worst breaches: full backlog (~186 cameras) drowns the map.
+  // Rank by staleness from the action's evidence bag, dead first.
+  const pendingCameraIds = useMemo(() => {
+    const staleness = (evidence: string): number => {
+      try {
+        return JSON.parse(evidence).staleness_ms ?? -1;
+      } catch {
+        return -1;
+      }
+    };
+    return agentActions
+      .filter((a) => a.status === "PENDING_APPROVAL")
+      .sort((a, b) => staleness(b.evidence) - staleness(a.evidence))
+      .slice(0, MAP_PENDING_CAP)
+      .map((a) => a.camera_id);
+  }, [agentActions]);
 
   return (
     <>
