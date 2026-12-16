@@ -100,6 +100,9 @@ export interface AgentAction {
   status: AgentActionStatus;
   updated_ts: string;
   outcome?: string;
+  /** BFF-side: a newer action for the same camera+kind replaced this one;
+   *  decisions should go to the replacement. */
+  superseded_by?: string;
 }
 
 /** Payload of the BFF's /api/agent-events and SSE "agent" frames. */

@@ -18,22 +18,33 @@ export function App() {
     [snapshot, selected],
   );
 
-  // Ring only the worst breaches: full backlog (~186 cameras) drowns the map.
-  // Rank by staleness from the action's evidence bag, dead first.
+  // Ring only cameras that BOTH have an open decision AND are currently
+  // breaching: rank by the camera's live staleness (not the frozen evidence
+  // staleness), so a recovered camera drops out of the rings while its
+  // action still waits in the feed. Superseded duplicates never ring, and
+  // the newest action per camera+kind stands for the camera.
   const pendingCameraIds = useMemo(() => {
-    const staleness = (evidence: string): number => {
-      try {
-        return JSON.parse(evidence).staleness_ms ?? -1;
-      } catch {
-        return -1;
-      }
-    };
-    return agentActions
-      .filter((a) => a.status === "PENDING_APPROVAL")
-      .sort((a, b) => staleness(b.evidence) - staleness(a.evidence))
-      .slice(0, MAP_PENDING_CAP)
-      .map((a) => a.camera_id);
-  }, [agentActions]);
+    if (!snapshot) return [];
+    const byId = new Map(snapshot.cameras.map((c) => [c.camera_id, c]));
+    const newest = new Map<string, AgentAction>();
+    for (const a of agentActions) {
+      if (a.status !== "PENDING_APPROVAL" || a.superseded_by) continue;
+      const key = `${a.camera_id}|${a.kind}`;
+      const current = newest.get(key);
+      if (!current || a.updated_ts > current.updated_ts) newest.set(key, a);
+    }
+    const seen = new Set<string>();
+    const ranked: { id: string; age: number }[] = [];
+    for (const action of newest.values()) {
+      if (seen.has(action.camera_id)) continue;
+      seen.add(action.camera_id);
+      const camera = byId.get(action.camera_id);
+      if (!camera || camera.freshness === "fresh") continue;
+      ranked.push({ id: action.camera_id, age: camera.ageMs ?? Number.MAX_SAFE_INTEGER });
+    }
+    ranked.sort((a, b) => b.age - a.age);
+    return ranked.slice(0, MAP_PENDING_CAP).map((r) => r.id);
+  }, [agentActions, snapshot]);
 
   return (
     <>

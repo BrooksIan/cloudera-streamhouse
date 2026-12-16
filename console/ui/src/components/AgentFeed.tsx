@@ -42,9 +42,14 @@ function AgentCard({ action, onLocate }: { action: AgentAction; onLocate: (camer
       </button>
       <div className="evidence">{evidenceSummary(action.evidence)}</div>
       <div className="recommendation">{action.recommendation}</div>
-      <div className={`status ${action.status}`}>{action.status}</div>
+      <div className={`status ${action.status}`}>
+        {action.superseded_by ? "SUPERSEDED" : action.status}
+      </div>
+      {action.superseded_by && (
+        <div className="evidence">decide on action {action.superseded_by.slice(0, 12)}…</div>
+      )}
       {action.outcome && <div className="evidence">{action.outcome}</div>}
-      {action.status === "PENDING_APPROVAL" && (
+      {action.status === "PENDING_APPROVAL" && !action.superseded_by && (
         <div className="actions">
           <button disabled={busy} onClick={() => gate("APPROVED")}>Approve</button>
           <button className="ghost" disabled={busy} onClick={() => gate("REJECTED")}>Reject</button>

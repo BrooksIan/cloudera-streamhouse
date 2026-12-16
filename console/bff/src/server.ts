@@ -125,9 +125,28 @@ async function startConsumer(): Promise<void> {
               const existing = agentActions.get(action.action_id);
               if (!existing || existing.updated_ts <= action.updated_ts) {
                 agentActions.set(action.action_id, action);
+                if (action.status === "PENDING_APPROVAL") {
+                  // Supersede: an older pending action for the same
+                  // camera+kind is replaced by this arrival — one camera,
+                  // one live decision. In-memory only; the stream history
+                  // stays untouched.
+                  for (const other of agentActions.values()) {
+                    if (
+                      other.action_id !== action.action_id &&
+                      other.camera_id === action.camera_id &&
+                      other.kind === action.kind &&
+                      other.status === "PENDING_APPROVAL" &&
+                      other.updated_ts < action.updated_ts
+                    ) {
+                      other.superseded_by = action.action_id;
+                    }
+                  }
+                }
                 // Gate off: auto-approve arrivals so the executor runs them
                 // without a human decision (audited under AUTO_ACTOR).
-                if (!hitlEnforced && action.status === "PENDING_APPROVAL") {
+                // Superseded actions are skipped — only the live decision
+                // executes.
+                if (!hitlEnforced && action.status === "PENDING_APPROVAL" && !action.superseded_by) {
                   void publishDecision(action, "APPROVED", AUTO_ACTOR).catch((error) =>
                     console.error(`[hitl] auto-approve failed: ${String(error).slice(0, 120)}`));
                 }
@@ -258,6 +277,11 @@ app.put("/api/hitl", (req, res) => {
 app.post("/api/agent-actions/:id/decision", async (req, res) => {
   const action = agentActions.get(req.params.id);
   if (!action) return res.status(404).json({ error: "unknown action" });
+  if (action.superseded_by) {
+    return res.status(409).json({
+      error: `superseded by ${action.superseded_by} — decide on the newest action for this camera`,
+    });
+  }
   if (action.status !== "PENDING_APPROVAL") {
     return res.status(409).json({ error: `action already ${action.status}` });
   }
