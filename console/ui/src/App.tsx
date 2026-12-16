@@ -15,16 +15,29 @@ export function App() {
   // Kind of the agent event that focused the map (null when the map itself
   // was clicked) — drives the red fault ring.
   const [selectedKind, setSelectedKind] = useState<string | null>(null);
+  // Correlated works references from the focused event's evidence; the map
+  // rings and frames them next to the camera.
+  const [selectedCorrelations, setSelectedCorrelations] = useState<string[]>([]);
   // Stable identity: MapPanel's init effect depends on onSelect, and a fresh
   // inline closure per render would tear the map down on every SSE push.
   const selectFromMap = useCallback((cameraId: string) => {
     setSelected(cameraId);
     setSelectedKind(null);
+    setSelectedCorrelations([]);
   }, []);
-  const locateFromFeed = useCallback((cameraId: string, kind?: string) => {
+  const locateFromFeed = useCallback((cameraId: string, kind?: string, correlations?: string[]) => {
     setSelected(cameraId);
     setSelectedKind(kind ?? null);
+    setSelectedCorrelations(correlations ?? []);
   }, []);
+
+  // Correlated work sites for the focused event: full disruption records
+  // (with coordinates) joined against the live fusion domain.
+  const focusWorkzones = useMemo(() => {
+    if (selectedCorrelations.length === 0 || !snapshot) return [];
+    const ids = new Set(selectedCorrelations);
+    return snapshot.disruptions.filter((d) => ids.has(d.disruption_id));
+  }, [selectedCorrelations, snapshot]);
 
   const selectedCamera: CameraView | null = useMemo(
     () => snapshot?.cameras.find((c) => c.camera_id === selected) ?? null,
@@ -88,6 +101,7 @@ export function App() {
             pendingCameraIds={pendingCameraIds}
             disruptions={snapshot?.disruptions ?? []}
             focusFault={selectedKind === "infrastructure-fault"}
+            focusWorkzones={focusWorkzones}
           />
         </div>
         {selectedCamera && (

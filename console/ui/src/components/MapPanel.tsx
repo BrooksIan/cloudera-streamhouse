@@ -26,6 +26,7 @@ export function MapPanel({
   pendingCameraIds,
   disruptions,
   focusFault,
+  focusWorkzones,
 }: {
   cameras: CameraView[];
   onSelect: (cameraId: string) => void;
@@ -40,12 +41,16 @@ export function MapPanel({
   /** Focused event is a correlated infrastructure fault — the focus ring
    *  turns red and pulses to read as "fault site", not "looking at". */
   focusFault?: boolean;
+  /** Correlated work sites for the focused fault event; drawn as labeled
+   *  red zone rings and included in the fly-to framing. */
+  focusWorkzones?: CityDisruption[];
 }) {
   const container = useRef<HTMLDivElement>(null);
   const mapRef = useRef<MapLibreMap | null>(null);
   const rafRef = useRef(0);
   const focusFaultRef = useRef(false);
   focusFaultRef.current = Boolean(focusFault);
+  const lastFocusSigRef = useRef("");
 
   useEffect(() => {
     if (!container.current || mapRef.current) return;
@@ -107,6 +112,37 @@ export function MapPanel({
           "circle-opacity": 0.25,
           "circle-stroke-width": 1.5,
           "circle-stroke-color": ["get", "color"],
+        },
+      });
+      // Work zones correlated with the focused fault event: filled red zones
+      // with the works reference as a label.
+      map.addSource("workzone", { type: "geojson", data: emptyCollection() });
+      map.addLayer({
+        id: "workzone-ring",
+        type: "circle",
+        source: "workzone",
+        paint: {
+          "circle-radius": 18,
+          "circle-color": "#e05555",
+          "circle-opacity": 0.18,
+          "circle-stroke-width": 2.5,
+          "circle-stroke-color": "#e05555",
+        },
+      });
+      map.addLayer({
+        id: "workzone-label",
+        type: "symbol",
+        source: "workzone",
+        layout: {
+          "text-field": ["get", "disruption_id"],
+          "text-font": ["Noto Sans Regular"],
+          "text-size": 10,
+          "text-offset": [0, 2.2],
+        },
+        paint: {
+          "text-color": "#e05555",
+          "text-halo-color": "#0b0f14",
+          "text-halo-width": 1.5,
         },
       });
       map.on("click", "camera-dots", (event) => {
@@ -214,8 +250,23 @@ export function MapPanel({
     if (!map) return;
     const focusSource = map.getSource("focus");
     if (!focusSource || !("setData" in focusSource)) return;
+    const workzoneSource = map.getSource("workzone");
+    const workzoneFeatures = (focusWorkzones ?? [])
+      .filter((w) => w.lat !== null && w.lon !== null)
+      .map((w) => ({
+        type: "Feature" as const,
+        geometry: { type: "Point" as const, coordinates: [w.lon!, w.lat!] },
+        properties: { disruption_id: w.disruption_id },
+      }));
+    if (workzoneSource && "setData" in workzoneSource) {
+      (workzoneSource as maplibregl.GeoJSONSource).setData({
+        type: "FeatureCollection",
+        features: workzoneFeatures,
+      } as never);
+    }
     if (!focusCamera || focusCamera.lat === null || focusCamera.lon === null) {
       (focusSource as maplibregl.GeoJSONSource).setData(emptyCollection());
+      lastFocusSigRef.current = "";
       return;
     }
     (focusSource as maplibregl.GeoJSONSource).setData({
@@ -232,13 +283,31 @@ export function MapPanel({
       "circle-stroke-color",
       focusFault ? "#e05555" : "#4da3ff",
     );
-    map.flyTo({
-      center: [focusCamera.lon, focusCamera.lat],
-      zoom: 14,
-      speed: 1.2,
-      essential: true,
-    });
-  }, [focusCamera]);
+    // Re-frame only when the focused target actually changed — never on
+    // every snapshot push, or panning away would be impossible.
+    const sig = `${focusCamera.camera_id}:${workzoneFeatures.map((f) => f.properties.disruption_id).join(",")}`;
+    const changed = sig !== lastFocusSigRef.current;
+    lastFocusSigRef.current = sig;
+    if (!changed) return;
+    if (workzoneFeatures.length > 0) {
+      const bounds = new maplibregl.LngLatBounds(
+        [focusCamera.lon, focusCamera.lat],
+        [focusCamera.lon, focusCamera.lat],
+      );
+      for (const f of workzoneFeatures) {
+        const [lon, lat] = f.geometry.coordinates;
+        bounds.extend([lon, lat]);
+      }
+      map.fitBounds(bounds, { padding: 100, maxZoom: 15, duration: 1500 });
+    } else {
+      map.flyTo({
+        center: [focusCamera.lon, focusCamera.lat],
+        zoom: 14,
+        speed: 1.2,
+        essential: true,
+      });
+    }
+  }, [focusCamera, focusFault, focusWorkzones]);
 
   return <div ref={container} className="maplibregl-map" aria-label="Camera current-state map" />;
 }

@@ -23,10 +23,23 @@ function AgentCard({
   onLocate,
 }: {
   action: AgentAction;
-  onLocate: (cameraId: string, kind?: string) => void;
+  onLocate: (cameraId: string, kind?: string, correlations?: string[]) => void;
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  /** Works references from the evidence bag, so the map can ring the zones. */
+  const correlate = (): string[] => {
+    try {
+      const parsed = JSON.parse(action.evidence) as {
+        correlation?: { disruptions?: { disruption_id: string }[] };
+      };
+      return (parsed.correlation?.disruptions ?? []).map((d) => d.disruption_id);
+    } catch {
+      return [];
+    }
+  };
+  const locate = () => onLocate(action.camera_id, action.kind, correlate());
 
   const gate = async (decision: "APPROVED" | "REJECTED") => {
     setBusy(true);
@@ -37,14 +50,14 @@ function AgentCard({
   };
 
   return (
-    <div className="agent-card" onClick={() => onLocate(action.camera_id, action.kind)}>
+    <div className="agent-card" onClick={locate}>
       <div className="kind">{KIND_LABEL[action.kind] ?? action.kind}</div>
       <button
         className="camera locate"
         title="Locate on map"
         onClick={(e) => {
           e.stopPropagation();
-          onLocate(action.camera_id, action.kind);
+          locate();
         }}
       >
         {action.common_name} ⌖
@@ -106,7 +119,7 @@ export function AgentFeed({
   hitlEnforced,
 }: {
   actions: AgentAction[];
-  onLocate: (cameraId: string, kind?: string) => void;
+  onLocate: (cameraId: string, kind?: string, correlations?: string[]) => void;
   hitlEnforced: boolean;
 }) {
   return (
