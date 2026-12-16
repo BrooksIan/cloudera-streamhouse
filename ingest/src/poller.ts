@@ -1,0 +1,140 @@
+/**
+ * Streamhouse ingest: poll the TfL JamCam API on an interval and produce
+ * observation + fleet-health events to Kafka.
+ *
+ * This stands in for the NiFi flow of the reference architecture for the
+ * local Phase 1 stack; the event schema is the same one NiFi will emit.
+ */
+
+import { Kafka, type Producer } from "kafkajs";
+import { transformPlaces, type TfLPlace } from "./transform.js";
+
+const BROKERS = (process.env.KAFKA_BROKERS ?? "localhost:9092").split(",");
+const OBSERVATIONS_TOPIC = "jamcam.observations";
+const HEALTH_TOPIC = "jamcam.health";
+const POLL_INTERVAL_MS = Number(process.env.POLL_INTERVAL_MS ?? 60_000);
+const API_URL =
+  process.env.TFL_JAMCAM_URL ?? "https://api.tfl.gov.uk/Place/Type/JamCam";
+
+export async function fetchPlaces(url = API_URL): Promise<TfLPlace[]> {
+  const response = await fetch(url, {
+    headers: { Accept: "application/json" },
+    signal: AbortSignal.timeout(30_000),
+  });
+  if (!response.ok) {
+    throw new Error(`TfL API returned HTTP ${response.status}`);
+  }
+  return (await response.json()) as TfLPlace[];
+}
+
+/**
+ * The JamCam API's `modified` stamp is sticky: it only changes when a camera's
+ * availability changes, not when a new frame is captured. The true capture
+ * time is the image object's Last-Modified in TfL's S3 bucket, so every
+ * observation is enriched with a HEAD probe (fallback: the API stamp).
+ */
+export async function fetchLastModified(url: string): Promise<string | null> {
+  try {
+    const response = await fetch(url, {
+      method: "HEAD",
+      signal: AbortSignal.timeout(10_000),
+    });
+    const lastModified = response.headers.get("last-modified");
+    if (!lastModified) return null;
+    const parsed = new Date(lastModified);
+    return Number.isNaN(parsed.getTime()) ? null : parsed.toISOString();
+  } catch {
+    return null;
+  }
+}
+
+export async function enrichCaptureTimestamps(
+  observations: { image_url: string | null; capture_ts: string | null }[],
+  head: (url: string) => Promise<string | null> = fetchLastModified,
+  concurrency = 30,
+): Promise<void> {
+  let cursor = 0;
+  const worker = async () => {
+    while (cursor < observations.length) {
+      const observation = observations[cursor++];
+      if (!observation.image_url) continue;
+      const captureTs = await head(observation.image_url);
+      if (captureTs) observation.capture_ts = captureTs;
+    }
+  };
+  await Promise.all(
+    Array.from({ length: Math.min(concurrency, observations.length) }, worker),
+  );
+}
+
+async function produceBatch(
+  producer: Producer,
+  topic: string,
+  records: { key: string; value: unknown }[],
+): Promise<void> {
+  if (records.length === 0) return;
+  await producer.send({
+    topic,
+    messages: records.map((r) => ({
+      key: r.key,
+      value: JSON.stringify(r.value),
+    })),
+  });
+}
+
+export async function pollOnce(producer: Producer): Promise<{
+  ingested: number;
+  available: number;
+}> {
+  const places = await fetchPlaces();
+  const { observations, health } = transformPlaces(places);
+  await enrichCaptureTimestamps(observations);
+  await produceBatch(
+    producer,
+    OBSERVATIONS_TOPIC,
+    observations.map((o) => ({ key: o.camera_id, value: o })),
+  );
+  await produceBatch(producer, HEALTH_TOPIC, [
+    { key: "fleet", value: health },
+  ]);
+  console.log(
+    `[poll] ingested=${health.total} available=${health.available} unavailable=${health.unavailable}`,
+  );
+  return { ingested: health.total, available: health.available };
+}
+
+export async function runLoop(): Promise<void> {
+  const kafka = new Kafka({ clientId: "jamcam-ingest", brokers: BROKERS });
+  const producer = kafka.producer();
+  await producer.connect();
+  console.log(`[ingest] connected to ${BROKERS.join(",")}; polling every ${POLL_INTERVAL_MS}ms`);
+
+  let stopped = false;
+  const tick = async () => {
+    try {
+      await pollOnce(producer);
+    } catch (error) {
+      // Transient TfL API hiccups are expected; log and keep the stream alive.
+      console.error(`[poll] failed, will retry: ${String(error)}`);
+    }
+  };
+
+  void tick();
+  const timer = setInterval(tick, POLL_INTERVAL_MS);
+  const shutdown = async () => {
+    if (stopped) return;
+    stopped = true;
+    clearInterval(timer);
+    await producer.disconnect();
+    process.exit(0);
+  };
+  process.on("SIGINT", shutdown);
+  process.on("SIGTERM", shutdown);
+}
+
+if (import.meta.url === `file://${process.argv[1]}`) {
+  runLoop().catch((error) => {
+    console.error(`[ingest] fatal: ${String(error)}`);
+    process.exit(1);
+  });
+}
