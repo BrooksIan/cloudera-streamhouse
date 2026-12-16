@@ -23,6 +23,31 @@ function dockColor(dock: CityBikeDock): string {
   return "#4da3ff";
 }
 
+/** Dock state label for the detail panel. */
+export function dockState(dock: CityBikeDock): string {
+  if (!dock.installed) return "UNINSTALLED";
+  if (dock.bikes === null || dock.total_docks === null) return "UNKNOWN";
+  if (dock.bikes === 0) return "EMPTY";
+  if (dock.empty_docks === 0) return "FULL";
+  return "AVAILABLE";
+}
+
+/** Half-size in degrees of the ~45 m square drawn for a dock. */
+const DOCK_SQUARE_HALF_LAT = 0.0002;
+
+/** Square GeoJSON polygon around a dock point (lon corrected by latitude). */
+function dockSquare(lon: number, lat: number): number[][][] {
+  const halfLat = DOCK_SQUARE_HALF_LAT;
+  const halfLon = halfLat / Math.max(0.3, Math.cos((lat * Math.PI) / 180));
+  return [[
+    [lon - halfLon, lat - halfLat],
+    [lon + halfLon, lat - halfLat],
+    [lon + halfLon, lat + halfLat],
+    [lon - halfLon, lat + halfLat],
+    [lon - halfLon, lat - halfLat],
+  ]];
+}
+
 // OpenFreeMap Liberty: proper city detail (streets, boroughs, POIs), free,
 // no token. Camera dots overlay the TLRN road network they sit on.
 const LONDON_STYLE = "https://tiles.openfreemap.org/styles/liberty";
@@ -38,6 +63,8 @@ export function MapPanel({
   focusFault,
   focusWorkzones,
   bikes,
+  onDockSelect,
+  focusDock,
 }: {
   cameras: CameraView[];
   onSelect: (cameraId: string) => void;
@@ -57,12 +84,20 @@ export function MapPanel({
   focusWorkzones?: CityDisruption[];
   /** Citizen mobility: cycle-hire dock occupancy. */
   bikes?: CityBikeDock[];
+  /** Dock square clicked on the map. */
+  onDockSelect?: (dockId: string) => void;
+  /** Dock the detail panel is showing; ringed on the map. */
+  focusDock?: CityBikeDock | null;
 }) {
   const container = useRef<HTMLDivElement>(null);
   const mapRef = useRef<MapLibreMap | null>(null);
   const rafRef = useRef(0);
   const focusFaultRef = useRef(false);
   focusFaultRef.current = Boolean(focusFault);
+  // Dock clicks reach the handler through a ref so a new inline callback
+  // per render never re-tears the map (same discipline as onSelect).
+  const onDockSelectRef = useRef(onDockSelect);
+  onDockSelectRef.current = onDockSelect;
   const lastFocusSigRef = useRef("");
 
   useEffect(() => {
@@ -158,22 +193,45 @@ export function MapPanel({
           "text-halo-width": 1.5,
         },
       });
-      // Citizen mobility: cycle-hire docks, colored by occupancy state.
+      // Citizen mobility: cycle-hire docks as occupancy-colored squares
+      // (squares read as "docking stations", distinct from camera dots).
       map.addSource("bike-docks", { type: "geojson", data: emptyCollection() });
       map.addLayer({
-        id: "bike-dock-marks",
-        type: "circle",
+        id: "bike-dock-squares",
+        type: "fill",
         source: "bike-docks",
         paint: {
-          "circle-radius": 3,
-          "circle-color": ["get", "color"],
-          "circle-stroke-width": 0.5,
-          "circle-stroke-color": "#0b0f14",
+          "fill-color": ["get", "color"],
+          "fill-opacity": 0.75,
+        },
+      });
+      map.addLayer({
+        id: "bike-dock-outline",
+        type: "line",
+        source: "bike-docks",
+        paint: {
+          "line-color": "#0b0f14",
+          "line-width": 1,
+        },
+      });
+      // Ring around the dock shown in the detail panel.
+      map.addSource("dock-focus", { type: "geojson", data: emptyCollection() });
+      map.addLayer({
+        id: "dock-focus-ring",
+        type: "line",
+        source: "dock-focus",
+        paint: {
+          "line-color": "#ffffff",
+          "line-width": 2.5,
         },
       });
       map.on("click", "camera-dots", (event) => {
         const id = event.features?.[0]?.properties?.camera_id;
         if (typeof id === "string") onSelect(id);
+      });
+      map.on("click", "bike-dock-squares", (event) => {
+        const id = event.features?.[0]?.properties?.dock_id;
+        if (typeof id === "string") onDockSelectRef.current?.(id);
       });
       // Drive the pulses by animating ring radii; paint-property updates
       // are cheap and independent of React re-renders.
@@ -277,7 +335,10 @@ export function MapPanel({
         .filter((d) => d.lat !== null && d.lon !== null)
         .map((d) => ({
           type: "Feature" as const,
-          geometry: { type: "Point" as const, coordinates: [d.lon!, d.lat!] },
+          geometry: {
+            type: "Polygon" as const,
+            coordinates: dockSquare(d.lon!, d.lat!),
+          },
           properties: { dock_id: d.dock_id, color: dockColor(d) },
         })),
     }),
@@ -290,6 +351,39 @@ export function MapPanel({
       (source as maplibregl.GeoJSONSource).setData(bikeGeojson as never);
     }
   }, [bikeGeojson]);
+
+  // White ring around the dock selected in the detail panel; fly to it once.
+  const focusDockSigRef = useRef("");
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+    const source = map.getSource("dock-focus");
+    if (!source || !("setData" in source)) return;
+    if (!focusDock || focusDock.lat === null || focusDock.lon === null) {
+      (source as maplibregl.GeoJSONSource).setData(emptyCollection());
+      focusDockSigRef.current = "";
+      return;
+    }
+    const ring = dockSquare(focusDock.lon, focusDock.lat);
+    (source as maplibregl.GeoJSONSource).setData({
+      type: "FeatureCollection",
+      features: [{
+        type: "Feature",
+        geometry: { type: "Polygon", coordinates: ring },
+        properties: { dock_id: focusDock.dock_id },
+      }],
+    } as never);
+    const sig = focusDock.dock_id;
+    if (sig !== focusDockSigRef.current) {
+      focusDockSigRef.current = sig;
+      map.flyTo({
+        center: [focusDock.lon, focusDock.lat],
+        zoom: 15,
+        speed: 1.2,
+        essential: true,
+      });
+    }
+  }, [focusDock]);
 
   // Fly to and mark the focused camera (agent-card click → map location).
   useEffect(() => {

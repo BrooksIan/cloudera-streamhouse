@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import type { AgentAction, CameraView, StateSnapshot } from "@streamhouse/types";
+import type { AgentAction, CameraView, CityBikeDock, StateSnapshot } from "@streamhouse/types";
 import { MapPanel } from "./components/MapPanel";
 import { CameraDetail } from "./components/CameraDetail";
+import { DockDetail } from "./components/DockDetail";
 import { FreshnessStrip } from "./components/FreshnessStrip";
 import { AgentFeed } from "./components/AgentFeed";
 import { useConsoleState } from "./api";
@@ -12,6 +13,9 @@ const MAP_PENDING_CAP = 25;
 export function App() {
   const { snapshot, agentActions, hitlEnforced } = useConsoleState();
   const [selected, setSelected] = useState<string | null>(null);
+  // Docking station opened from a map square click; mutually exclusive with
+  // the camera detail panel.
+  const [selectedDock, setSelectedDock] = useState<string | null>(null);
   // Kind of the agent event that focused the map (null when the map itself
   // was clicked) — drives the red fault ring.
   const [selectedKind, setSelectedKind] = useState<string | null>(null);
@@ -22,8 +26,15 @@ export function App() {
   // inline closure per render would tear the map down on every SSE push.
   const selectFromMap = useCallback((cameraId: string) => {
     setSelected(cameraId);
+    setSelectedDock(null);
     setSelectedKind(null);
     setSelectedCorrelations([]);
+  }, []);
+  const selectDockFromMap = useCallback((dockId: string) => {
+    setSelected(null);
+    setSelectedKind(null);
+    setSelectedCorrelations([]);
+    setSelectedDock(dockId);
   }, []);
   const locateFromFeed = useCallback((cameraId: string, kind?: string, correlations?: string[]) => {
     setSelected(cameraId);
@@ -42,6 +53,11 @@ export function App() {
   const selectedCamera: CameraView | null = useMemo(
     () => snapshot?.cameras.find((c) => c.camera_id === selected) ?? null,
     [snapshot, selected],
+  );
+
+  const selectedDockData: CityBikeDock | null = useMemo(
+    () => snapshot?.bikes.find((d) => d.dock_id === selectedDock) ?? null,
+    [snapshot, selectedDock],
   );
 
   // Ring only cameras that BOTH have an open decision AND are currently
@@ -126,6 +142,8 @@ export function App() {
             focusFault={selectedKind === "infrastructure-fault"}
             focusWorkzones={focusWorkzones}
             bikes={snapshot?.bikes ?? []}
+            onDockSelect={selectDockFromMap}
+            focusDock={selectedDockData}
           />
         </div>
         {selectedCamera && (
@@ -134,6 +152,14 @@ export function App() {
               camera={selectedCamera}
               onClose={() => setSelected(null)}
               serverTime={snapshot?.serverTime}
+            />
+          </aside>
+        )}
+        {!selectedCamera && selectedDockData && (
+          <aside className="detail">
+            <DockDetail
+              dock={selectedDockData}
+              onClose={() => setSelectedDock(null)}
             />
           </aside>
         )}
