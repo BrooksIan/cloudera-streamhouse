@@ -49,3 +49,19 @@ export interface CameraView extends CameraState {
   freshness: FreshnessState;
   ageMs: number | null;
 }
+
+export type AgentActionStatus = "PENDING_APPROVAL" | "EXECUTED" | "REJECTED";
+
+/** One watchdog-agent recommendation flowing through the HITL gate. */
+export interface AgentAction {
+  action_id: string;
+  camera_id: string;
+  common_name: string;
+  kind: string;
+  /** JSON-encoded evidence bag (staleness, capture/ingest timestamps, SLA). */
+  evidence: string;
+  recommendation: string;
+  status: AgentActionStatus;
+  updated_ts: string;
+  outcome?: string;
+}

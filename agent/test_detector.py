@@ -1,0 +1,94 @@
+import unittest
+from datetime import datetime, timezone
+
+import detector
+
+NOW = 1_800_000_000_000  # ms
+SLA = 600_000
+
+
+def ts(iso):
+    return detector.parse_ts(iso)
+
+
+class ParseTs(unittest.TestCase):
+    def test_flink_json_format(self):
+        d = ts("2026-12-16 20:37:09.963Z")
+        self.assertEqual(d.year, 2026)
+        self.assertEqual(d.utcoffset().total_seconds(), 0)
+
+    def test_iso_format(self):
+        self.assertIsNotNone(ts("2026-12-16T20:37:09.963Z"))
+
+    def test_garbage(self):
+        self.assertIsNone(ts("not a time"))
+        self.assertIsNone(ts(None))
+        self.assertIsNone(ts(""))
+
+
+class Staleness(unittest.TestCase):
+    def test_positive_delta(self):
+        ms = detector.staleness_ms("2026-12-16 20:00:00.000Z", "2026-12-16 20:05:00.000Z")
+        self.assertEqual(ms, 300_000)
+
+    def test_missing_capture(self):
+        self.assertIsNone(detector.staleness_ms(None, "2026-12-16 20:05:00.000Z"))
+
+
+class Classify(unittest.TestCase):
+    def test_dead_when_unavailable(self):
+        self.assertEqual(detector.classify(False, 0, SLA), detector.KIND_DEAD)
+
+    def test_ok_within_sla(self):
+        self.assertEqual(detector.classify(True, 300_000, SLA), detector.KIND_OK)
+
+    def test_stale_over_sla(self):
+        self.assertEqual(detector.classify(True, 700_000, SLA), detector.KIND_STALE)
+
+    def test_stale_when_unparseable(self):
+        self.assertEqual(detector.classify(True, None, SLA), detector.KIND_STALE)
+
+
+class Throttle(unittest.TestCase):
+    def test_first_breach_emits(self):
+        self.assertTrue(detector.should_emit(None, detector.KIND_DEAD, NOW, 1_800_000))
+
+    def test_ok_never_emits(self):
+        self.assertFalse(detector.should_emit(None, detector.KIND_OK, NOW, 1_800_000))
+
+    def test_same_kind_within_window_is_suppressed(self):
+        prev = {"kind": detector.KIND_DEAD, "emit_ms": NOW - 60_000}
+        self.assertFalse(detector.should_emit(prev, detector.KIND_DEAD, NOW, 1_800_000))
+
+    def test_same_kind_after_window_re_emits(self):
+        prev = {"kind": detector.KIND_DEAD, "emit_ms": NOW - 1_900_000}
+        self.assertTrue(detector.should_emit(prev, detector.KIND_DEAD, NOW, 1_800_000))
+
+    def test_kind_change_emits_immediately(self):
+        prev = {"kind": detector.KIND_STALE, "emit_ms": NOW - 10_000}
+        self.assertTrue(detector.should_emit(prev, detector.KIND_DEAD, NOW, 1_800_000))
+
+    def test_next_state_keeps_emit_time_on_ok(self):
+        prev = {"kind": detector.KIND_DEAD, "emit_ms": 123}
+        state = detector.next_state(detector.KIND_OK, NOW, prev)
+        self.assertEqual(state["emit_ms"], 123)
+
+
+class ActionShape(unittest.TestCase):
+    def test_action_record(self):
+        ev = detector.evidence(False, "2026-12-16 20:00:00.000Z",
+                               "2026-12-16 20:05:00.000Z", 300_000, SLA)
+        action = detector.make_action("cam-1", "A406", detector.KIND_DEAD, ev,
+                                      "2026-12-16T20:05:00.100Z", "act-1", "dispatch")
+        self.assertEqual(action["status"], "PENDING_APPROVAL")
+        self.assertIn("available", action["evidence"])
+
+    def test_recommendations_differ_by_kind(self):
+        ev = detector.evidence(True, None, None, 900_000, SLA)
+        self.assertNotEqual(
+            detector.recommendation_for(detector.KIND_DEAD, ev),
+            detector.recommendation_for(detector.KIND_STALE, ev))
+
+
+if __name__ == "__main__":
+    unittest.main()

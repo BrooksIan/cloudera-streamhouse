@@ -1,13 +1,13 @@
 import { useEffect, useMemo, useState } from "react";
-import type { CameraView, StateSnapshot } from "@streamhouse/types";
+import type { AgentAction, CameraView, StateSnapshot } from "@streamhouse/types";
 import { MapPanel } from "./components/MapPanel";
 import { CameraDetail } from "./components/CameraDetail";
 import { FreshnessStrip } from "./components/FreshnessStrip";
 import { AgentFeed } from "./components/AgentFeed";
-import { useSnapshot } from "./api";
+import { useConsoleState } from "./api";
 
 export function App() {
-  const snapshot = useSnapshot();
+  const { snapshot, agentActions } = useConsoleState();
   const [selected, setSelected] = useState<string | null>(null);
 
   const selectedCamera: CameraView | null = useMemo(
@@ -34,7 +34,7 @@ export function App() {
           </aside>
         )}
         <aside className="feed">
-          <AgentFeed />
+          <AgentFeed actions={agentActions} />
         </aside>
       </div>
       <footer className="freshness-strip">
@@ -44,4 +44,4 @@ export function App() {
   );
 }
 
-export type { StateSnapshot };
+export type { StateSnapshot, AgentAction };

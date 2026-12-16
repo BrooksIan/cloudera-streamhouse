@@ -100,3 +100,15 @@ body {
 .freshness-strip .metric .value.good { color: var(--fresh); }
 .freshness-strip .metric .value.warn { color: var(--stale); }
 .freshness-strip .metric .value.bad { color: var(--dead); }
+
+.agent-card .kind { font-size: 10px; letter-spacing: 0.1em; color: var(--dead); }
+.agent-card .camera { font-weight: 600; margin: 2px 0; }
+.agent-card .recommendation { margin-top: 4px; }
+.agent-card .status {
+  display: inline-block; margin-top: 6px; font-size: 10px; letter-spacing: 0.08em;
+  padding: 2px 8px; border-radius: 3px; border: 1px solid var(--panel-edge);
+}
+.agent-card .status.PENDING_APPROVAL { color: var(--stale); border-color: var(--stale); }
+.agent-card .status.EXECUTED { color: var(--fresh); border-color: var(--fresh); }
+.agent-card .status.REJECTED { color: var(--text-dim); }
+.agent-card .evidence.error { color: var(--dead); }

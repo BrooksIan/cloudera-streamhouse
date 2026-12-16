@@ -34,6 +34,9 @@ services:
       /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --create --if-not-exists --topic jamcam.observations --partitions 1 --replication-factor 1
       /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --create --if-not-exists --topic jamcam.health --partitions 1 --replication-factor 1
       /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --create --if-not-exists --topic camera_state --partitions 1 --replication-factor 1 --config cleanup.policy=compact --config min.cleanable.dirty.ratio=0.01 --config segment.ms=60000
+      /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --create --if-not-exists --topic agent.actions --partitions 1 --replication-factor 1
+      /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --create --if-not-exists --topic agent.control --partitions 1 --replication-factor 1
+      /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --create --if-not-exists --topic agent.audit --partitions 1 --replication-factor 1
       echo 'topics ready'
       "
 
@@ -42,17 +45,28 @@ services:
   # the SQL Kafka connector; jobmanager/taskmanager mount the result.
   flink-lib-init:
     image: flink:1.20
-    # Named-volume root is root-owned; run as root so the connector jar lands.
+    # Named-volume root is root-owned; run as root so the jars land.
     user: "0:0"
     volumes:
       - flink-lib:/flink-lib
       - ./flink/init-lib.sh:/scripts/init-lib.sh:ro
     entrypoint: ["/bin/bash", "/scripts/init-lib.sh"]
 
+  # PyFlink-enabled Flink image (agent job runs on this cluster). Built once
+  # and tagged; jobmanager/taskmanager/agent reference it below.
+  flink-python-build:
+    image: streamhouse/flink-python:1.20
+    # PyFlink publishes no arm64 wheels; run the cluster image under emulation.
+    platform: linux/amd64
+    build: ./agent
+    entrypoint: ["true"]
+
   flink-jobmanager:
-    image: flink:1.20
+    image: streamhouse/flink-python:1.20
     depends_on:
       flink-lib-init:
+        condition: service_completed_successfully
+      flink-python-build:
         condition: service_completed_successfully
     command: jobmanager
     environment:
@@ -67,15 +81,20 @@ services:
       retries: 20
 
   flink-taskmanager:
-    image: flink:1.20
+    image: streamhouse/flink-python:1.20
     depends_on:
       flink-lib-init:
+        condition: service_completed_successfully
+      flink-python-build:
         condition: service_completed_successfully
       flink-jobmanager:
         condition: service_healthy
     command: taskmanager
     environment:
-      FLINK_PROPERTIES: "jobmanager.rpc.address: flink-jobmanager\ntaskmanager.numberOfTaskSlots: 2"
+      FLINK_PROPERTIES: "jobmanager.rpc.address: flink-jobmanager\ntaskmanager.numberOfTaskSlots: 2\npython.executable: /usr/bin/python3"
+      KAFKA_BROKERS: kafka:9092
+      FRESHNESS_SLA_MS: "600000"
+      RE_EMIT_MS: "1800000"
     volumes:
       - flink-lib:/opt/flink/lib
 
@@ -109,6 +128,29 @@ services:
     environment:
       KAFKA_BROKERS: kafka:9092
       POLL_INTERVAL_MS: "60000"
+
+  # --------------------------------------------------- Watchdog agent (Flink)
+  agent:
+    image: streamhouse/flink-python:1.20
+    depends_on:
+      flink-python-build:
+        condition: service_completed_successfully
+      topics-init:
+        condition: service_completed_successfully
+      flink-jobmanager:
+        condition: service_healthy
+      flink-taskmanager:
+        condition: service_started
+    volumes:
+      - flink-lib:/opt/flink/lib
+      - ./agent:/agent:ro
+      - ./flink/submit-agent.sh:/scripts/submit-agent.sh:ro
+    environment:
+      FLINK_PROPERTIES: "rest.address: flink-jobmanager\nrest.port: 8081\npython.executable: /usr/bin/python3"
+      FRESHNESS_SLA_MS: "600000"
+      RE_EMIT_MS: "1800000"
+    command: ["bash", "/scripts/submit-agent.sh"]
+    restart: "no"
 
   # ---------------------------------------------------------------- Console
   bff:

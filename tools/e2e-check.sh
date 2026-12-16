@@ -64,5 +64,42 @@ curl -sf "http://localhost:8200/api/camera-image/$first_cam" -o /tmp/jamcam.jpg 
 grep -qi "X-Attribution: Transport for London" /tmp/jamcam.headers
 step "image proxy serves TfL frame with attribution header ($(wc -c </tmp/jamcam.jpg) bytes)"
 
+# --- Phase 3: watchdog agent + HITL gate -----------------------------------
+until curl -sf http://localhost:8200/api/agent-events | python3 -c '
+import json,sys
+d=json.load(sys.stdin)
+pending=[a for a in d["actions"] if a["status"]=="PENDING_APPROVAL"]
+exit(0 if pending else 1)' 2>/dev/null; do
+  [ "$(date +%s)" -gt $(( $(date +%s) + TIMEOUT )) ] && { echo "TIMEOUT waiting for agent actions"; exit 1; }
+  sleep 10
+done
+action_id=$(curl -s http://localhost:8200/api/agent-events | python3 -c '
+import json,sys
+d=json.load(sys.stdin)
+pending=[a for a in d["actions"] if a["status"]=="PENDING_APPROVAL"]
+print(pending[0]["action_id"])')
+step "agent raised a breach at the HITL gate ($action_id)"
+
+curl -sf -X POST "http://localhost:8200/api/agent-actions/$action_id/decision" \
+  -H 'Content-Type: application/json' \
+  -d '{"decision":"APPROVED","actor":"e2e-tester"}' | grep -q '"ok":true'
+step "approval published to agent.control"
+
+until curl -sf http://localhost:8200/api/agent-events | python3 -c "
+import json,sys
+d=json.load(sys.stdin)
+m={a['action_id']:a for a in d['actions']}
+exit(0 if m.get('$action_id',{}).get('status')=='EXECUTED' else 1)" 2>/dev/null; do
+  [ "$(date +%s)" -gt $(( $(date +%s) + TIMEOUT )) ] && { echo "TIMEOUT waiting for action execution"; exit 1; }
+  sleep 5
+done
+step "agent executed the approved action (recommend -> approve -> act complete)"
+
+until [ "$(count_topic agent.audit)" -ge 1 ]; do
+  [ "$(date +%s)" -gt $(( $(date +%s) + TIMEOUT )) ] && { echo "TIMEOUT waiting for audit records"; exit 1; }
+  sleep 5
+done
+step "audit trail written to agent.audit ($(count_topic agent.audit) records)"
+
 echo ""
 echo "E2E PASS in $(($(date +%s) - start))s"

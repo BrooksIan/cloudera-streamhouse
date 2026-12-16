@@ -14,17 +14,21 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import express from "express";
 import { Kafka } from "kafkajs";
-import type { CameraState, CameraView, FleetStats, StateSnapshot } from "@streamhouse/types";
+import type { AgentAction, CameraState, CameraView, FleetStats, StateSnapshot } from "@streamhouse/types";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT ?? 8200);
 const BROKERS = (process.env.KAFKA_BROKERS ?? "localhost:9092").split(",");
 const STATE_TOPIC = "camera_state";
+const AGENT_ACTIONS_TOPIC = "agent.actions";
+const AGENT_CONTROL_TOPIC = "agent.control";
 /** Freshness SLA: a camera is "fresh" while its capture is younger than this. */
 const FRESHNESS_SLA_MS = Number(process.env.FRESHNESS_SLA_MS ?? 10 * 60_000);
 const STALE_FACTOR = 2;
 
 const cameras = new Map<string, CameraState>();
+const agentActions = new Map<string, AgentAction>();
+let controlProducer: { send(args: { topic: string; messages: { key: string; value: string }[] }): Promise<unknown> } | null = null;
 
 // ---------------------------------------------------------------------------
 // Current-state consumer
@@ -44,10 +48,21 @@ async function startConsumer(): Promise<void> {
       });
       await consumer.connect();
       await consumer.subscribe({ topic: STATE_TOPIC, fromBeginning: true });
+      await consumer.subscribe({ topic: AGENT_ACTIONS_TOPIC, fromBeginning: true });
       await consumer.run({
-        eachMessage: async ({ topic, partition, message }) => {
+        eachMessage: async ({ topic, message }) => {
           if (!message.value) return;
           try {
+            if (topic === AGENT_ACTIONS_TOPIC) {
+              // Status transitions arrive as new records for the same
+              // action_id; keep the newest by updated_ts.
+              const action = JSON.parse(message.value.toString()) as AgentAction;
+              const existing = agentActions.get(action.action_id);
+              if (!existing || existing.updated_ts <= action.updated_ts) {
+                agentActions.set(action.action_id, action);
+              }
+              return;
+            }
             // The Flink upsert-kafka sink omits the key field from the value
             // (value.fields-include = EXCEPT_KEY); camera_id lives in the key.
             const key = message.key
@@ -55,18 +70,31 @@ async function startConsumer(): Promise<void> {
               : undefined;
             const state = JSON.parse(message.value.toString()) as CameraState;
             if (key) cameras.set(key, { ...state, camera_id: key });
-            else if (partition !== undefined && topic) {
-              console.error("[state] record without usable key skipped");
-            }
           } catch (error) {
             console.error(`[state] bad record skipped: ${String(error)}`);
           }
         },
       });
-      console.log(`[state] consuming ${STATE_TOPIC} from ${BROKERS.join(",")}`);
+      console.log(`[state] consuming ${STATE_TOPIC} + ${AGENT_ACTIONS_TOPIC} from ${BROKERS.join(",")}`);
       return;
     } catch (error) {
       console.error(`[state] consumer start failed (attempt ${attempt}): ${String(error).slice(0, 160)}`);
+      await new Promise((resolve) => setTimeout(resolve, 5_000));
+    }
+  }
+}
+
+async function startControlProducer(): Promise<void> {
+  const kafka = new Kafka({ clientId: "streamhouse-bff-control", brokers: BROKERS });
+  const producer = kafka.producer();
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      await producer.connect();
+      controlProducer = producer;
+      console.log(`[control] producer ready for ${AGENT_CONTROL_TOPIC}`);
+      return;
+    } catch (error) {
+      console.error(`[control] producer connect failed (attempt ${attempt}): ${String(error).slice(0, 160)}`);
       await new Promise((resolve) => setTimeout(resolve, 5_000));
     }
   }
@@ -126,13 +154,68 @@ app.get("/api/state", (_req, res) => {
   res.json(snapshot());
 });
 
+function agentEventPayload() {
+  return {
+    actions: [...agentActions.values()].sort((a, b) =>
+      a.updated_ts < b.updated_ts ? 1 : -1),
+  };
+}
+
+app.get("/api/agent-events", (_req, res) => {
+  res.json(agentEventPayload());
+});
+
+/**
+ * HITL gate: the browser decision becomes a stream event on agent.control,
+ * which the Flink agent's executor pipeline consumes. Approval, rejection and
+ * actor identity are auditable stream events, not UI state.
+ */
+app.post("/api/agent-actions/:id/decision", async (req, res) => {
+  const action = agentActions.get(req.params.id);
+  if (!action) return res.status(404).json({ error: "unknown action" });
+  if (action.status !== "PENDING_APPROVAL") {
+    return res.status(409).json({ error: `action already ${action.status}` });
+  }
+  const decision = String(req.body?.decision ?? "").toUpperCase();
+  if (decision !== "APPROVED" && decision !== "REJECTED") {
+    return res.status(400).json({ error: "decision must be APPROVED or REJECTED" });
+  }
+  const actor = String(req.body?.actor ?? "console-operator").slice(0, 80);
+  if (!controlProducer) return res.status(503).json({ error: "control producer not ready" });
+  try {
+    await controlProducer.send({
+      topic: AGENT_CONTROL_TOPIC,
+      messages: [{
+        key: action.action_id,
+        value: JSON.stringify({
+          decision,
+          action_id: action.action_id,
+          camera_id: action.camera_id,
+          common_name: action.common_name,
+          kind: action.kind,
+          evidence: action.evidence,
+          recommendation: action.recommendation,
+          actor,
+          ts: new Date().toISOString(),
+        }),
+      }],
+    });
+    res.json({ ok: true, decision, action_id: action.action_id });
+  } catch (error) {
+    res.status(502).json({ error: `control publish failed: ${String(error).slice(0, 120)}` });
+  }
+});
+
 app.get("/api/events", (req, res) => {
   res.writeHead(200, {
     "Content-Type": "text/event-stream",
     "Cache-Control": "no-cache",
     Connection: "keep-alive",
   });
-  const send = () => res.write(`event: snapshot\ndata: ${JSON.stringify(snapshot())}\n\n`);
+  const send = () => {
+    res.write(`event: snapshot\ndata: ${JSON.stringify(snapshot())}\n\n`);
+    res.write(`event: agent\ndata: ${JSON.stringify(agentEventPayload())}\n\n`);
+  };
   send();
   const timer = setInterval(send, 5_000);
   req.on("close", () => clearInterval(timer));
@@ -194,5 +277,8 @@ app.get("/api/about", (_req, res) => {
 startConsumer().catch((error) => {
   console.error(`[bff] Kafka consumer failed to start: ${String(error)}`);
   // Keep serving /api/health so failure is diagnosable; snapshots stay empty.
+});
+startControlProducer().catch((error) => {
+  console.error(`[bff] control producer failed: ${String(error)}`);
 });
 app.listen(PORT, () => console.log(`[bff] listening on :${PORT}`));

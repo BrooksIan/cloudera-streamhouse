@@ -302,5 +302,27 @@ Components:
 Data notes (verified live 2026-12-16): 889 cameras, ~764 available, all geo-coded,
 images refresh ~5 min. Freshness SLA default 10 min (`FRESHNESS_SLA_MS`).
 
-Phase 2+ (per §6): Iceberg history sink, governed chat agent, Flink Agents with HITL
-gates feeding the console's agent-activity panel, SDX/Ranger/Atlas story.
+### Phase 3 (implemented): the watchdog agent
+
+`agent/` adds the agent as a stream job on the same Flink cluster (PyFlink 1.20,
+checkpointed, single StatementSet job with three Kafka sinks):
+
+- **Detector** (keyed by camera): classifies freshness-SLA breaches against the live
+  observation stream, throttles per camera, drafts a recommendation (Mistral when
+  `MISTRAL_API_KEY` is set, rule-based otherwise), and holds every consequential
+  action at a HITL gate on `agent.actions` (`PENDING_APPROVAL`).
+- **Executor**: consumes `agent.control`; only APPROVED decisions execute (→
+  `EXECUTED` + audit record on `agent.audit`). REJECTED decisions are recorded, never
+  acted on. The agent cannot act without a human approval event — the Ratatoskr
+  recommend → approve → act phasing.
+- **Console**: the agent-activity panel is now live — cards with evidence, the
+  governance-visible recommendation, and Approve/Reject buttons. The decision is
+  published to `agent.control` by the BFF, so the human decision is itself an
+  auditable stream event.
+
+Framework note: Apache Flink Agents is not yet on PyPI (incubating), so the agent
+logic lives in framework-free modules (`detector.py`, `executor.py`) with 25 unit
+tests, wrapped by a plain PyFlink job — the swap to the flink-agents API when it
+ships is a follow-up, not a rewrite.
+
+Phase 2+ (per §6): Iceberg history sink, governed chat agent (pull side), SDX/Ranger/Atlas story.
