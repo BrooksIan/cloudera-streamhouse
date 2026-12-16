@@ -18,15 +18,20 @@ export function MapPanel({
   cameras,
   onSelect,
   focusCamera,
+  pendingCameraIds,
 }: {
   cameras: CameraView[];
   onSelect: (cameraId: string) => void;
   /** Camera the rest of the UI is looking at (agent-card click); the map
    *  flies to it and marks it. */
   focusCamera?: CameraView | null;
+  /** Cameras with an open PENDING_APPROVAL action; drawn as pulsing rings
+   *  so "where the agent is asking for a human" is visible spatially. */
+  pendingCameraIds?: string[];
 }) {
   const container = useRef<HTMLDivElement>(null);
   const mapRef = useRef<MapLibreMap | null>(null);
+  const rafRef = useRef(0);
 
   useEffect(() => {
     if (!container.current || mapRef.current) return;
@@ -62,13 +67,36 @@ export function MapPanel({
           "circle-stroke-color": "#4da3ff",
         },
       });
+      // Pending-HITL rings: pulse where the agent awaits a human decision.
+      map.addSource("pending", { type: "geojson", data: emptyCollection() });
+      map.addLayer({
+        id: "camera-pending",
+        type: "circle",
+        source: "pending",
+        paint: {
+          "circle-radius": 9,
+          "circle-color": "#e0a83a",
+          "circle-opacity": 0.12,
+          "circle-stroke-width": 2.5,
+          "circle-stroke-color": "#e0a83a",
+        },
+      });
       map.on("click", "camera-dots", (event) => {
         const id = event.features?.[0]?.properties?.camera_id;
         if (typeof id === "string") onSelect(id);
       });
+      // Drive the pulse by animating the ring radius; paint-property updates
+      // are cheap and independent of React re-renders.
+      const animate = (time: number) => {
+        const pulse = 9 + 5 * (0.5 + 0.5 * Math.sin(time / 350));
+        map.setPaintProperty("camera-pending", "circle-radius", pulse);
+        rafRef.current = requestAnimationFrame(animate);
+      };
+      rafRef.current = requestAnimationFrame(animate);
     });
     mapRef.current = map;
     return () => {
+      cancelAnimationFrame(rafRef.current);
       map.remove();
       mapRef.current = null;
     };
@@ -94,6 +122,33 @@ export function MapPanel({
       (source as maplibregl.GeoJSONSource).setData(geojson as never);
     }
   }, [geojson]);
+
+  // Rings over cameras with an open agent action. Recomputed whenever the
+  // live feed pushes; setData is a no-op visually when ids are unchanged.
+  const pendingGeojson = useMemo(
+    () => {
+      const ids = new Set(pendingCameraIds ?? []);
+      if (ids.size === 0) return emptyCollection();
+      return {
+        type: "FeatureCollection" as const,
+        features: cameras
+          .filter((c) => ids.has(c.camera_id) && c.lat !== null && c.lon !== null)
+          .map((c) => ({
+            type: "Feature" as const,
+            geometry: { type: "Point" as const, coordinates: [c.lon!, c.lat!] },
+            properties: { camera_id: c.camera_id },
+          })),
+      };
+    },
+    [cameras, pendingCameraIds],
+  );
+
+  useEffect(() => {
+    const source = mapRef.current?.getSource("pending");
+    if (source && "setData" in source) {
+      (source as maplibregl.GeoJSONSource).setData(pendingGeojson as never);
+    }
+  }, [pendingGeojson]);
 
   // Fly to and mark the focused camera (agent-card click → map location).
   useEffect(() => {

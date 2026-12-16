@@ -15,6 +15,11 @@ export function App() {
     [snapshot, selected],
   );
 
+  const pendingCameraIds = useMemo(
+    () => agentActions.filter((a) => a.status === "PENDING_APPROVAL").map((a) => a.camera_id),
+    [agentActions],
+  );
+
   return (
     <>
       <header className="header">
@@ -26,7 +31,12 @@ export function App() {
       </header>
       <div className="main">
         <div className="map-panel">
-          <MapPanel cameras={snapshot?.cameras ?? []} onSelect={setSelected} focusCamera={selectedCamera} />
+          <MapPanel
+            cameras={snapshot?.cameras ?? []}
+            onSelect={setSelected}
+            focusCamera={selectedCamera}
+            pendingCameraIds={pendingCameraIds}
+          />
         </div>
         {selectedCamera && (
           <aside className="detail">
