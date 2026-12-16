@@ -17,7 +17,7 @@ function evidenceSummary(evidenceJson: string): string {
   }
 }
 
-function AgentCard({ action }: { action: AgentAction }) {
+function AgentCard({ action, onLocate }: { action: AgentAction; onLocate: (cameraId: string) => void }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -32,7 +32,13 @@ function AgentCard({ action }: { action: AgentAction }) {
   return (
     <div className="agent-card">
       <div className="kind">{KIND_LABEL[action.kind] ?? action.kind}</div>
-      <div className="camera">{action.common_name}</div>
+      <button
+        className="camera locate"
+        title="Locate on map"
+        onClick={() => onLocate(action.camera_id)}
+      >
+        {action.common_name} ⌖
+      </button>
       <div className="evidence">{evidenceSummary(action.evidence)}</div>
       <div className="recommendation">{action.recommendation}</div>
       <div className={`status ${action.status}`}>{action.status}</div>
@@ -48,7 +54,7 @@ function AgentCard({ action }: { action: AgentAction }) {
   );
 }
 
-export function AgentFeed({ actions }: { actions: AgentAction[] }) {
+export function AgentFeed({ actions, onLocate }: { actions: AgentAction[]; onLocate: (cameraId: string) => void }) {
   return (
     <>
       <h2>Agent activity · HITL gates</h2>
@@ -59,7 +65,7 @@ export function AgentFeed({ actions }: { actions: AgentAction[] }) {
           </div>
         ) : (
           actions.slice(0, 30).map((action) => (
-            <AgentCard key={action.action_id} action={action} />
+            <AgentCard key={action.action_id} action={action} onLocate={onLocate} />
           ))
         )}
       </div>

@@ -112,3 +112,17 @@ body {
 .agent-card .status.EXECUTED { color: var(--fresh); border-color: var(--fresh); }
 .agent-card .status.REJECTED { color: var(--text-dim); }
 .agent-card .evidence.error { color: var(--dead); }
+
+.agent-card .camera.locate {
+  display: block;
+  width: 100%;
+  text-align: left;
+  background: none;
+  border: none;
+  color: var(--text);
+  font: inherit;
+  font-weight: 600;
+  padding: 2px 0;
+  cursor: pointer;
+}
+.agent-card .camera.locate:hover { color: var(--accent); }

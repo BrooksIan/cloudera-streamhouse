@@ -26,7 +26,7 @@ export function App() {
       </header>
       <div className="main">
         <div className="map-panel">
-          <MapPanel cameras={snapshot?.cameras ?? []} onSelect={setSelected} />
+          <MapPanel cameras={snapshot?.cameras ?? []} onSelect={setSelected} focusCamera={selectedCamera} />
         </div>
         {selectedCamera && (
           <aside className="detail">
@@ -34,7 +34,10 @@ export function App() {
           </aside>
         )}
         <aside className="feed">
-          <AgentFeed actions={agentActions} />
+          <AgentFeed
+            actions={agentActions}
+            onLocate={(cameraId) => setSelected(cameraId)}
+          />
         </aside>
       </div>
       <footer className="freshness-strip">

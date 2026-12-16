@@ -8,14 +8,22 @@ const STATE_COLOR: Record<CameraView["freshness"], string> = {
   dead: "#e05555",
 };
 
-const DEMO_STYLE = "https://demotiles.maplibre.org/style.json";
+// OpenFreeMap Liberty: proper city detail (streets, boroughs, POIs), free,
+// no token. Camera dots overlay the TLRN road network they sit on.
+const LONDON_STYLE = "https://tiles.openfreemap.org/styles/liberty";
+const LONDON_CENTER: [number, number] = [-0.105, 51.507];
+const LONDON_ZOOM = 10.2;
 
 export function MapPanel({
   cameras,
   onSelect,
+  focusCamera,
 }: {
   cameras: CameraView[];
   onSelect: (cameraId: string) => void;
+  /** Camera the rest of the UI is looking at (agent-card click); the map
+   *  flies to it and marks it. */
+  focusCamera?: CameraView | null;
 }) {
   const container = useRef<HTMLDivElement>(null);
   const mapRef = useRef<MapLibreMap | null>(null);
@@ -24,9 +32,9 @@ export function MapPanel({
     if (!container.current || mapRef.current) return;
     const map = new maplibregl.Map({
       container: container.current,
-      style: DEMO_STYLE,
-      center: [-0.1, 51.5],
-      zoom: 10,
+      style: LONDON_STYLE,
+      center: LONDON_CENTER,
+      zoom: LONDON_ZOOM,
     });
     map.on("load", () => {
       map.addSource("cameras", { type: "geojson", data: emptyCollection() });
@@ -39,6 +47,19 @@ export function MapPanel({
           "circle-color": ["get", "color"],
           "circle-stroke-width": 0.5,
           "circle-stroke-color": "#0b0f14",
+        },
+      });
+      // Focus marker: a bright ring over the camera the UI is looking at.
+      map.addSource("focus", { type: "geojson", data: emptyCollection() });
+      map.addLayer({
+        id: "camera-focus",
+        type: "circle",
+        source: "focus",
+        paint: {
+          "circle-radius": 12,
+          "circle-color": "rgba(0,0,0,0)",
+          "circle-stroke-width": 3,
+          "circle-stroke-color": "#4da3ff",
         },
       });
       map.on("click", "camera-dots", (event) => {
@@ -73,6 +94,32 @@ export function MapPanel({
       (source as maplibregl.GeoJSONSource).setData(geojson as never);
     }
   }, [geojson]);
+
+  // Fly to and mark the focused camera (agent-card click → map location).
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+    const focusSource = map.getSource("focus");
+    if (!focusSource || !("setData" in focusSource)) return;
+    if (!focusCamera || focusCamera.lat === null || focusCamera.lon === null) {
+      (focusSource as maplibregl.GeoJSONSource).setData(emptyCollection());
+      return;
+    }
+    (focusSource as maplibregl.GeoJSONSource).setData({
+      type: "FeatureCollection",
+      features: [{
+        type: "Feature",
+        geometry: { type: "Point", coordinates: [focusCamera.lon, focusCamera.lat] },
+        properties: { camera_id: focusCamera.camera_id },
+      }],
+    });
+    map.flyTo({
+      center: [focusCamera.lon, focusCamera.lat],
+      zoom: 14,
+      speed: 1.2,
+      essential: true,
+    });
+  }, [focusCamera]);
 
   return <div ref={container} className="maplibregl-map" aria-label="Camera current-state map" />;
 }
