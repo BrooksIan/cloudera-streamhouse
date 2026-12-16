@@ -25,6 +25,7 @@ export function MapPanel({
   focusCamera,
   pendingCameraIds,
   disruptions,
+  focusFault,
 }: {
   cameras: CameraView[];
   onSelect: (cameraId: string) => void;
@@ -36,10 +37,15 @@ export function MapPanel({
   pendingCameraIds?: string[];
   /** Fused city domain: active TfL road disruptions. */
   disruptions?: CityDisruption[];
+  /** Focused event is a correlated infrastructure fault — the focus ring
+   *  turns red and pulses to read as "fault site", not "looking at". */
+  focusFault?: boolean;
 }) {
   const container = useRef<HTMLDivElement>(null);
   const mapRef = useRef<MapLibreMap | null>(null);
   const rafRef = useRef(0);
+  const focusFaultRef = useRef(false);
+  focusFaultRef.current = Boolean(focusFault);
 
   useEffect(() => {
     if (!container.current || mapRef.current) return;
@@ -107,11 +113,17 @@ export function MapPanel({
         const id = event.features?.[0]?.properties?.camera_id;
         if (typeof id === "string") onSelect(id);
       });
-      // Drive the pulse by animating the ring radius; paint-property updates
+      // Drive the pulses by animating ring radii; paint-property updates
       // are cheap and independent of React re-renders.
       const animate = (time: number) => {
         const pulse = 9 + 5 * (0.5 + 0.5 * Math.sin(time / 350));
         map.setPaintProperty("camera-pending", "circle-radius", pulse);
+        const wave = 0.5 + 0.5 * Math.sin(time / 350);
+        map.setPaintProperty(
+          "camera-focus",
+          "circle-radius",
+          focusFaultRef.current ? 14 + 4 * wave : 12,
+        );
         rafRef.current = requestAnimationFrame(animate);
       };
       rafRef.current = requestAnimationFrame(animate);
@@ -214,6 +226,12 @@ export function MapPanel({
         properties: { camera_id: focusCamera.camera_id },
       }],
     });
+    // Fault events ring red; everything else keeps the neutral accent blue.
+    map.setPaintProperty(
+      "camera-focus",
+      "circle-stroke-color",
+      focusFault ? "#e05555" : "#4da3ff",
+    );
     map.flyTo({
       center: [focusCamera.lon, focusCamera.lat],
       zoom: 14,

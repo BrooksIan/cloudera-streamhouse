@@ -12,6 +12,9 @@ const MAP_PENDING_CAP = 25;
 export function App() {
   const { snapshot, agentActions, hitlEnforced } = useConsoleState();
   const [selected, setSelected] = useState<string | null>(null);
+  // Kind of the agent event that focused the map (null when the map itself
+  // was clicked) — drives the red fault ring.
+  const [selectedKind, setSelectedKind] = useState<string | null>(null);
 
   const selectedCamera: CameraView | null = useMemo(
     () => snapshot?.cameras.find((c) => c.camera_id === selected) ?? null,
@@ -70,10 +73,14 @@ export function App() {
         <div className="map-panel">
           <MapPanel
             cameras={snapshot?.cameras ?? []}
-            onSelect={setSelected}
+            onSelect={(cameraId) => {
+              setSelected(cameraId);
+              setSelectedKind(null);
+            }}
             focusCamera={selectedCamera}
             pendingCameraIds={pendingCameraIds}
             disruptions={snapshot?.disruptions ?? []}
+            focusFault={selectedKind === "infrastructure-fault"}
           />
         </div>
         {selectedCamera && (
@@ -88,7 +95,10 @@ export function App() {
         <aside className="feed">
           <AgentFeed
             actions={agentActions}
-            onLocate={(cameraId) => setSelected(cameraId)}
+            onLocate={(cameraId, kind) => {
+              setSelected(cameraId);
+              setSelectedKind(kind ?? null);
+            }}
             hitlEnforced={hitlEnforced}
           />
         </aside>

@@ -18,7 +18,13 @@ function evidenceSummary(evidenceJson: string): string {
   }
 }
 
-function AgentCard({ action, onLocate }: { action: AgentAction; onLocate: (cameraId: string) => void }) {
+function AgentCard({
+  action,
+  onLocate,
+}: {
+  action: AgentAction;
+  onLocate: (cameraId: string, kind?: string) => void;
+}) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -31,12 +37,15 @@ function AgentCard({ action, onLocate }: { action: AgentAction; onLocate: (camer
   };
 
   return (
-    <div className="agent-card">
+    <div className="agent-card" onClick={() => onLocate(action.camera_id, action.kind)}>
       <div className="kind">{KIND_LABEL[action.kind] ?? action.kind}</div>
       <button
         className="camera locate"
         title="Locate on map"
-        onClick={() => onLocate(action.camera_id)}
+        onClick={(e) => {
+          e.stopPropagation();
+          onLocate(action.camera_id, action.kind);
+        }}
       >
         {action.common_name} ⌖
       </button>
@@ -50,7 +59,7 @@ function AgentCard({ action, onLocate }: { action: AgentAction; onLocate: (camer
       )}
       {action.outcome && <div className="evidence">{action.outcome}</div>}
       {action.status === "PENDING_APPROVAL" && !action.superseded_by && (
-        <div className="actions">
+        <div className="actions" onClick={(e) => e.stopPropagation()}>
           <button disabled={busy} onClick={() => gate("APPROVED")}>Approve</button>
           <button className="ghost" disabled={busy} onClick={() => gate("REJECTED")}>Reject</button>
         </div>
@@ -97,7 +106,7 @@ export function AgentFeed({
   hitlEnforced,
 }: {
   actions: AgentAction[];
-  onLocate: (cameraId: string) => void;
+  onLocate: (cameraId: string, kind?: string) => void;
   hitlEnforced: boolean;
 }) {
   return (
