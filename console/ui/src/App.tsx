@@ -7,7 +7,7 @@ import { AgentFeed } from "./components/AgentFeed";
 import { useConsoleState } from "./api";
 
 export function App() {
-  const { snapshot, agentActions } = useConsoleState();
+  const { snapshot, agentActions, hitlEnforced } = useConsoleState();
   const [selected, setSelected] = useState<string | null>(null);
 
   const selectedCamera: CameraView | null = useMemo(
@@ -37,6 +37,7 @@ export function App() {
           <AgentFeed
             actions={agentActions}
             onLocate={(cameraId) => setSelected(cameraId)}
+            hitlEnforced={hitlEnforced}
           />
         </aside>
       </div>

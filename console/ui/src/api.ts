@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import type { AgentAction, StateSnapshot } from "@streamhouse/types";
+import type { AgentAction, AgentEventsFrame, StateSnapshot } from "@streamhouse/types";
 
 /**
  * Live state over SSE with a fetch fallback. The BFF recomputes freshness on
@@ -8,18 +8,23 @@ import type { AgentAction, StateSnapshot } from "@streamhouse/types";
 export function useConsoleState(): {
   snapshot: StateSnapshot | null;
   agentActions: AgentAction[];
+  hitlEnforced: boolean;
 } {
   const [snapshot, setSnapshot] = useState<StateSnapshot | null>(null);
   const [agentActions, setAgentActions] = useState<AgentAction[]>([]);
+  const [hitlEnforced, setHitlEnforced] = useState(true);
+  const applyAgent = (data: AgentEventsFrame) => {
+    setAgentActions(data.actions);
+    setHitlEnforced(data.hitlEnforced);
+  };
 
   useEffect(() => {
     let cancelled = false;
-    const applySnapshot = (data: StateSnapshot) => {
-      if (!cancelled) setSnapshot(data);
+    const safe = <T,>(fn: (data: T) => void) => (data: T) => {
+      if (!cancelled) fn(data);
     };
-    const applyAgent = (data: { actions: AgentAction[] }) => {
-      if (!cancelled) setAgentActions(data.actions);
-    };
+    const pushAgent = safe(applyAgent);
+    const applySnapshot = safe((data: StateSnapshot) => setSnapshot(data));
 
     fetch("/api/state")
       .then((r) => (r.ok ? r.json() : null))
@@ -27,7 +32,15 @@ export function useConsoleState(): {
       .catch(() => undefined);
     fetch("/api/agent-events")
       .then((r) => (r.ok ? r.json() : null))
-      .then((initial) => initial && applyAgent(initial))
+      .then((initial) => initial && pushAgent(initial))
+      .catch(() => undefined);
+    fetch("/api/hitl")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((initial) => {
+        if (initial && typeof initial.hitlEnforced === "boolean" && !cancelled) {
+          setHitlEnforced(initial.hitlEnforced);
+        }
+      })
       .catch(() => undefined);
 
     const source = new EventSource("/api/events");
@@ -40,7 +53,7 @@ export function useConsoleState(): {
     });
     source.addEventListener("agent", (event) => {
       try {
-        applyAgent(JSON.parse((event as MessageEvent).data));
+        pushAgent(JSON.parse((event as MessageEvent).data));
       } catch {
         // ignore malformed frames; next push will correct
       }
@@ -53,7 +66,7 @@ export function useConsoleState(): {
     };
   }, []);
 
-  return { snapshot, agentActions };
+  return { snapshot, agentActions, hitlEnforced };
 }
 
 /** HITL gate: publish the human decision as a stream event. */
@@ -65,6 +78,18 @@ export async function decide(
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ decision, actor: "console-operator" }),
+  });
+  if (response.ok) return { ok: true };
+  const body = await response.json().catch(() => ({}));
+  return { ok: false, error: body.error ?? `HTTP ${response.status}` };
+}
+
+/** Flip the HITL enforcement gate. When off, arriving actions auto-execute. */
+export async function setHitl(enforced: boolean): Promise<{ ok: boolean; error?: string }> {
+  const response = await fetch("/api/hitl", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ hitlEnforced: enforced }),
   });
   if (response.ok) return { ok: true };
   const body = await response.json().catch(() => ({}));

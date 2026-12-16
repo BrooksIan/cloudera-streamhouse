@@ -65,3 +65,10 @@ export interface AgentAction {
   updated_ts: string;
   outcome?: string;
 }
+
+/** Payload of the BFF's /api/agent-events and SSE "agent" frames. */
+export interface AgentEventsFrame {
+  actions: AgentAction[];
+  /** True while every arriving action holds at PENDING_APPROVAL for a human. */
+  hitlEnforced: boolean;
+}

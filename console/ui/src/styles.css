@@ -68,6 +68,23 @@ body {
 .feed .cards { flex: 1; overflow-y: auto; padding: 12px; }
 .feed .empty { color: var(--text-dim); padding: 12px; }
 
+/* HITL enforcement switch */
+.hitl-switch { display: flex; align-items: center; gap: 8px; padding: 0 12px 4px; }
+.hitl-toggle {
+  font: inherit;
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  padding: 5px 10px;
+  border-radius: 3px;
+  border: 1px solid var(--panel-edge);
+  background: var(--panel);
+  color: var(--text);
+  cursor: pointer;
+}
+.hitl-toggle.enforced { border-color: var(--fresh); color: var(--fresh); }
+.hitl-toggle.auto { border-color: var(--stale); color: var(--stale); }
+.hitl-toggle:disabled { opacity: 0.5; cursor: default; }
+
 .agent-card {
   border: 1px solid var(--panel-edge);
   border-radius: 6px;

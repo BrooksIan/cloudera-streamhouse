@@ -29,6 +29,35 @@ const STALE_FACTOR = 2;
 const cameras = new Map<string, CameraState>();
 const agentActions = new Map<string, AgentAction>();
 let controlProducer: { send(args: { topic: string; messages: { key: string; value: string }[] }): Promise<unknown> } | null = null;
+/**
+ * HITL enforcement switch. Enforced (default): actions wait at the gate for a
+ * human decision. Off: the BFF auto-approves arriving actions — the executor
+ * still runs, and the audit trail records the auto-approval with a distinct
+ * actor, so turning the gate off is itself a governed, visible event.
+ */
+let hitlEnforced = true;
+const AUTO_ACTOR = "auto-execute (HITL gate off)";
+
+async function publishDecision(action: AgentAction, decision: "APPROVED" | "REJECTED", actor: string): Promise<void> {
+  if (!controlProducer) throw new Error("control producer not ready");
+  await controlProducer.send({
+    topic: AGENT_CONTROL_TOPIC,
+    messages: [{
+      key: action.action_id,
+      value: JSON.stringify({
+        decision,
+        action_id: action.action_id,
+        camera_id: action.camera_id,
+        common_name: action.common_name,
+        kind: action.kind,
+        evidence: action.evidence,
+        recommendation: action.recommendation,
+        actor,
+        ts: new Date().toISOString(),
+      }),
+    }],
+  });
+}
 
 // ---------------------------------------------------------------------------
 // Current-state consumer
@@ -60,6 +89,12 @@ async function startConsumer(): Promise<void> {
               const existing = agentActions.get(action.action_id);
               if (!existing || existing.updated_ts <= action.updated_ts) {
                 agentActions.set(action.action_id, action);
+                // Gate off: auto-approve arrivals so the executor runs them
+                // without a human decision (audited under AUTO_ACTOR).
+                if (!hitlEnforced && action.status === "PENDING_APPROVAL") {
+                  void publishDecision(action, "APPROVED", AUTO_ACTOR).catch((error) =>
+                    console.error(`[hitl] auto-approve failed: ${String(error).slice(0, 120)}`));
+                }
               }
               return;
             }
@@ -158,11 +193,22 @@ function agentEventPayload() {
   return {
     actions: [...agentActions.values()].sort((a, b) =>
       a.updated_ts < b.updated_ts ? 1 : -1),
+    hitlEnforced,
   };
 }
 
 app.get("/api/agent-events", (_req, res) => {
   res.json(agentEventPayload());
+});
+
+app.get("/api/hitl", (_req, res) => {
+  res.json({ hitlEnforced });
+});
+
+app.put("/api/hitl", (req, res) => {
+  hitlEnforced = Boolean(req.body?.hitlEnforced);
+  console.log(`[hitl] enforcement ${hitlEnforced ? "ON" : "OFF"}`);
+  res.json({ hitlEnforced });
 });
 
 /**
@@ -183,23 +229,7 @@ app.post("/api/agent-actions/:id/decision", async (req, res) => {
   const actor = String(req.body?.actor ?? "console-operator").slice(0, 80);
   if (!controlProducer) return res.status(503).json({ error: "control producer not ready" });
   try {
-    await controlProducer.send({
-      topic: AGENT_CONTROL_TOPIC,
-      messages: [{
-        key: action.action_id,
-        value: JSON.stringify({
-          decision,
-          action_id: action.action_id,
-          camera_id: action.camera_id,
-          common_name: action.common_name,
-          kind: action.kind,
-          evidence: action.evidence,
-          recommendation: action.recommendation,
-          actor,
-          ts: new Date().toISOString(),
-        }),
-      }],
-    });
+    await publishDecision(action, decision, actor);
     res.json({ ok: true, decision, action_id: action.action_id });
   } catch (error) {
     res.status(502).json({ error: `control publish failed: ${String(error).slice(0, 120)}` });

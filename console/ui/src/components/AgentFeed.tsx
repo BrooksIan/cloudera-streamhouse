@@ -1,6 +1,6 @@
 import { useState } from "react";
 import type { AgentAction } from "@streamhouse/types";
-import { decide } from "../api";
+import { decide, setHitl } from "../api";
 
 const KIND_LABEL: Record<string, string> = {
   "camera-dead": "CAMERA DEAD",
@@ -54,10 +54,50 @@ function AgentCard({ action, onLocate }: { action: AgentAction; onLocate: (camer
   );
 }
 
-export function AgentFeed({ actions, onLocate }: { actions: AgentAction[]; onLocate: (cameraId: string) => void }) {
+function HitlSwitch({ enforced }: { enforced: boolean }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const flip = async () => {
+    setBusy(true);
+    setError(null);
+    const result = await setHitl(!enforced);
+    if (!result.ok) setError(result.error ?? "gate change failed");
+    setBusy(false);
+  };
+
+  return (
+    <div className="hitl-switch">
+      <button
+        className={`hitl-toggle ${enforced ? "enforced" : "auto"}`}
+        disabled={busy}
+        onClick={flip}
+        title={
+          enforced
+            ? "HITL enforced: arriving actions hold at PENDING_APPROVAL for a human decision"
+            : "HITL off: arriving actions are auto-approved and executed; transitions are tracked here and audited"
+        }
+      >
+        HITL GATE: {enforced ? "ENFORCED" : "AUTO-EXECUTE"}
+      </button>
+      {error && <span className="evidence error">{error}</span>}
+    </div>
+  );
+}
+
+export function AgentFeed({
+  actions,
+  onLocate,
+  hitlEnforced,
+}: {
+  actions: AgentAction[];
+  onLocate: (cameraId: string) => void;
+  hitlEnforced: boolean;
+}) {
   return (
     <>
       <h2>Agent activity · HITL gates</h2>
+      <HitlSwitch enforced={hitlEnforced} />
       <div className="cards">
         {actions.length === 0 ? (
           <div className="empty">
