@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import type { AgentAction, CameraView, StateSnapshot } from "@streamhouse/types";
 import { MapPanel } from "./components/MapPanel";
 import { CameraDetail } from "./components/CameraDetail";
@@ -15,6 +15,16 @@ export function App() {
   // Kind of the agent event that focused the map (null when the map itself
   // was clicked) — drives the red fault ring.
   const [selectedKind, setSelectedKind] = useState<string | null>(null);
+  // Stable identity: MapPanel's init effect depends on onSelect, and a fresh
+  // inline closure per render would tear the map down on every SSE push.
+  const selectFromMap = useCallback((cameraId: string) => {
+    setSelected(cameraId);
+    setSelectedKind(null);
+  }, []);
+  const locateFromFeed = useCallback((cameraId: string, kind?: string) => {
+    setSelected(cameraId);
+    setSelectedKind(kind ?? null);
+  }, []);
 
   const selectedCamera: CameraView | null = useMemo(
     () => snapshot?.cameras.find((c) => c.camera_id === selected) ?? null,
@@ -73,10 +83,7 @@ export function App() {
         <div className="map-panel">
           <MapPanel
             cameras={snapshot?.cameras ?? []}
-            onSelect={(cameraId) => {
-              setSelected(cameraId);
-              setSelectedKind(null);
-            }}
+            onSelect={selectFromMap}
             focusCamera={selectedCamera}
             pendingCameraIds={pendingCameraIds}
             disruptions={snapshot?.disruptions ?? []}
@@ -95,10 +102,7 @@ export function App() {
         <aside className="feed">
           <AgentFeed
             actions={agentActions}
-            onLocate={(cameraId, kind) => {
-              setSelected(cameraId);
-              setSelectedKind(kind ?? null);
-            }}
+            onLocate={locateFromFeed}
             hitlEnforced={hitlEnforced}
           />
         </aside>
