@@ -50,7 +50,129 @@ CREATE TABLE camera_state (
   'value.fields-include' = 'EXCEPT_KEY'
 );
 
--- Latest observation per camera = current state.
+-- Latest observation per camera = current state. All four sinks run as ONE
+-- statement-set job: separate INSERTs would submit per-sink jobs and exhaust
+-- the task slots.
+---------------------------------------------------------------------------
+-- Multi-domain fusion: road disruptions, weather and the air-quality index
+-- each get a current-state sink of their own. Same pattern as camera_state —
+-- upsert-kafka compacted topics the BFF and the correlation agent read.
+-- ---------------------------------------------------------------------------
+
+CREATE TABLE disruptions (
+  disruption_id STRING,
+  road STRING,
+  category STRING,
+  subcategory STRING,
+  severity STRING,
+  lat DOUBLE,
+  lon DOUBLE,
+  start_ts STRING,
+  end_ts STRING,
+  comments STRING,
+  active BOOLEAN,
+  ingested_at TIMESTAMP_LTZ(3),
+  PRIMARY KEY (disruption_id) NOT ENFORCED
+) WITH (
+  'connector' = 'upsert-kafka',
+  'topic' = 'city_disruption_state',
+  'properties.bootstrap.servers' = 'kafka:9092',
+  'key.format' = 'json',
+  'value.format' = 'json',
+  'value.fields-include' = 'EXCEPT_KEY'
+);
+
+CREATE TABLE disruptions_source (
+  disruption_id STRING,
+  road STRING,
+  category STRING,
+  subcategory STRING,
+  severity STRING,
+  lat DOUBLE,
+  lon DOUBLE,
+  start_ts STRING,
+  end_ts STRING,
+  comments STRING,
+  active BOOLEAN,
+  ingested_at TIMESTAMP_LTZ(3)
+) WITH (
+  'connector' = 'kafka',
+  'topic' = 'city.disruptions',
+  'properties.bootstrap.servers' = 'kafka:9092',
+  'properties.group.id' = 'flink-current-state-disruptions',
+  'scan.startup.mode' = 'earliest-offset',
+  'format' = 'json',
+  'json.timestamp-format.standard' = 'ISO-8601',
+  'json.ignore-parse-errors' = 'true'
+);
+
+CREATE TABLE weather_state (
+  location STRING,
+  temperature_c DOUBLE,
+  precipitation_mm DOUBLE,
+  wind_kph DOUBLE,
+  observed_at STRING,
+  PRIMARY KEY (location) NOT ENFORCED
+) WITH (
+  'connector' = 'upsert-kafka',
+  'topic' = 'city_weather_state',
+  'properties.bootstrap.servers' = 'kafka:9092',
+  'key.format' = 'json',
+  'value.format' = 'json',
+  'value.fields-include' = 'EXCEPT_KEY'
+);
+
+CREATE TABLE weather_source (
+  location STRING,
+  temperature_c DOUBLE,
+  precipitation_mm DOUBLE,
+  wind_kph DOUBLE,
+  observed_at STRING
+) WITH (
+  'connector' = 'kafka',
+  'topic' = 'city.weather',
+  'properties.bootstrap.servers' = 'kafka:9092',
+  'properties.group.id' = 'flink-current-state-weather',
+  'scan.startup.mode' = 'earliest-offset',
+  'format' = 'json',
+  'json.ignore-parse-errors' = 'true'
+);
+
+CREATE TABLE air_state (
+  location STRING,
+  forecast_band STRING,
+  forecast_summary STRING,
+  updated_at STRING,
+  PRIMARY KEY (location) NOT ENFORCED
+) WITH (
+  'connector' = 'upsert-kafka',
+  'topic' = 'city_air_state',
+  'properties.bootstrap.servers' = 'kafka:9092',
+  'key.format' = 'json',
+  'value.format' = 'json',
+  'value.fields-include' = 'EXCEPT_KEY'
+);
+
+CREATE TABLE air_source (
+  location STRING,
+  forecast_band STRING,
+  forecast_summary STRING,
+  updated_at STRING
+) WITH (
+  'connector' = 'kafka',
+  'topic' = 'city.air',
+  'properties.bootstrap.servers' = 'kafka:9092',
+  'properties.group.id' = 'flink-current-state-air',
+  'scan.startup.mode' = 'earliest-offset',
+  'format' = 'json',
+  'json.ignore-parse-errors' = 'true'
+);
+
+
+
+-- Current-state sinks: all four run as ONE statement-set job;
+BEGIN STATEMENT SET;
+
 INSERT INTO camera_state
 SELECT camera_id, common_name, lat, lon, available, `view`, image_url, video_url, capture_ts, ingested_at
 FROM (
@@ -59,3 +181,33 @@ FROM (
   FROM observations
 )
 WHERE rn = 1;
+
+INSERT INTO disruptions
+SELECT disruption_id, road, category, subcategory, severity, lat, lon,
+       start_ts, end_ts, comments, active, ingested_at
+FROM (
+  SELECT *,
+         ROW_NUMBER() OVER (PARTITION BY disruption_id ORDER BY ingested_at DESC) AS rn
+  FROM disruptions_source
+)
+WHERE rn = 1;
+
+INSERT INTO weather_state
+SELECT location, temperature_c, precipitation_mm, wind_kph, observed_at
+FROM (
+  SELECT *,
+         ROW_NUMBER() OVER (PARTITION BY location ORDER BY observed_at DESC) AS rn
+  FROM weather_source
+)
+WHERE rn = 1;
+
+INSERT INTO air_state
+SELECT location, forecast_band, forecast_summary, updated_at
+FROM (
+  SELECT *,
+         ROW_NUMBER() OVER (PARTITION BY location ORDER BY updated_at DESC) AS rn
+  FROM air_source
+)
+WHERE rn = 1;
+
+END;

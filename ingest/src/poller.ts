@@ -8,11 +8,13 @@
 
 import { Kafka, type Producer } from "kafkajs";
 import { transformPlaces, type TfLPlace } from "./transform.js";
+import { pollFusion, tombstonesFor } from "./fusion.js";
 
 const BROKERS = (process.env.KAFKA_BROKERS ?? "localhost:9092").split(",");
 const OBSERVATIONS_TOPIC = "jamcam.observations";
 const HEALTH_TOPIC = "jamcam.health";
 const POLL_INTERVAL_MS = Number(process.env.POLL_INTERVAL_MS ?? 60_000);
+const FUSION_INTERVAL_MS = Number(process.env.FUSION_INTERVAL_MS ?? 300_000);
 const API_URL =
   process.env.TFL_JAMCAM_URL ?? "https://api.tfl.gov.uk/Place/Type/JamCam";
 
@@ -65,6 +67,42 @@ export async function enrichCaptureTimestamps(
   await Promise.all(
     Array.from({ length: Math.min(concurrency, observations.length) }, worker),
   );
+}
+
+/**
+ * City-fusion poll: refresh the multi-domain context feeds and tombstone
+ * disruptions that disappeared since the previous poll (they ended, not
+ * vanished — the current-state sinks need the explicit inactive record).
+ */
+export async function pollFusionOnce(
+  producer: Producer,
+  seen: Set<string>,
+): Promise<void> {
+  await pollFusion(async (records) => {
+    const current = new Set(
+      records.filter((r) => r.topic === "city.disruptions").map((r) => r.key),
+    );
+    // Full records, not bare flags: the Flink JSON parser skips records with
+    // missing fields, so tombstones must carry the whole schema.
+    const tombstones = tombstonesFor(seen, current).map((t) => ({
+      topic: "city.disruptions",
+      key: t.disruption_id,
+      value: t as unknown,
+    }));
+    seen.clear();
+    for (const id of current) seen.add(id);
+
+    const byTopic = new Map<string, { key: string; value: unknown }[]>();
+    for (const r of [...records, ...tombstones]) {
+      const batch = byTopic.get(r.topic) ?? [];
+      batch.push({ key: r.key, value: r.value });
+      byTopic.set(r.topic, batch);
+    }
+    await Promise.all(
+      [...byTopic].map(([topic, batch]) => produceBatch(producer, topic, batch)),
+    );
+    console.log(`[fusion] produced domains: ${[...byTopic].join(", ")}; disruptions tracked: ${seen.size}`);
+  });
 }
 
 async function produceBatch(
@@ -121,10 +159,25 @@ export async function runLoop(): Promise<void> {
 
   void tick();
   const timer = setInterval(tick, POLL_INTERVAL_MS);
+
+  // Multi-domain context feeds run on their own cadence; a disruption
+  // snapshot refresh every FUSION_INTERVAL_MS is plenty.
+  const seenDisruptions = new Set<string>();
+  const fusionTick = async () => {
+    try {
+      await pollFusionOnce(producer, seenDisruptions);
+    } catch (error) {
+      console.error(`[fusion] failed, will retry: ${String(error)}`);
+    }
+  };
+  void fusionTick();
+  const fusionTimer = setInterval(fusionTick, FUSION_INTERVAL_MS);
+
   const shutdown = async () => {
     if (stopped) return;
     stopped = true;
     clearInterval(timer);
+    clearInterval(fusionTimer);
     await producer.disconnect();
     process.exit(0);
   };

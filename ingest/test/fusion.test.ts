@@ -1,0 +1,124 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import {
+  parsePoint,
+  pollFusion,
+  tombstonesFor,
+  transformAir,
+  transformDisruptions,
+  transformWeather,
+} from "../src/fusion.js";
+
+test("parsePoint reads TfL geo order (lon,lat)", () => {
+  const p = parsePoint("[-0.15332,51.504823]");
+  assert.equal(p.lon, -0.15332);
+  assert.equal(p.lat, 51.504823);
+  assert.deepEqual(parsePoint(undefined), { lat: null, lon: null });
+  assert.deepEqual(parsePoint("junk"), { lat: null, lon: null });
+});
+
+test("transformDisruptions normalizes TfL fields", () => {
+  const events = transformDisruptions([
+    {
+      id: "TIMS-1",
+      point: "[-0.15,51.5]",
+      severity: "Serious",
+      category: "Planned events",
+      subCategory: "Community event",
+      location: "[A4202] PARK LANE (W1J) (Westminster)",
+      startDateTime: "2026-12-01T00:00:00Z",
+    },
+    { id: undefined, point: "[0,0]" }, // dropped: no id
+  ]);
+  assert.equal(events.length, 1);
+  const e = events[0];
+  assert.equal(e.disruption_id, "TIMS-1");
+  assert.equal(e.road, "[A4202] PARK LANE (W1J) (Westminster)");
+  assert.equal(e.lat, 51.5);
+  assert.equal(e.lon, -0.15);
+  assert.equal(e.active, true);
+});
+
+test("tombstonesFor marks vanished disruptions inactive", () => {
+  const previous = new Set(["TIMS-1", "TIMS-2"]);
+  const current = new Set(["TIMS-2"]);
+  const tombstones = tombstonesFor(previous, current);
+  assert.equal(tombstones.length, 1);
+  assert.equal(tombstones[0].disruption_id, "TIMS-1");
+  assert.equal(tombstones[0].active, false);
+});
+
+test("transformWeather keeps the open-meteo current block", () => {
+  const w = transformWeather({
+    current: { temperature_2m: 4.2, precipitation: 1.5, wind_speed_10m: 33, time: "2026-12-16T22:00" },
+  });
+  assert.equal(w.location, "london");
+  assert.equal(w.temperature_c, 4.2);
+  assert.equal(w.precipitation_mm, 1.5);
+  assert.equal(w.wind_kph, 33);
+});
+
+test("transformAir takes the current forecast band", () => {
+  const a = transformAir({ currentForecast: [{ forecastBand: "Moderate", forecastSummary: "Dirty air" }] });
+  assert.equal(a.location, "london");
+  assert.equal(a.forecast_band, "Moderate");
+  assert.equal(a.forecast_summary, "Dirty air");
+  assert.deepEqual(transformAir({}), {
+    location: "london",
+    forecast_band: null,
+    forecast_summary: null,
+    updated_at: a.updated_at,
+  });
+});
+
+test("pollFusion produces per-domain records and survives a failing feed", async () => {
+  const produced: { topic: string; key: string; value: unknown }[] = [];
+  // Three fetches, one will 500 via a bogus URL injection: run against the
+  // real network is not unit-testable, so assert only the shape contract of
+  // the produce callback with stubbed fetch.
+  const originalFetch = globalThis.fetch;
+  const responses: Record<string, unknown> = {
+    "https://api.tfl.gov.uk/Road/all/disruption": [{ id: "TIMS-9", point: "[0,0]" }],
+    "https://weather.test": { current: { temperature_2m: 3, precipitation: 0, wind_speed_10m: 10 } },
+    "https://air.test": { currentForecast: [{ forecastBand: "Low" }] },
+  };
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    const body = responses[url];
+    if (body === undefined) throw new TypeError(`unmocked ${url}`);
+    return new Response(JSON.stringify(body), { status: 200 });
+  }) as typeof fetch;
+  try {
+    process.env.TFL_DISRUPTIONS_URL = "https://api.tfl.gov.uk/Road/all/disruption";
+    process.env.WEATHER_URL = "https://weather.test";
+    process.env.TFL_AIR_URL = "https://air.test";
+    await pollFusion(async (records) => produced.push(...records));
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+  const topics = new Set(produced.map((r) => r.topic));
+  assert.deepEqual([...topics].sort(), ["city.air", "city.disruptions", "city.weather"]);
+  const weather = produced.find((r) => r.topic === "city.weather");
+  assert.equal(weather?.key, "london");
+  assert.equal((weather?.value as { temperature_c: number }).temperature_c, 3);
+});
+
+test("pollFusion keeps other domains alive when one feed fails", async () => {
+  const produced: { topic: string; key: string }[] = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    if (String(input).includes("disruption")) return new Response("boom", { status: 500 });
+    return new Response(JSON.stringify({ current: {}, currentForecast: [{}] }), { status: 200 });
+  }) as typeof fetch;
+  try {
+    process.env.TFL_DISRUPTIONS_URL = "https://disruption.test";
+    process.env.WEATHER_URL = "https://weather.test";
+    process.env.TFL_AIR_URL = "https://air.test";
+    await pollFusion(async (records) => produced.push(...records));
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+  const topics = new Set(produced.map((r) => r.topic));
+  assert.ok(!topics.has("city.disruptions"));
+  assert.ok(topics.has("city.weather") && topics.has("city.air"));
+});

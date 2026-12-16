@@ -19,8 +19,14 @@ from datetime import datetime, timezone
 
 from pyflink.common import Row, Types
 from pyflink.datastream import StreamExecutionEnvironment
-from pyflink.datastream.functions import KeyedProcessFunction, FlatMapFunction
-from pyflink.datastream.state import ValueStateDescriptor
+from pyflink.datastream.functions import (
+    FlatMapFunction,
+    KeyedBroadcastProcessFunction,
+)
+from pyflink.datastream.state import (
+    MapStateDescriptor,
+    ValueStateDescriptor,
+)
 from pyflink.table import StreamTableEnvironment
 from pyflink.table import expressions as E
 
@@ -30,6 +36,7 @@ def alias_fields(*names):
 
 import detector
 import executor
+import fusion
 import mistral
 
 KAFKA = "kafka:9092"
@@ -42,32 +49,73 @@ ACTION_ROW = Types.ROW_NAMED(
     [Types.STRING()] * 8,
 )
 OBS_ROW = Types.ROW_NAMED(
-    ["camera_id", "common_name", "available", "view", "image_url",
+    ["camera_id", "common_name", "lat", "lon", "available", "view", "image_url",
      "capture_ts", "ingested_at"],
-    [Types.STRING(), Types.STRING(), Types.BOOLEAN(), Types.STRING(),
-     Types.STRING(), Types.STRING(), Types.STRING()],
+    [Types.STRING(), Types.STRING(), Types.DOUBLE(), Types.DOUBLE(),
+     Types.BOOLEAN(), Types.STRING(), Types.STRING(), Types.STRING(), Types.STRING()],
 )
 CONTROL_ROW = Types.ROW_NAMED(
     ["decision", "action_id", "camera_id", "common_name", "kind",
      "evidence", "recommendation", "actor", "ts"],
     [Types.STRING()] * 9,
 )
+# Tagged city-context record: one broadcast stream carries all domains.
+CONTEXT_ROW = Types.ROW_NAMED(
+    ["domain", "key", "payload"],
+    [Types.STRING(), Types.STRING(), Types.STRING()],
+)
 
 
-class BreachDetector(KeyedProcessFunction):
-    """Keyed by camera_id; throttles breach actions per camera."""
+class BreachDetector(KeyedBroadcastProcessFunction):
+    """Keyed by camera_id; throttles breach actions per camera.
+
+    The broadcast side carries the fused city context (road disruptions,
+    weather, air quality): a breach within fusion.CORRELATION_RADIUS_M of an
+    active disruption is a correlated infrastructure fault, not a sensor
+    ticket. Missing context degrades to the plain camera behaviour.
+    """
+
+    CONTEXT_DESCRIPTOR = MapStateDescriptor(
+        "city-context", Types.STRING(), Types.PICKLED_BYTE_ARRAY())
 
     def open(self, ctx):
         self.state = ctx.get_state(ValueStateDescriptor("dupe", Types.PICKLED_BYTE_ARRAY()))
+
+    def _context(self, ctx):
+        bstate = ctx.get_broadcast_state(self.CONTEXT_DESCRIPTOR)
+        # All disruptions live as one pickled {id: record} dict under the
+        # "disruptions" key: PyFlink's read-only broadcast state has no
+        # key enumeration, so per-id keys would be unreadable here.
+        disruptions = list((bstate.get("disruptions") or {}).values())
+        return disruptions, bstate.get("weather"), bstate.get("air")
+
+    def process_broadcast_element(self, value, ctx):
+        # value = (domain, key, payload); tombstoned disruptions (active
+        # false) leave the disruption dict entirely.
+        bstate = ctx.get_broadcast_state(self.CONTEXT_DESCRIPTOR)
+        try:
+            payload = json.loads(value[2]) if value[2] else None
+        except (TypeError, ValueError):
+            return
+        if value[0] == "disruption":
+            merged = dict(bstate.get("disruptions") or {})
+            if payload and payload.get("active", False):
+                merged[value[1]] = payload
+            else:
+                merged.pop(value[1], None)
+            bstate.put("disruptions", merged)
+        elif value[0] in ("weather", "air") and payload:
+            bstate.put(value[0], payload)
 
     def process_element(self, value, ctx):
         ev = {
             "camera_id": value[0],
             "common_name": value[1] or value[0],
-            "available": bool(value[2]),
-            "capture_ts": value[5],
-            "ingested_at": value[6],
+            "available": bool(value[4]),
+            "capture_ts": value[7],
+            "ingested_at": value[8],
         }
+        camera_lat, camera_lon = value[2], value[3]
         now_ms = time.time() * 1000
         stale = detector.staleness_ms(ev["capture_ts"], ev["ingested_at"])
         kind = detector.classify(ev["available"], stale, SLA_MS)
@@ -77,7 +125,11 @@ class BreachDetector(KeyedProcessFunction):
             return
         evidence = detector.evidence(
             ev["available"], ev["capture_ts"], ev["ingested_at"], stale, SLA_MS)
+        disruptions, weather, air = self._context(ctx)
+        kind, evidence, override = fusion.correlate(
+            kind, evidence, camera_lat, camera_lon, disruptions, weather, air)
         recommendation = (mistral.draft_with_mistral(kind, evidence)
+                          or override
                           or detector.recommendation_for(kind, evidence))
         action = detector.make_action(
             ev["camera_id"], ev["common_name"], kind, evidence,
@@ -134,12 +186,50 @@ def build(env: StreamExecutionEnvironment):
 
     t_env.execute_sql(f"""
         CREATE TABLE observations (
-          camera_id STRING, common_name STRING, available BOOLEAN, `view` STRING,
+          camera_id STRING, common_name STRING, lat DOUBLE, lon DOUBLE,
+          available BOOLEAN, `view` STRING,
           image_url STRING, capture_ts STRING, ingested_at STRING
         ) WITH (
           'connector'='kafka', 'topic'='jamcam.observations',
           'properties.bootstrap.servers'='{brokers}',
           'properties.group.id'='flink-agent-detector',
+          'scan.startup.mode'='earliest-offset',
+          'format'='json', 'json.ignore-parse-errors'='true'
+        )""")
+
+    t_env.execute_sql(f"""
+        CREATE TABLE context_disruptions (
+          disruption_id STRING, road STRING, category STRING, subcategory STRING,
+          severity STRING, lat DOUBLE, lon DOUBLE, start_ts STRING, end_ts STRING,
+          comments STRING, active BOOLEAN, ingested_at STRING
+        ) WITH (
+          'connector'='kafka', 'topic'='city.disruptions',
+          'properties.bootstrap.servers'='{brokers}',
+          'properties.group.id'='flink-agent-context-disruptions',
+          'scan.startup.mode'='earliest-offset',
+          'format'='json', 'json.ignore-parse-errors'='true'
+        )""")
+
+    t_env.execute_sql(f"""
+        CREATE TABLE context_weather (
+          location STRING, temperature_c DOUBLE, precipitation_mm DOUBLE,
+          wind_kph DOUBLE, observed_at STRING
+        ) WITH (
+          'connector'='kafka', 'topic'='city.weather',
+          'properties.bootstrap.servers'='{brokers}',
+          'properties.group.id'='flink-agent-context-weather',
+          'scan.startup.mode'='earliest-offset',
+          'format'='json', 'json.ignore-parse-errors'='true'
+        )""")
+
+    t_env.execute_sql(f"""
+        CREATE TABLE context_air (
+          location STRING, forecast_band STRING, forecast_summary STRING,
+          updated_at STRING
+        ) WITH (
+          'connector'='kafka', 'topic'='city.air',
+          'properties.bootstrap.servers'='{brokers}',
+          'properties.group.id'='flink-agent-context-air',
           'scan.startup.mode'='earliest-offset',
           'format'='json', 'json.ignore-parse-errors'='true'
         )""")
@@ -176,12 +266,49 @@ def build(env: StreamExecutionEnvironment):
           'format'='json', 'json.ignore-parse-errors'='true'
         )""")
 
-    # Pipeline A: observations -> breach detection -> pending actions
+    # Pipeline A: observations + broadcast city context -> breach detection
+    # -> correlated pending actions.
     obs = t_env.sql_query(
-        "SELECT camera_id, common_name, available, `view`, image_url, capture_ts, ingested_at "
-        "FROM observations")
+        "SELECT camera_id, common_name, lat, lon, available, `view`, image_url, "
+        "capture_ts, ingested_at FROM observations")
     obs_stream = t_env.to_append_stream(obs, OBS_ROW)
-    actions = obs_stream.key_by(lambda r: r[0]).process(BreachDetector(), output_type=ACTION_ROW)
+
+    # City context: tag each domain record, union, broadcast to every
+    # detector subtask so a camera breach can correlate across domains.
+    disruption_rows = t_env.to_append_stream(t_env.sql_query(
+        "SELECT disruption_id, road, category, subcategory, severity, lat, lon, "
+        "start_ts, end_ts, comments, active, ingested_at FROM context_disruptions"),
+        Types.ROW_NAMED(
+            ["disruption_id", "road", "category", "subcategory", "severity", "lat",
+             "lon", "start_ts", "end_ts", "comments", "active", "ingested_at"],
+            [Types.STRING(), Types.STRING(), Types.STRING(), Types.STRING(),
+             Types.STRING(), Types.DOUBLE(), Types.DOUBLE(), Types.STRING(),
+             Types.STRING(), Types.STRING(), Types.BOOLEAN(), Types.STRING()]))
+    weather_rows = t_env.to_append_stream(t_env.sql_query(
+        "SELECT location, temperature_c, precipitation_mm, wind_kph, observed_at "
+        "FROM context_weather"),
+        Types.ROW_NAMED(
+            ["location", "temperature_c", "precipitation_mm", "wind_kph", "observed_at"],
+            [Types.STRING(), Types.DOUBLE(), Types.DOUBLE(), Types.DOUBLE(), Types.STRING()]))
+    air_rows = t_env.to_append_stream(t_env.sql_query(
+        "SELECT location, forecast_band, forecast_summary, updated_at FROM context_air"),
+        Types.ROW_NAMED(
+            ["location", "forecast_band", "forecast_summary", "updated_at"],
+            [Types.STRING(), Types.STRING(), Types.STRING(), Types.STRING()]))
+
+    context = disruption_rows.map(
+        lambda r: Row("disruption", str(r[0]), json.dumps(r.as_dict())),
+        output_type=CONTEXT_ROW).union(
+        weather_rows.map(lambda r: Row("weather", str(r[0]), json.dumps(r.as_dict())),
+                         output_type=CONTEXT_ROW)).union(
+        air_rows.map(lambda r: Row("air", str(r[0]), json.dumps(r.as_dict())),
+                     output_type=CONTEXT_ROW))
+
+    context_descriptor = BreachDetector.CONTEXT_DESCRIPTOR
+    actions = (obs_stream
+               .key_by(lambda r: r[0])
+               .connect(context.broadcast(context_descriptor))
+               .process(BreachDetector(), output_type=ACTION_ROW))
     # ROW_NAMED output types carry their field names; the Table derives them.
     actions_table = t_env.from_data_stream(actions)
 

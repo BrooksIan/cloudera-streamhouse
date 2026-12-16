@@ -14,12 +14,24 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import express from "express";
 import { Kafka } from "kafkajs";
-import type { AgentAction, CameraState, CameraView, FleetStats, StateSnapshot } from "@streamhouse/types";
+import type {
+  AgentAction,
+  CameraState,
+  CameraView,
+  CityAir,
+  CityDisruption,
+  CityWeather,
+  FleetStats,
+  StateSnapshot,
+} from "@streamhouse/types";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT ?? 8200);
 const BROKERS = (process.env.KAFKA_BROKERS ?? "localhost:9092").split(",");
 const STATE_TOPIC = "camera_state";
+const DISRUPTIONS_TOPIC = "city_disruption_state";
+const WEATHER_TOPIC = "city_weather_state";
+const AIR_TOPIC = "city_air_state";
 const AGENT_ACTIONS_TOPIC = "agent.actions";
 const AGENT_CONTROL_TOPIC = "agent.control";
 /** Freshness SLA: a camera is "fresh" while its capture is younger than this. */
@@ -28,6 +40,9 @@ const STALE_FACTOR = 2;
 
 const cameras = new Map<string, CameraState>();
 const agentActions = new Map<string, AgentAction>();
+const cityDisruptions = new Map<string, CityDisruption>();
+let cityWeather: CityWeather | null = null;
+let cityAir: CityAir | null = null;
 let controlProducer: { send(args: { topic: string; messages: { key: string; value: string }[] }): Promise<unknown> } | null = null;
 /**
  * HITL enforcement switch. Enforced (default): actions wait at the gate for a
@@ -78,10 +93,31 @@ async function startConsumer(): Promise<void> {
       await consumer.connect();
       await consumer.subscribe({ topic: STATE_TOPIC, fromBeginning: true });
       await consumer.subscribe({ topic: AGENT_ACTIONS_TOPIC, fromBeginning: true });
+      await consumer.subscribe({ topic: DISRUPTIONS_TOPIC, fromBeginning: true });
+      await consumer.subscribe({ topic: WEATHER_TOPIC, fromBeginning: true });
+      await consumer.subscribe({ topic: AIR_TOPIC, fromBeginning: true });
       await consumer.run({
         eachMessage: async ({ topic, message }) => {
           if (!message.value) return;
           try {
+            if (topic === DISRUPTIONS_TOPIC || topic === WEATHER_TOPIC || topic === AIR_TOPIC) {
+              // City-domain upsert topics: the key carries disruption_id or
+              // location (value.fields-include = EXCEPT_KEY).
+              const key = message.key
+                ? (JSON.parse(message.key.toString()) as { disruption_id?: string; location?: string })
+                : undefined;
+              const id = key?.disruption_id ?? key?.location;
+              if (!id) return;
+              const value = JSON.parse(message.value.toString());
+              if (topic === DISRUPTIONS_TOPIC) {
+                cityDisruptions.set(id, { ...(value as CityDisruption), disruption_id: id });
+              } else if (topic === WEATHER_TOPIC) {
+                cityWeather = { ...(value as CityWeather), location: id };
+              } else {
+                cityAir = { ...(value as CityAir), location: id };
+              }
+              return;
+            }
             if (topic === AGENT_ACTIONS_TOPIC) {
               // Status transitions arrive as new records for the same
               // action_id; keep the newest by updated_ts.
@@ -110,7 +146,7 @@ async function startConsumer(): Promise<void> {
           }
         },
       });
-      console.log(`[state] consuming ${STATE_TOPIC} + ${AGENT_ACTIONS_TOPIC} from ${BROKERS.join(",")}`);
+      console.log(`[state] consuming camera_state + agent.actions + city domains from ${BROKERS.join(",")}`);
       return;
     } catch (error) {
       console.error(`[state] consumer start failed (attempt ${attempt}): ${String(error).slice(0, 160)}`);
@@ -171,6 +207,9 @@ function snapshot(): StateSnapshot {
     stats: computeStats(views, now),
     serverTime: new Date(now).toISOString(),
     freshnessSlaMs: FRESHNESS_SLA_MS,
+    disruptions: [...cityDisruptions.values()].filter((d) => d.active),
+    weather: cityWeather,
+    air: cityAir,
   };
 }
 

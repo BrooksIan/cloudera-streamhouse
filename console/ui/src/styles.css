@@ -85,6 +85,16 @@ body {
 .hitl-toggle.auto { border-color: var(--stale); color: var(--stale); }
 .hitl-toggle:disabled { opacity: 0.5; cursor: default; }
 
+/* Fused city-domain context chips in the header */
+.context-chip {
+  font-size: 11px;
+  padding: 3px 8px;
+  border: 1px solid var(--panel-edge);
+  border-radius: 3px;
+  color: var(--text-dim);
+  white-space: nowrap;
+}
+
 .agent-card {
   border: 1px solid var(--panel-edge);
   border-radius: 6px;

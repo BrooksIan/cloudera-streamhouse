@@ -37,11 +37,47 @@ export interface FleetStats {
   newestObservationAgeMs: number | null;
 }
 
+/** One fused city domain: TfL road disruptions (current-state, active flag). */
+export interface CityDisruption {
+  disruption_id: string;
+  road: string | null;
+  category: string | null;
+  subcategory: string | null;
+  severity: string | null;
+  lat: number | null;
+  lon: number | null;
+  start_ts: string | null;
+  end_ts: string | null;
+  comments: string | null;
+  active: boolean;
+  ingested_at: string;
+}
+
+/** Open-Meteo current conditions for the city centre. */
+export interface CityWeather {
+  location: string;
+  temperature_c: number | null;
+  precipitation_mm: number | null;
+  wind_kph: number | null;
+  observed_at: string;
+}
+
+/** TfL daily air-quality forecast band. */
+export interface CityAir {
+  location: string;
+  forecast_band: string | null;
+  forecast_summary: string | null;
+  updated_at: string;
+}
+
 export interface StateSnapshot {
   cameras: CameraView[];
   stats: FleetStats;
   serverTime: string;
   freshnessSlaMs: number;
+  disruptions: CityDisruption[];
+  weather: CityWeather | null;
+  air: CityAir | null;
 }
 
 /** UI-facing camera with derived freshness state. */

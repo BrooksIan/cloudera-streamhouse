@@ -1,11 +1,16 @@
 import { useEffect, useMemo, useRef } from "react";
 import maplibregl, { type Map as MapLibreMap } from "maplibre-gl";
-import type { CameraView } from "@streamhouse/types";
+import type { CameraView, CityDisruption } from "@streamhouse/types";
 
 const STATE_COLOR: Record<CameraView["freshness"], string> = {
   fresh: "#3fb96f",
   stale: "#e0a83a",
   dead: "#e05555",
+};
+
+const SEVERITY_COLOR: Record<string, string> = {
+  Serious: "#e05555",
+  Severe: "#e05555",
 };
 
 // OpenFreeMap Liberty: proper city detail (streets, boroughs, POIs), free,
@@ -19,6 +24,7 @@ export function MapPanel({
   onSelect,
   focusCamera,
   pendingCameraIds,
+  disruptions,
 }: {
   cameras: CameraView[];
   onSelect: (cameraId: string) => void;
@@ -28,6 +34,8 @@ export function MapPanel({
   /** Cameras with an open PENDING_APPROVAL action; drawn as pulsing rings
    *  so "where the agent is asking for a human" is visible spatially. */
   pendingCameraIds?: string[];
+  /** Fused city domain: active TfL road disruptions. */
+  disruptions?: CityDisruption[];
 }) {
   const container = useRef<HTMLDivElement>(null);
   const mapRef = useRef<MapLibreMap | null>(null);
@@ -79,6 +87,20 @@ export function MapPanel({
           "circle-opacity": 0.12,
           "circle-stroke-width": 2.5,
           "circle-stroke-color": "#e0a83a",
+        },
+      });
+      // Fused city domain: active TfL road disruptions (larger hollow marks).
+      map.addSource("disruptions", { type: "geojson", data: emptyCollection() });
+      map.addLayer({
+        id: "disruption-marks",
+        type: "circle",
+        source: "disruptions",
+        paint: {
+          "circle-radius": 6,
+          "circle-color": ["get", "color"],
+          "circle-opacity": 0.25,
+          "circle-stroke-width": 1.5,
+          "circle-stroke-color": ["get", "color"],
         },
       });
       map.on("click", "camera-dots", (event) => {
@@ -149,6 +171,30 @@ export function MapPanel({
       (source as maplibregl.GeoJSONSource).setData(pendingGeojson as never);
     }
   }, [pendingGeojson]);
+
+  const disruptionGeojson = useMemo(
+    () => ({
+      type: "FeatureCollection" as const,
+      features: (disruptions ?? [])
+        .filter((d) => d.lat !== null && d.lon !== null)
+        .map((d) => ({
+          type: "Feature" as const,
+          geometry: { type: "Point" as const, coordinates: [d.lon!, d.lat!] },
+          properties: {
+            disruption_id: d.disruption_id,
+            color: SEVERITY_COLOR[d.severity ?? ""] ?? "#e0a83a",
+          },
+        })),
+    }),
+    [disruptions],
+  );
+
+  useEffect(() => {
+    const source = mapRef.current?.getSource("disruptions");
+    if (source && "setData" in source) {
+      (source as maplibregl.GeoJSONSource).setData(disruptionGeojson as never);
+    }
+  }, [disruptionGeojson]);
 
   // Fly to and mark the focused camera (agent-card click → map location).
   useEffect(() => {

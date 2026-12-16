@@ -5,6 +5,7 @@ import { decide, setHitl } from "../api";
 const KIND_LABEL: Record<string, string> = {
   "camera-dead": "CAMERA DEAD",
   "camera-stale": "FRAME STALE",
+  "infrastructure-fault": "INFRA FAULT · MULTI-DOMAIN",
 };
 
 function evidenceSummary(evidenceJson: string): string {

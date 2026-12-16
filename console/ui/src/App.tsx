@@ -39,6 +39,17 @@ export function App() {
     <>
       <header className="header">
         <h1>STREAMHOUSE · CITY CURRENT-STATE BOARD</h1>
+        <span className="context-chip" title="Open-Meteo current conditions, fused into the streamhouse">
+          {snapshot?.weather
+            ? `${snapshot.weather.temperature_c?.toFixed(1) ?? "–"}°C · ${snapshot.weather.precipitation_mm?.toFixed(1) ?? "0"} mm/h · ${Math.round(snapshot.weather.wind_kph ?? 0)} km/h`
+            : "weather …"}
+        </span>
+        <span className="context-chip" title="TfL daily air-quality forecast band">
+          AIR {snapshot?.air?.forecast_band?.toUpperCase() ?? "…"}
+        </span>
+        <span className="context-chip" title="Active TfL road disruptions in the current-state store">
+          DISRUPTIONS {snapshot ? snapshot.disruptions.length : "…"}
+        </span>
         <span className="sla-clock">
           SLA: fresh ≤ {snapshot ? Math.round(snapshot.freshnessSlaMs / 60_000) : 10} min
         </span>
@@ -51,6 +62,7 @@ export function App() {
             onSelect={setSelected}
             focusCamera={selectedCamera}
             pendingCameraIds={pendingCameraIds}
+            disruptions={snapshot?.disruptions ?? []}
           />
         </div>
         {selectedCamera && (
