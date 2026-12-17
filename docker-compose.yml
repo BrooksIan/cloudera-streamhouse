@@ -138,6 +138,12 @@ services:
     environment:
       KAFKA_BROKERS: kafka:9092
       POLL_INTERVAL_MS: "60000"
+      # Registered-tier feeds: set these after signing up (both free).
+      # TFL key: https://api-portal.tfl.gov.uk/ (lifts rate limits, richer feeds)
+      # BODS key: https://data.bus-data.dft.gov.uk/ (true bus GPS via SIRI-VM)
+      TFL_APP_ID: "${TFL_APP_ID:-}"
+      TFL_APP_KEY: "${TFL_APP_KEY:-}"
+      BODS_API_KEY: "${BODS_API_KEY:-}"
 
   # --------------------------------------------------- Watchdog agent (Flink)
   agent:

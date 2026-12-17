@@ -18,12 +18,25 @@ export function BusDetail({ bus, onClose }: { bus: CityBus; onClose: () => void 
       <div className="kv"><span className="k">vehicle</span><span>{bus.vehicle_id}</span></div>
       <div className="kv"><span className="k">line</span><span>{bus.line_id || "—"}</span></div>
       <div className="kv"><span className="k">destination</span><span>{bus.destination || "—"}</span></div>
-      <div className="kv"><span className="k">approaching</span><span>{bus.stop_name}</span></div>
-      <div className="kv"><span className="k">eta</span><span>{fmtEta(bus.time_to_station_s)}</span></div>
-      <div className="kv"><span className="k">bearing</span><span>{bus.bearing !== null ? `${bus.bearing}°` : "—"}</span></div>
+      {bus.stop_name && (
+        <div className="kv"><span className="k">approaching</span><span>{bus.stop_name}</span></div>
+      )}
+      <div className="kv">
+        <span className="k">position</span>
+        <span>
+          {bus.lat.toFixed(5)}, {bus.lon.toFixed(5)}
+          {bus.bearing !== null ? ` · ${bus.bearing}°` : ""}
+        </span>
+      </div>
+      {bus.time_to_station_s !== null && (
+        <div className="kv"><span className="k">eta</span><span>{fmtEta(bus.time_to_station_s)}</span></div>
+      )}
       <div className="kv" style={{ marginTop: 8 }}>
         <span className="k" style={{ fontSize: 10 }}>
-          Position derived from TfL bus arrivals at central interchanges (not raw GPS) · Contains TfL Open Data
+          {bus.time_to_station_s !== null
+            ? "Position derived from TfL bus arrivals at central interchanges (not raw GPS)"
+            : "Real GPS position via the DfT Bus Open Data Service (SIRI-VM)"}{" "}
+          · Contains TfL Open Data
         </span>
       </div>
     </>

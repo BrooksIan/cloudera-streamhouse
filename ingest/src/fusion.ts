@@ -253,6 +253,19 @@ const transitUrl = () =>
   process.env.TFL_TRANSIT_URL ??
   "https://api.tfl.gov.uk/Line/Mode/tube,overground,dlr,elizabeth-line,bus/Status";
 
+/** Registered-tier auth: append app_id/app_key when env vars are set. The
+ *  keyless anonymous tier works but is rate-throttled; registration at
+ *  api-portal.tfl.gov.uk lifts the cap and unlocks the richer feeds. */
+export function tflAuthParams(): string {
+  const params = new URLSearchParams();
+  const appId = process.env.TFL_APP_ID?.trim();
+  const appKey = process.env.TFL_APP_KEY?.trim();
+  if (appId) params.set("app_id", appId);
+  if (appKey) params.set("app_key", appKey);
+  const q = params.toString();
+  return q ? `?${q}` : "";
+}
+
 async function fetchJson<T>(url: string): Promise<T> {
   const response = await fetch(url, {
     headers: { Accept: "application/json" },
@@ -267,11 +280,11 @@ async function fetchJson<T>(url: string): Promise<T> {
  *  degrades gracefully on missing domains). */
 export async function pollFusion(produce: (records: { topic: string; key: string; value: unknown }[]) => Promise<void>): Promise<void> {
   const [disruptions, weather, air, bikes, transit] = await Promise.allSettled([
-    fetchJson<TfLDisruption[]>(disruptionsUrl()),
+    fetchJson<TfLDisruption[]>(disruptionsUrl() + tflAuthParams()),
     fetchJson<Parameters<typeof transformWeather>[0]>(weatherUrl()),
     fetchJson<TfLAirForecast>(airUrl()),
-    fetchJson<TfLBikePoint[]>(bikesUrl()),
-    fetchJson<TfLLineStatus[]>(transitUrl()),
+    fetchJson<TfLBikePoint[]>(bikesUrl() + tflAuthParams()),
+    fetchJson<TfLLineStatus[]>(transitUrl() + tflAuthParams()),
   ]);
 
   const records: { topic: string; key: string; value: unknown }[] = [];
@@ -362,7 +375,7 @@ const arrivalsUrl = (stopId: string) =>
 
 async function fetchBusArrivals(): Promise<TfLBusArrival[]> {
   const settled = await Promise.allSettled(
-    BUS_STOPS.map((s) => fetchJson<TfLBusArrival[]>(arrivalsUrl(s.id))),
+    BUS_STOPS.map((s) => fetchJson<TfLBusArrival[]>(arrivalsUrl(s.id) + tflAuthParams())),
   );
   return settled.flatMap((r) =>
     r.status === "fulfilled" && Array.isArray(r.value) ? r.value : [],
@@ -515,7 +528,7 @@ function collectPoints(node: unknown, out: number[][]): void {
 
 async function fetchRailLine(def: RailLineDef): Promise<RailLineEvent> {
   const raw = await fetchJson<{ lineStrings?: string[] }>(
-    `https://api.tfl.gov.uk/Line/${def.id}/Route/Sequence/outbound`,
+    `https://api.tfl.gov.uk/Line/${def.id}/Route/Sequence/outbound${tflAuthParams()}`,
   );
   const paths: number[][][] = [];
   for (const s of raw.lineStrings ?? []) {
@@ -561,7 +574,7 @@ export async function pollRailGeometry(
 
 async function fetchRailArrivals(): Promise<TfLRailArrival[]> {
   const settled = await Promise.allSettled(
-    RAIL_STATIONS.map((s) => fetchJson<TfLRailArrival[]>(`https://api.tfl.gov.uk/StopPoint/${s.id}/Arrivals`)),
+    RAIL_STATIONS.map((s) => fetchJson<TfLRailArrival[]>(`https://api.tfl.gov.uk/StopPoint/${s.id}/Arrivals${tflAuthParams()}`)),
   );
   return settled.flatMap((r) =>
     r.status === "fulfilled" && Array.isArray(r.value) ? r.value : [],

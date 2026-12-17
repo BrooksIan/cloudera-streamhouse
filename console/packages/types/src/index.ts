@@ -94,13 +94,14 @@ export interface CityTransitLine {
   ingested_at: string;
 }
 
-/** Live bus tracked near a central interchange (arrivals-derived pseudo-GPS). */
+/** Live bus on the map. Real GPS (source "bods", DfT SIRI-VM) or the
+ *  arrivals-derived pseudo-GPS fallback (source "arrivals", stop-anchored). */
 export interface CityBus {
   vehicle_id: string;
   line_id: string;
   destination: string;
-  stop_id: string;
-  stop_name: string;
+  stop_id: string | null;
+  stop_name: string | null;
   lat: number;
   lon: number;
   bearing: number | null;

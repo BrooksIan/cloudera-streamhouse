@@ -9,6 +9,7 @@
     "test": "tsx --test test/*.test.ts"
   },
   "dependencies": {
+    "fast-xml-parser": "^5.12.1",
     "kafkajs": "^2.2.4"
   },
   "devDependencies": {

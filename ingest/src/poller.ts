@@ -8,13 +8,8 @@
 
 import { Kafka, type Producer } from "kafkajs";
 import { transformPlaces, type TfLPlace } from "./transform.js";
-import {
-  pollBusGps,
-  pollFusion,
-  pollRailGeometry,
-  pollTrains,
-  tombstonesFor,
-} from "./fusion.js";
+import { pollBusGps, pollFusion, pollRailGeometry, pollTrains, tflAuthParams, tombstonesFor } from "./fusion.js";
+import { fetchBodsVehicles } from "./bods.js";
 
 const BROKERS = (process.env.KAFKA_BROKERS ?? "localhost:9092").split(",");
 const OBSERVATIONS_TOPIC = "jamcam.observations";
@@ -28,7 +23,7 @@ const API_URL =
   process.env.TFL_JAMCAM_URL ?? "https://api.tfl.gov.uk/Place/Type/JamCam";
 
 export async function fetchPlaces(url = API_URL): Promise<TfLPlace[]> {
-  const response = await fetch(url, {
+  const response = await fetch(url + tflAuthParams(), {
     headers: { Accept: "application/json" },
     signal: AbortSignal.timeout(30_000),
   });
@@ -182,7 +177,8 @@ export async function runLoop(): Promise<void> {
   void fusionTick();
   const fusionTimer = setInterval(fusionTick, FUSION_INTERVAL_MS);
 
-  // Live bus arrivals on their own fast cadence.
+  // Bus positions: real GPS via BODS SIRI-VM when a key is configured,
+  // otherwise the keyless arrivals-derived pseudo-GPS for curated stops.
   const produceRecords = async (records: { topic: string; key: string; value: unknown }[]) => {
     const byTopic = new Map<string, { key: string; value: unknown }[]>();
     for (const r of records) {
@@ -194,12 +190,42 @@ export async function runLoop(): Promise<void> {
       [...byTopic].map(([topic, batch]) => produceBatch(producer, topic, batch)),
     );
   };
-  const busGpsTick = async () => {
-    await pollBusGps(async (records) => {
-      await produceRecords(records);
-      console.log(`[bus-gps] produced ${records.length} vehicles`);
-    });
+  const bodsTick = async () => {
+    try {
+      const vehicles = await fetchBodsVehicles();
+      if (!vehicles) return;
+      const now = new Date().toISOString();
+      await produceRecords(
+        vehicles.map((v) => ({
+          topic: "city.bus-gps",
+          key: v.vehicle_id,
+          value: {
+            vehicle_id: v.vehicle_id,
+            line_id: v.line_id,
+            destination: v.destination,
+            stop_id: null,
+            stop_name: null,
+            lat: v.lat,
+            lon: v.lon,
+            bearing: v.bearing,
+            time_to_station_s: null,
+            timestamp: v.recorded_at || now,
+          },
+        })),
+      );
+      console.log(`[bus-gps] produced ${vehicles.length} vehicles (BODS GPS)`);
+    } catch (error) {
+      console.error(`[bus-gps] BODS poll failed: ${String(error).slice(0, 160)}`);
+    }
   };
+  const busGpsTick = process.env.BODS_API_KEY?.trim()
+    ? bodsTick
+    : async () => {
+        await pollBusGps(async (records) => {
+          await produceRecords(records);
+          console.log(`[bus-gps] produced ${records.length} vehicles`);
+        });
+      };
   void busGpsTick();
   const busGpsTimer = setInterval(busGpsTick, BUS_GPS_INTERVAL_MS);
 
