@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import type { AgentAction } from "@streamhouse/types";
 import { decide, injectIncident, setHitl } from "../api";
 
@@ -9,6 +9,64 @@ const KIND_LABEL: Record<string, string> = {
   "dock-rebalance": "DOCK REBALANCE · CITIZEN MOBILITY",
   "route-advisory": "ROUTE ADVISORY · JOURNEY PLANNER",
 };
+
+const KIND_CHIP: Record<string, string> = {
+  "camera-dead": "CAMERA DEAD",
+  "camera-stale": "FRAME STALE",
+  "infrastructure-fault": "INFRA FAULT",
+  "dock-rebalance": "DOCKS",
+  "route-advisory": "ROUTE",
+  "corridor-blocked": "CORRIDOR BLOCKED",
+  "corridor-degraded": "CORRIDOR SLOW",
+  "arrival-confirmed": "ARRIVAL",
+};
+
+/** Filter chips over the agent activity feed: kind groups (with live
+ *  counts) plus a pending-only gate. Client-side over the already-loaded
+ *  action set; defaults to everything. */
+function FeedFilters({
+  kindCounts,
+  selected,
+  onToggle,
+  pendingOnly,
+  onPendingToggle,
+}: {
+  kindCounts: [string, number][];
+  selected: string[] | null;
+  onToggle: (kind: string) => void;
+  pendingOnly: boolean;
+  onPendingToggle: () => void;
+}) {
+  if (kindCounts.length === 0) return null;
+  return (
+    <div className="feed-chips">
+      <button
+        className={`feed-chip ${selected === null && !pendingOnly ? "active" : ""}`}
+        onClick={() => onToggle("__all__")}
+        title="Show every agent event"
+      >
+        ALL
+      </button>
+      {kindCounts.map(([kind, count]) => (
+        <button
+          key={kind}
+          className={`feed-chip ${selected?.includes(kind) ? "active" : ""}`}
+          onClick={() => onToggle(kind)}
+          title={`Show only ${kind} events`}
+        >
+          {KIND_CHIP[kind] ?? kind.toUpperCase()} · {count}
+        </button>
+      ))}
+      <button
+        className={`feed-chip pending ${pendingOnly ? "active" : ""}`}
+        onClick={onPendingToggle}
+        title="Show only decisions waiting at the HITL gate"
+      >
+        PENDING ONLY
+      </button>
+    </div>
+  );
+}
 
 function evidenceSummary(evidenceJson: string): string {
   try {
@@ -179,17 +237,51 @@ export function AgentFeed({
     point?: { lat: number; lon: number }) => void;
   hitlEnforced: boolean;
 }) {
+  const [selectedKinds, setSelectedKinds] = useState<string[] | null>(null);
+  const [pendingOnly, setPendingOnly] = useState(false);
+  const kindCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const a of actions) counts.set(a.kind, (counts.get(a.kind) ?? 0) + 1);
+    return [...counts.entries()].sort((a, b) => b[1] - a[1]);
+  }, [actions]);
+  const filtered = useMemo(() => {
+    if (selectedKinds === null && !pendingOnly) return actions;
+    return actions.filter((a) =>
+      (!pendingOnly || a.status === "PENDING_APPROVAL")
+      && (selectedKinds === null || selectedKinds.includes(a.kind)));
+  }, [actions, selectedKinds, pendingOnly]);
+  const toggleKind = (kind: string) => {
+    if (kind === "__all__") {
+      setSelectedKinds(null);
+      return;
+    }
+    setSelectedKinds((prev) => {
+      if (prev === null) return [kind];
+      return prev.includes(kind)
+        ? prev.filter((k) => k !== kind)
+        : [...prev, kind];
+    });
+  };
   return (
     <>
       <h2>Agent activity · HITL gates</h2>
       <HitlSwitch enforced={hitlEnforced} />
+      <FeedFilters
+        kindCounts={kindCounts}
+        selected={selectedKinds}
+        onToggle={toggleKind}
+        pendingOnly={pendingOnly}
+        onPendingToggle={() => setPendingOnly((v) => !v)}
+      />
       <div className="cards">
-        {actions.length === 0 ? (
+        {filtered.length === 0 ? (
           <div className="empty">
-            Waiting for the watchdog agent to raise its first breach…
+            {actions.length === 0
+              ? "Waiting for the watchdog agent to raise its first breach…"
+              : "No events match the current filter."}
           </div>
         ) : (
-          actions.slice(0, 30).map((action) => (
+          filtered.slice(0, 30).map((action) => (
             <AgentCard key={action.action_id} action={action} onLocate={onLocate} />
           ))
         )}
