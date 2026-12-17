@@ -87,10 +87,24 @@ export function App() {
     setSelectedTrain(trainId);
   }, []);
   const locateFromFeed = useCallback((cameraId: string, kind?: string, correlations?: string[]) => {
+    // Dock-rebalance actions carry the dock_id in camera_id: route them to
+    // the dock focus (ring + fly-to + docking status panel), not the camera.
+    if (snapshot?.bikes.some((d) => d.dock_id === cameraId)) {
+      setSelected(null);
+      setSelectedBus(null);
+      setSelectedTrain(null);
+      setSelectedKind(null);
+      setSelectedCorrelations([]);
+      setSelectedDock(cameraId);
+      return;
+    }
     setSelected(cameraId);
+    setSelectedDock(null);
+    setSelectedBus(null);
+    setSelectedTrain(null);
     setSelectedKind(kind ?? null);
     setSelectedCorrelations(correlations ?? []);
-  }, []);
+  }, [snapshot]);
 
   // Correlated work sites for the focused event: full disruption records
   // (with coordinates) joined against the live fusion domain.
