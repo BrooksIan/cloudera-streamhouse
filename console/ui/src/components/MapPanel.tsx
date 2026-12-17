@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef } from "react";
 import maplibregl, { type Map as MapLibreMap } from "maplibre-gl";
-import type { CameraView, CityBikeDock, CityDisruption } from "@streamhouse/types";
+import type { CameraView, CityBikeDock, CityBus, CityDisruption } from "@streamhouse/types";
 
 const STATE_COLOR: Record<CameraView["freshness"], string> = {
   fresh: "#3fb96f",
@@ -63,8 +63,10 @@ export function MapPanel({
   focusFault,
   focusWorkzones,
   bikes,
+  buses,
   onDockSelect,
   focusDock,
+  onBusSelect,
 }: {
   cameras: CameraView[];
   onSelect: (cameraId: string) => void;
@@ -84,10 +86,14 @@ export function MapPanel({
   focusWorkzones?: CityDisruption[];
   /** Citizen mobility: cycle-hire dock occupancy. */
   bikes?: CityBikeDock[];
+  /** Citizen mobility: live buses at central interchanges (pseudo-GPS). */
+  buses?: CityBus[];
   /** Dock square clicked on the map. */
   onDockSelect?: (dockId: string) => void;
   /** Dock the detail panel is showing; ringed on the map. */
   focusDock?: CityBikeDock | null;
+  /** Bus dot clicked on the map. */
+  onBusSelect?: (vehicleId: string) => void;
 }) {
   const container = useRef<HTMLDivElement>(null);
   const mapRef = useRef<MapLibreMap | null>(null);
@@ -98,6 +104,8 @@ export function MapPanel({
   // per render never re-tears the map (same discipline as onSelect).
   const onDockSelectRef = useRef(onDockSelect);
   onDockSelectRef.current = onDockSelect;
+  const onBusSelectRef = useRef(onBusSelect);
+  onBusSelectRef.current = onBusSelect;
   const lastFocusSigRef = useRef("");
 
   useEffect(() => {
@@ -233,6 +241,37 @@ export function MapPanel({
         const id = event.features?.[0]?.properties?.dock_id;
         if (typeof id === "string") onDockSelectRef.current?.(id);
       });
+      // Live buses at central interchanges: small violet dots above the
+      // dock squares, labeled with the line number.
+      map.addSource("bus-gps", { type: "geojson", data: emptyCollection() });
+      map.addLayer({
+        id: "bus-dots",
+        type: "circle",
+        source: "bus-gps",
+        paint: {
+          "circle-radius": 5,
+          "circle-color": "#b07cff",
+          "circle-stroke-width": 1.5,
+          "circle-stroke-color": "#0b0f14",
+        },
+      });
+      map.addLayer({
+        id: "bus-line-label",
+        type: "symbol",
+        source: "bus-gps",
+        layout: {
+          "text-field": ["get", "line"],
+          "text-font": ["Noto Sans Bold"],
+          "text-size": 9,
+        },
+        paint: {
+          "text-color": "#0b0f14",
+        },
+      });
+      map.on("click", "bus-dots", (event) => {
+        const id = event.features?.[0]?.properties?.vehicle_id;
+        if (typeof id === "string") onBusSelectRef.current?.(id);
+      });
       // Drive the pulses by animating ring radii; paint-property updates
       // are cheap and independent of React re-renders.
       const animate = (time: number) => {
@@ -351,6 +390,25 @@ export function MapPanel({
       (source as maplibregl.GeoJSONSource).setData(bikeGeojson as never);
     }
   }, [bikeGeojson]);
+
+  const busGeojson = useMemo(
+    () => ({
+      type: "FeatureCollection" as const,
+      features: (buses ?? []).map((b) => ({
+        type: "Feature" as const,
+        geometry: { type: "Point" as const, coordinates: [b.lon, b.lat] },
+        properties: { vehicle_id: b.vehicle_id, line: b.line_id },
+      })),
+    }),
+    [buses],
+  );
+
+  useEffect(() => {
+    const source = mapRef.current?.getSource("bus-gps");
+    if (source && "setData" in source) {
+      (source as maplibregl.GeoJSONSource).setData(busGeojson as never);
+    }
+  }, [busGeojson]);
 
   // White ring around the dock selected in the detail panel; fly to it once.
   const focusDockSigRef = useRef("");

@@ -8,13 +8,16 @@
 
 import { Kafka, type Producer } from "kafkajs";
 import { transformPlaces, type TfLPlace } from "./transform.js";
-import { pollFusion, tombstonesFor } from "./fusion.js";
+import { pollBusGps, pollFusion, tombstonesFor } from "./fusion.js";
 
 const BROKERS = (process.env.KAFKA_BROKERS ?? "localhost:9092").split(",");
 const OBSERVATIONS_TOPIC = "jamcam.observations";
 const HEALTH_TOPIC = "jamcam.health";
 const POLL_INTERVAL_MS = Number(process.env.POLL_INTERVAL_MS ?? 60_000);
 const FUSION_INTERVAL_MS = Number(process.env.FUSION_INTERVAL_MS ?? 300_000);
+// Bus arrivals move on second scales; the pseudo-GPS tick is deliberately
+// much faster than the other fusion feeds (8 small API calls per tick).
+const BUS_GPS_INTERVAL_MS = Number(process.env.BUS_GPS_INTERVAL_MS ?? 30_000);
 const API_URL =
   process.env.TFL_JAMCAM_URL ?? "https://api.tfl.gov.uk/Place/Type/JamCam";
 
@@ -173,11 +176,30 @@ export async function runLoop(): Promise<void> {
   void fusionTick();
   const fusionTimer = setInterval(fusionTick, FUSION_INTERVAL_MS);
 
+  // Live bus arrivals on their own fast cadence.
+  const busGpsTick = async () => {
+    await pollBusGps(async (records) => {
+      const byTopic = new Map<string, { key: string; value: unknown }[]>();
+      for (const r of records) {
+        const batch = byTopic.get(r.topic) ?? [];
+        batch.push({ key: r.key, value: r.value });
+        byTopic.set(r.topic, batch);
+      }
+      await Promise.all(
+        [...byTopic].map(([topic, batch]) => produceBatch(producer, topic, batch)),
+      );
+      console.log(`[bus-gps] produced ${records.length} vehicles`);
+    });
+  };
+  void busGpsTick();
+  const busGpsTimer = setInterval(busGpsTick, BUS_GPS_INTERVAL_MS);
+
   const shutdown = async () => {
     if (stopped) return;
     stopped = true;
     clearInterval(timer);
     clearInterval(fusionTimer);
+    clearInterval(busGpsTimer);
     await producer.disconnect();
     process.exit(0);
   };

@@ -94,6 +94,20 @@ export interface CityTransitLine {
   ingested_at: string;
 }
 
+/** Live bus tracked near a central interchange (arrivals-derived pseudo-GPS). */
+export interface CityBus {
+  vehicle_id: string;
+  line_id: string;
+  destination: string;
+  stop_id: string;
+  stop_name: string;
+  lat: number;
+  lon: number;
+  bearing: number | null;
+  time_to_station_s: number | null;
+  timestamp: string;
+}
+
 export interface StateSnapshot {
   cameras: CameraView[];
   stats: FleetStats;
@@ -104,6 +118,7 @@ export interface StateSnapshot {
   air: CityAir | null;
   bikes: CityBikeDock[];
   transit: CityTransitLine[];
+  buses: CityBus[];
 }
 
 /** UI-facing camera with derived freshness state. */

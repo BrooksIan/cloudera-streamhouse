@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import type { AgentAction, CameraView, CityBikeDock, StateSnapshot } from "@streamhouse/types";
+import type { AgentAction, CameraView, CityBikeDock, CityBus, StateSnapshot } from "@streamhouse/types";
 import { MapPanel } from "./components/MapPanel";
 import { CameraDetail } from "./components/CameraDetail";
 import { DockDetail } from "./components/DockDetail";
+import { BusDetail } from "./components/BusDetail";
 import { FreshnessStrip } from "./components/FreshnessStrip";
 import { AgentFeed } from "./components/AgentFeed";
 import { useConsoleState } from "./api";
@@ -16,6 +17,8 @@ export function App() {
   // Docking station opened from a map square click; mutually exclusive with
   // the camera detail panel.
   const [selectedDock, setSelectedDock] = useState<string | null>(null);
+  // Bus dot opened from the map; third mutually-exclusive detail panel.
+  const [selectedBus, setSelectedBus] = useState<string | null>(null);
   // Kind of the agent event that focused the map (null when the map itself
   // was clicked) — drives the red fault ring.
   const [selectedKind, setSelectedKind] = useState<string | null>(null);
@@ -27,6 +30,7 @@ export function App() {
   const selectFromMap = useCallback((cameraId: string) => {
     setSelected(cameraId);
     setSelectedDock(null);
+    setSelectedBus(null);
     setSelectedKind(null);
     setSelectedCorrelations([]);
   }, []);
@@ -35,6 +39,14 @@ export function App() {
     setSelectedKind(null);
     setSelectedCorrelations([]);
     setSelectedDock(dockId);
+    setSelectedBus(null);
+  }, []);
+  const selectBusFromMap = useCallback((vehicleId: string) => {
+    setSelected(null);
+    setSelectedKind(null);
+    setSelectedCorrelations([]);
+    setSelectedDock(null);
+    setSelectedBus(vehicleId);
   }, []);
   const locateFromFeed = useCallback((cameraId: string, kind?: string, correlations?: string[]) => {
     setSelected(cameraId);
@@ -58,6 +70,11 @@ export function App() {
   const selectedDockData: CityBikeDock | null = useMemo(
     () => snapshot?.bikes.find((d) => d.dock_id === selectedDock) ?? null,
     [snapshot, selectedDock],
+  );
+
+  const selectedBusData: CityBus | null = useMemo(
+    () => snapshot?.buses.find((b) => b.vehicle_id === selectedBus) ?? null,
+    [snapshot, selectedBus],
   );
 
   // Ring only cameras that BOTH have an open decision AND are currently
@@ -126,6 +143,12 @@ export function App() {
             ? `${snapshot.bikes.filter((b) => b.bikes !== null && (b.bikes === 0 || b.empty_docks === 0)).length} EXTREME / ${snapshot.bikes.length}`
             : "…"}
         </span>
+        <span
+          className="context-chip"
+          title="Live buses tracked at central interchange stops (TfL arrivals-derived positions)"
+        >
+          BUSES {snapshot ? snapshot.buses.length : "…"}
+        </span>
         <span className="sla-clock">
           SLA: fresh ≤ {snapshot ? Math.round(snapshot.freshnessSlaMs / 60_000) : 10} min
         </span>
@@ -142,8 +165,10 @@ export function App() {
             focusFault={selectedKind === "infrastructure-fault"}
             focusWorkzones={focusWorkzones}
             bikes={snapshot?.bikes ?? []}
+            buses={snapshot?.buses ?? []}
             onDockSelect={selectDockFromMap}
             focusDock={selectedDockData}
+            onBusSelect={selectBusFromMap}
           />
         </div>
         {selectedCamera && (
@@ -160,6 +185,14 @@ export function App() {
             <DockDetail
               dock={selectedDockData}
               onClose={() => setSelectedDock(null)}
+            />
+          </aside>
+        )}
+        {!selectedCamera && !selectedDockData && selectedBusData && (
+          <aside className="detail">
+            <BusDetail
+              bus={selectedBusData}
+              onClose={() => setSelectedBus(null)}
             />
           </aside>
         )}

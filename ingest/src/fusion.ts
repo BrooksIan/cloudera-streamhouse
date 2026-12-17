@@ -311,3 +311,118 @@ export async function pollFusion(produce: (records: { topic: string; key: string
   }
   await produce(records);
 }
+
+// ---------------------------------------------------------------------------
+// Live bus arrivals (pseudo-GPS): central interchange stops
+//
+// TfL's raw iBus vehicle-positions feed needs API registration; the public
+// arrivals API is keyless and stable. We track a fixed set of central London
+// interchange stops (one small request each) and emit one record per vehicle:
+// stop coordinates + bearing + arrival countdown. Not true GPS — the dot sits
+// at the stop the bus is approaching — but it is live and cheap.
+// ---------------------------------------------------------------------------
+
+interface TfLBusArrival {
+  vehicleId?: string;
+  naptanId?: string;
+  stationName?: string;
+  lineId?: string;
+  destinationName?: string;
+  timeToStation?: number;
+  bearing?: string;
+}
+
+export interface BusGpsEvent {
+  vehicle_id: string;
+  line_id: string;
+  destination: string;
+  stop_id: string;
+  stop_name: string;
+  lat: number;
+  lon: number;
+  bearing: number | null;
+  time_to_station_s: number | null;
+  timestamp: string;
+}
+
+/** Curated central-London interchange stops (ids verified against the API). */
+export const BUS_STOPS: { id: string; name: string; lat: number; lon: number }[] = [
+  { id: "490000254Z", name: "Waterloo Station", lat: 51.50365, lon: -0.11543 },
+  { id: "490000129D", name: "King's Cross Station", lat: 51.53045, lon: -0.12328 },
+  { id: "490G000691", name: "Oxford Circus Station / Gt Titchfield St", lat: 51.51547, lon: -0.13992 },
+  { id: "490000138E", name: "Liverpool Street Station", lat: 51.51801, lon: -0.0801 },
+  { id: "490000248G", name: "Victoria Station", lat: 51.49653, lon: -0.1435 },
+  { id: "490000235C", name: "Tottenham Court Road Station", lat: 51.51769, lon: -0.13155 },
+  { id: "490G00002446", name: "Cannon St Stn / Bank Station", lat: 51.51135, lon: -0.08918 },
+  { id: "490000139R", name: "London Bridge Station", lat: 51.50598, lon: -0.08703 },
+];
+
+const arrivalsUrl = (stopId: string) =>
+  `https://api.tfl.gov.uk/StopPoint/${stopId}/Arrivals`;
+
+async function fetchBusArrivals(): Promise<TfLBusArrival[]> {
+  const settled = await Promise.allSettled(
+    BUS_STOPS.map((s) => fetchJson<TfLBusArrival[]>(arrivalsUrl(s.id))),
+  );
+  return settled.flatMap((r) =>
+    r.status === "fulfilled" && Array.isArray(r.value) ? r.value : [],
+  );
+}
+
+export function transformBusGps(
+  raw: TfLBusArrival[],
+  ingestedAt: Date = new Date(),
+): BusGpsEvent[] {
+  const stopById = new Map(BUS_STOPS.map((s) => [s.id, s]));
+  const byVehicle = new Map<string, BusGpsEvent>();
+  for (const p of raw) {
+    if (!p.vehicleId) continue;
+    const stop = stopById.get(p.naptanId ?? "");
+    if (!stop) continue;
+    const tts = typeof p.timeToStation === "number" ? p.timeToStation : null;
+    const existing = byVehicle.get(p.vehicleId);
+    // A vehicle can appear at several stops (current + upcoming); keep the
+    // soonest arrival so the dot tracks the stop it is actually reaching.
+    if (
+      existing &&
+      existing.time_to_station_s !== null &&
+      tts !== null &&
+      existing.time_to_station_s <= tts
+    ) {
+      continue;
+    }
+    const bearing =
+      p.bearing && /^\d+$/.test(p.bearing) ? Number(p.bearing) : null;
+    byVehicle.set(p.vehicleId, {
+      vehicle_id: p.vehicleId,
+      line_id: p.lineId ?? "",
+      destination: p.destinationName ?? "",
+      stop_id: stop.id,
+      stop_name: p.stationName ?? stop.name,
+      lat: stop.lat,
+      lon: stop.lon,
+      bearing,
+      time_to_station_s: tts,
+      timestamp: ingestedAt.toISOString(),
+    });
+  }
+  return [...byVehicle.values()];
+}
+
+/** One bus-GPS poll: fetch arrivals for the curated stops and produce one
+ *  record per tracked vehicle to `city.bus-gps`. Never throws. */
+export async function pollBusGps(
+  produce: (records: { topic: string; key: string; value: unknown }[]) => Promise<void>,
+): Promise<void> {
+  try {
+    const arrivals = await fetchBusArrivals();
+    const events = transformBusGps(arrivals);
+    if (events.length > 0) {
+      await produce(
+        events.map((e) => ({ topic: "city.bus-gps", key: e.vehicle_id, value: e })),
+      );
+    }
+  } catch (error) {
+    console.error(`[bus-gps] poll failed: ${String(error)}`);
+  }
+}

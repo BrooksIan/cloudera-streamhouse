@@ -1,14 +1,18 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+  BUS_STOPS,
   parsePoint,
+  pollBusGps,
   pollFusion,
   tombstonesFor,
   transformAir,
   transformBikeDocks,
+  transformBusGps,
   transformDisruptions,
   transformTransitLines,
   transformWeather,
+  type BusGpsEvent,
 } from "../src/fusion.js";
 
 test("parsePoint reads TfL geo order (lon,lat)", () => {
@@ -180,4 +184,40 @@ test("pollFusion keeps other domains alive when one feed fails", async () => {
   const topics = new Set(produced.map((r) => r.topic));
   assert.ok(!topics.has("city.disruptions"));
   assert.ok(topics.has("city.weather") && topics.has("city.air"));
+});
+
+test("transformBusGps keeps the soonest arrival per vehicle", () => {
+  const events = transformBusGps([
+    { vehicleId: "LTZ1824", naptanId: BUS_STOPS[0].id, stationName: "Waterloo Station",
+      lineId: "155", destinationName: "Elephant & Castle", timeToStation: 120, bearing: "180" },
+    { vehicleId: "LTZ1824", naptanId: BUS_STOPS[1].id, stationName: "King's Cross Station",
+      lineId: "155", destinationName: "Elephant & Castle", timeToStation: 30, bearing: "10" },
+    { vehicleId: "LOST", naptanId: "unknown-stop", timeToStation: 5 },
+  ]);
+  assert.equal(events.length, 1);
+  assert.equal(events[0].vehicle_id, "LTZ1824");
+  assert.equal(events[0].stop_id, BUS_STOPS[1].id);
+  assert.equal(events[0].time_to_station_s, 30);
+  assert.equal(events[0].bearing, 10);
+});
+
+test("pollBusGps produces to city.bus-gps and survives a failing stop", async () => {
+  const produced: { topic: string; key: string; value: unknown }[] = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    if (String(input).includes(BUS_STOPS[0].id)) return new Response("boom", { status: 500 });
+    return new Response(JSON.stringify([
+      { vehicleId: "LA19JZX", naptanId: BUS_STOPS[1].id, stationName: "King's Cross Station",
+        lineId: "214", destinationName: "Highgate Village", timeToStation: 45, bearing: "316" },
+    ]), { status: 200 });
+  }) as typeof fetch;
+  try {
+    await pollBusGps(async (records) => produced.push(...records));
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+  assert.equal(produced.length, 1);
+  assert.equal(produced[0].topic, "city.bus-gps");
+  assert.equal(produced[0].key, "LA19JZX");
+  assert.equal((produced[0].value as BusGpsEvent).line_id, "214");
 });

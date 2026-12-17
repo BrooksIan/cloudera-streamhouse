@@ -20,6 +20,7 @@ import type {
   CameraView,
   CityAir,
   CityBikeDock,
+  CityBus,
   CityDisruption,
   CityTransitLine,
   CityWeather,
@@ -36,6 +37,11 @@ const WEATHER_TOPIC = "city_weather_state";
 const AIR_TOPIC = "city_air_state";
 const BIKES_TOPIC = "city_bike_state";
 const TRANSIT_TOPIC = "city_transit_state";
+// Raw (uncompacted) pseudo-GPS feed: ingest emits one record per vehicle per
+// 30 s tick; the BFF keeps the newest record per vehicle in memory.
+const BUS_GPS_TOPIC = "city.bus-gps";
+/** Buses not seen again within this window drop off the map. */
+const BUS_GPS_TTL_MS = 3 * 60_000;
 const AGENT_ACTIONS_TOPIC = "agent.actions";
 const AGENT_CONTROL_TOPIC = "agent.control";
 /** Freshness SLA: a camera is "fresh" while its capture is younger than this. */
@@ -49,6 +55,7 @@ let cityWeather: CityWeather | null = null;
 let cityAir: CityAir | null = null;
 const cityBikes = new Map<string, CityBikeDock>();
 const cityTransit = new Map<string, CityTransitLine>();
+const cityBuses = new Map<string, CityBus>();
 let controlProducer: { send(args: { topic: string; messages: { key: string; value: string }[] }): Promise<unknown> } | null = null;
 /**
  * HITL enforcement switch. Enforced (default): actions wait at the gate for a
@@ -104,10 +111,25 @@ async function startConsumer(): Promise<void> {
       await consumer.subscribe({ topic: AIR_TOPIC, fromBeginning: true });
       await consumer.subscribe({ topic: BIKES_TOPIC, fromBeginning: true });
       await consumer.subscribe({ topic: TRANSIT_TOPIC, fromBeginning: true });
+      await consumer.subscribe({ topic: BUS_GPS_TOPIC, fromBeginning: true });
       await consumer.run({
         eachMessage: async ({ topic, message }) => {
           if (!message.value) return;
           try {
+            if (topic === BUS_GPS_TOPIC) {
+              // Raw bus pseudo-GPS: the key is the plain vehicle_id string
+              // (kafkajs producer from ingest, not a Flink upsert sink).
+              const bus = JSON.parse(message.value.toString()) as CityBus;
+              if (bus.vehicle_id) {
+                cityBuses.set(bus.vehicle_id, bus);
+                // TTL prune: drop vehicles the feed stopped reporting.
+                const now = Date.now();
+                for (const [vid, b] of cityBuses) {
+                  if (now - Date.parse(b.timestamp) > BUS_GPS_TTL_MS) cityBuses.delete(vid);
+                }
+              }
+              return;
+            }
             if (
               topic === DISRUPTIONS_TOPIC || topic === WEATHER_TOPIC || topic === AIR_TOPIC ||
               topic === BIKES_TOPIC || topic === TRANSIT_TOPIC
@@ -248,6 +270,7 @@ function snapshot(): StateSnapshot {
     air: cityAir,
     bikes: [...cityBikes.values()],
     transit: [...cityTransit.values()],
+    buses: [...cityBuses.values()],
   };
 }
 
