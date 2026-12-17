@@ -84,8 +84,9 @@ export async function fetchBodsVehicles(): Promise<BodsVehicle[] | null> {
   const apiKey = process.env.BODS_API_KEY?.trim();
   if (!apiKey) return null;
   const params = new URLSearchParams({ api_key: apiKey, boundingBox: BODS_BBOX });
+  // NB: no Accept header — BODS rejects `application/xml` with HTTP 406
+  // and defaults to the SIRI-VM XML payload without it.
   const response = await fetch(`${BODS_FEED_URL}/?${params}`, {
-    headers: { Accept: "application/xml" },
     signal: AbortSignal.timeout(30_000),
   });
   if (!response.ok) {
