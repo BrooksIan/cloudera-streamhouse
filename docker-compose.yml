@@ -105,6 +105,12 @@ services:
       KAFKA_BROKERS: kafka:9092
       FRESHNESS_SLA_MS: "600000"
       RE_EMIT_MS: "1800000"
+      # PyFlink worker processes (where the detectors actually run) inherit
+      # THIS container's env — not the submitter's. Without these the Mistral
+      # drafting silently degrades to detector templates.
+      MISTRAL_API_KEY: "${MISTRAL_API_KEY:-}"
+      MISTRAL_BASE_URL: "${MISTRAL_BASE_URL:-}"
+      TFL_APP_KEY: "${TFL_APP_KEY:-}"
     volumes:
       - flink-lib:/opt/flink/lib
 

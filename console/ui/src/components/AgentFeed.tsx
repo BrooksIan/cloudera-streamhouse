@@ -7,6 +7,7 @@ const KIND_LABEL: Record<string, string> = {
   "camera-stale": "FRAME STALE",
   "infrastructure-fault": "INFRA FAULT · MULTI-DOMAIN",
   "dock-rebalance": "DOCK REBALANCE · CITIZEN MOBILITY",
+  "route-advisory": "ROUTE ADVISORY · JOURNEY PLANNER",
 };
 
 function evidenceSummary(evidenceJson: string): string {
@@ -14,7 +15,16 @@ function evidenceSummary(evidenceJson: string): string {
     const ev = JSON.parse(evidenceJson) as {
       staleness_ms?: number; freshness_sla_ms?: number;
       bikes?: number; empty_docks?: number; total_docks?: number;
+      from?: string; to?: string; duration_min?: number;
+      legs?: { mode?: string; line?: string; duration_min?: number }[];
     };
+    if (ev.legs !== undefined && ev.from !== undefined) {
+      const via = (ev.legs ?? [])
+        .filter((leg) => leg.mode !== "walking")
+        .map((leg) => leg.line || leg.mode)
+        .join(" + ");
+      return `${ev.from} → ${ev.to} · ${ev.duration_min ?? "?"} min via ${via || "direct"}`;
+    }
     if (ev.bikes !== undefined && ev.total_docks !== undefined) {
       return `${ev.bikes} bikes · ${ev.empty_docks} free of ${ev.total_docks} docks`;
     }

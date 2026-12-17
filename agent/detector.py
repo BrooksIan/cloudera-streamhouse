@@ -12,6 +12,7 @@ KIND_OK = "ok"
 KIND_STALE = "camera-stale"
 KIND_DEAD = "camera-dead"
 KIND_DOCK_REBALANCE = "dock-rebalance"
+KIND_ROUTE_ADVISORY = "route-advisory"
 
 
 def parse_ts(value: str | None) -> datetime | None:
@@ -143,6 +144,30 @@ def adverse_weather_like(weather: dict | None) -> bool:
         return False
     return ((weather.get("precipitation_mm") or 0) >= 1.0
             or (weather.get("wind_kph") or 0) >= 40.0)
+
+
+def route_should_emit(prev: dict | None, disrupted: bool,
+                      now_ms: float = 0.0, cooldown_ms: float = 0.0) -> bool:
+    """Emit on the transition into disruption only — a line that stays
+    disrupted must not re-trigger an advisory on every context refresh — and
+    never more than once per cooldown window: TfL line status flaps (a line
+    can flip disrupted/ok between ticks), and job startup replays the retained
+    transit history, both of which would otherwise burst duplicate advisories.
+    """
+    was_disrupted = bool(prev and prev.get("disrupted"))
+    if not (disrupted and not was_disrupted):
+        return False
+    last_emit_ms = (prev or {}).get("last_emit_ms")
+    if last_emit_ms is None:
+        return True  # never advised on this line: cooldown does not apply
+    return (now_ms - float(last_emit_ms)) >= cooldown_ms
+
+
+def route_next_state(disrupted: bool, last_emit_ms: float | None = None) -> dict:
+    state = {"disrupted": disrupted}
+    if last_emit_ms is not None:
+        state["last_emit_ms"] = last_emit_ms
+    return state
 
 
 def dock_should_emit(prev: dict | None, dock_state: str, correlated: bool,

@@ -13,6 +13,7 @@ logic is framework-free code in detector.py / executor.py / mistral.py.
 """
 
 import json
+import os
 import time
 import uuid
 from datetime import datetime, timezone
@@ -22,6 +23,7 @@ from pyflink.datastream import StreamExecutionEnvironment
 from pyflink.datastream.functions import (
     FlatMapFunction,
     KeyedBroadcastProcessFunction,
+    KeyedProcessFunction,
 )
 from pyflink.datastream.state import (
     MapStateDescriptor,
@@ -37,6 +39,7 @@ def alias_fields(*names):
 import detector
 import executor
 import fusion
+import journey
 import mistral
 
 KAFKA = "kafka:9092"
@@ -219,6 +222,53 @@ def Row8(action: dict):
     return Row(action["action_id"], action["camera_id"], action["common_name"],
                action["kind"], action["evidence"], action["recommendation"],
                action["status"], action["updated_ts"])
+
+
+# --- Citizen mobility: route advisories on line disruption ------------------
+
+TRANSIT_ROW = Types.ROW_NAMED(
+    ["line_id", "line_name", "mode", "status", "reason", "disrupted", "ingested_at"],
+    [Types.STRING(), Types.STRING(), Types.STRING(), Types.STRING(),
+     Types.STRING(), Types.BOOLEAN(), Types.STRING()],
+)
+
+
+class TransitDetector(KeyedProcessFunction):
+    """Keyed by line_id; on the transition into disruption, asks TfL's
+    Journey Planner for a live re-route between two interchange hubs on the
+    line and raises a route-advisory at the HITL gate. Rail modes only —
+    bus status churns far too often to advise on."""
+
+    def open(self, ctx):
+        self.state = ctx.get_state(ValueStateDescriptor("line_state", Types.PICKLED_BYTE_ARRAY()))
+        self.cooldown_ms = float(os.environ.get("ROUTE_COOLDOWN_MS", "1800000"))
+
+    def process_element(self, value, ctx):
+        line_id, line_name, mode, status, reason, disrupted, _ts = value
+        if mode == "bus":
+            return
+        now_ms = time.time() * 1000.0
+        prev = self.state.value()
+        last_emit = (prev or {}).get("last_emit_ms")
+        if not detector.route_should_emit(prev, disrupted, now_ms, self.cooldown_ms):
+            self.state.update(detector.route_next_state(disrupted, last_emit))
+            return
+        self.state.update(detector.route_next_state(disrupted, now_ms))
+        try:
+            advisory = journey.route_advisory_for_line(line_id, line_name, status, reason)
+        except Exception:  # noqa: BLE001 - best-effort, never crash the operator
+            advisory = None
+        if not advisory:
+            return
+        evidence, recommendation = advisory
+        action = detector.make_action(
+            f"line:{line_id}", f"{line_name} corridor", detector.KIND_ROUTE_ADVISORY,
+            evidence,
+            datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
+            f"route-{uuid.uuid4().hex[:12]}",
+            recommendation,
+        )
+        yield Row8(action)
 
 
 class DecisionExecutorWithAudit(FlatMapFunction):
@@ -436,6 +486,12 @@ def build(env: StreamExecutionEnvironment):
         .connect(context.broadcast(context_descriptor))
         .process(DockDetector(), output_type=ACTION_ROW))
 
+    # Pipeline E: rail line disruption -> Journey Planner -> route advisories.
+    transit_table = t_env.from_data_stream(
+        transit_rows
+        .key_by(lambda r: r[0])
+        .process(TransitDetector(), output_type=ACTION_ROW))
+
     # Pipeline B: control decisions -> executed/rejected records + audit
     control = t_env.sql_query(
         "SELECT decision, action_id, camera_id, common_name, kind, evidence, "
@@ -457,6 +513,7 @@ def build(env: StreamExecutionEnvironment):
     statement = t_env.create_statement_set()
     statement.add_insert("default_catalog.default_database.agent_actions", actions_table)
     statement.add_insert("default_catalog.default_database.agent_actions", docks_table)
+    statement.add_insert("default_catalog.default_database.agent_actions", transit_table)
     statement.add_insert("default_catalog.default_database.agent_actions",
                          t_env.from_data_stream(actions_out))
     statement.add_insert("default_catalog.default_database.agent_audit",
