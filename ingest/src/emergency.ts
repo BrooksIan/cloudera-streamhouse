@@ -105,6 +105,9 @@ type ProduceFn = (records: { topic: string; key: string; value: unknown }[]) => 
 
 export interface EmergencyState {
   appliances: Map<string, Appliance>;
+  /** Road-following route per en-route appliance: TfL Journey Planner
+   *  polyline ([lon, lat] pairs) + current segment index. */
+  routes: Map<string, { points: [number, number][]; seg: number }>;
   incidents: Map<string, EmergencyIncident>;
   /** Per-appliance on-scene timer (incident_id -> resolved-at epoch ms). */
   sceneUntil: Map<string, number>;
@@ -117,7 +120,7 @@ export function newEmergencyState(): EmergencyState {
   for (const a of APPLIANCES) {
     appliances.set(a.appliance_id, { ...a, bearing: 0, speed_kph: 0, status: "available", incident_id: null, incident_type: null, timestamp: "" });
   }
-  return { appliances, incidents: new Map(), sceneUntil: new Map(), nextIncidentIdx: 0, lastSpawnMs: 0 };
+  return { appliances, incidents: new Map(), routes: new Map(), sceneUntil: new Map(), nextIncidentIdx: 0, lastSpawnMs: 0 };
 }
 
 /** Create an incident and assign the nearest available appliance. */
@@ -152,9 +155,88 @@ export function spawnIncident(
     best.status = "en-route";
     best.incident_id = incident.incident_id;
     best.incident_type = incident.type;
+    queueRoute(state, best, incident);
   }
   state.incidents.set(incident.incident_id, incident);
   return incident;
+}
+
+/**
+ * Road network: fetch a driving route from TfL's Journey Planner (keyless
+ * endpoint, app_key tolerated) so appliances follow streets instead of
+ * floating over buildings and the Thames. On failure the appliance falls
+ * back to straight-line movement (logged, rare).
+ */
+async function fetchDrivingRoute(
+  from: { lat: number; lon: number },
+  to: { lat: number; lon: number },
+): Promise<[number, number][]> {
+  // OSRM demo server: real driving geometry over OpenStreetMap. One call
+  // per incident assignment — trivially inside its fair-use envelope.
+  const url =
+    `https://router.project-osrm.org/route/v1/driving/` +
+    `${from.lon},${from.lat};${to.lon},${to.lat}?overview=full&geometries=geojson`;
+  const response = await fetch(url, {
+    headers: { Accept: "application/json" },
+    signal: AbortSignal.timeout(20_000),
+  });
+  if (!response.ok) throw new Error(`OSRM HTTP ${response.status}`);
+  const data = (await response.json()) as {
+    routes?: { geometry?: { coordinates?: [number, number][] } }[];
+  };
+  const coordinates = data.routes?.[0]?.geometry?.coordinates ?? [];
+  const points = coordinates
+    .filter(([lon, lat]) => Number.isFinite(lon) && Number.isFinite(lat))
+    .map(([lon, lat]) => [lon, lat] as [number, number]);
+  if (points.length < 2) throw new Error("empty route geometry");
+  return points;
+}
+
+function queueRoute(
+  state: EmergencyState,
+  appliance: Appliance,
+  incident: { lat: number; lon: number },
+): void {
+  void fetchDrivingRoute(appliance, incident)
+    .then((points) => {
+      if (appliance.status !== "en-route") return; // stood down meanwhile
+      state.routes.set(appliance.appliance_id, { points, seg: 0 });
+      console.log(`[emergency] route for ${appliance.appliance_id}: ${points.length} road points (OSRM)`);
+    })
+    .catch((error) => {
+      console.error(`[emergency] route fetch failed for ${appliance.appliance_id} ` +
+        `(straight-line fallback): ${String(error).slice(0, 120)}`);
+    });
+}
+
+/** Advance an appliance `meters` along its road polyline. */
+function stepAlongRoute(
+  appliance: Appliance,
+  route: { points: [number, number][]; seg: number },
+  meters: number,
+): void {
+  let remaining = meters;
+  while (remaining > 0 && route.seg < route.points.length - 1) {
+    const [lon1, lat1] = route.points[route.seg];
+    const [lon2, lat2] = route.points[route.seg + 1];
+    const here = { lat: appliance.lat, lon: appliance.lon };
+    const segLen = distanceM(lat1, lon1, lat2, lon2);
+    const leftOnSeg = distanceM(here.lat, here.lon, lat2, lon2);
+    if (remaining < leftOnSeg) {
+      // Interpolate within the current segment toward its end point.
+      const f = remaining / (leftOnSeg || 1);
+      appliance.lat += (lat2 - here.lat) * f;
+      appliance.lon += (lon2 - here.lon) * f;
+      appliance.bearing = bearingDeg(here.lat, here.lon, lat2, lon2);
+      return;
+    }
+    // Reach the segment end; carry the remainder into the next segment.
+    appliance.lat = lat2;
+    appliance.lon = lon2;
+    appliance.bearing = bearingDeg(lat1, lon1, lat2, lon2);
+    remaining -= leftOnSeg;
+    route.seg += 1;
+  }
 }
 
 /** One simulation tick: spawn/incubate incidents, move appliances, publish. */
@@ -181,15 +263,27 @@ export async function emergencyTick(
       a.incident_id = null;
       a.incident_type = null;
       a.speed_kph = 0;
+      state.routes.delete(a.appliance_id);
       continue;
     }
     if (a.status === "en-route") {
-      stepToward(a, incident, SPEED_MPS * (FLEET_TICK_MS / 1_000));
-      a.bearing = bearingDeg(a.lat, a.lon, incident.lat, incident.lon);
+      const route = state.routes.get(a.appliance_id);
+      if (route) {
+        stepAlongRoute(a, route, SPEED_MPS * (FLEET_TICK_MS / 1_000));
+      } else {
+        // Route still fetching (or fetch failed): straight-line fallback.
+        stepToward(a, incident, SPEED_MPS * (FLEET_TICK_MS / 1_000));
+        a.bearing = bearingDeg(a.lat, a.lon, incident.lat, incident.lon);
+      }
       a.speed_kph = Math.round(SPEED_MPS * 3.6);
-      if (distanceM(a.lat, a.lon, incident.lat, incident.lon) <= ARRIVAL_RADIUS_M) {
+      const toIncident = distanceM(a.lat, a.lon, incident.lat, incident.lon);
+      // Arrived: within the geofence, or the road route is exhausted (the
+      // itinerary ends at the kerb, which can sit past the geofence).
+      const routeDone = route && route.seg >= route.points.length - 1;
+      if (toIncident <= ARRIVAL_RADIUS_M || (route && routeDone && toIncident <= 500)) {
         a.status = "on-scene";
         a.speed_kph = 0;
+        state.routes.delete(a.appliance_id);
         state.sceneUntil.set(a.appliance_id, now + ON_SCENE_MS);
       }
     } else if (a.status === "on-scene" && now > (state.sceneUntil.get(a.appliance_id) ?? 0)) {
