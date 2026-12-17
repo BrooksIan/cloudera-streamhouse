@@ -60,13 +60,18 @@ def next_state(kind: str, now_ms: float, prev: dict | None) -> dict:
 
 
 def evidence(available: bool, capture_ts: str | None, ingested_at: str | None,
-             stale_ms: float | None, sla_ms: float) -> dict:
+             stale_ms: float | None, sla_ms: float,
+             lat: float | None = None, lon: float | None = None) -> dict:
     return {
         "available": available,
         "capture_ts": capture_ts,
         "ingested_at": ingested_at,
         "staleness_ms": None if stale_ms is None else round(stale_ms),
         "freshness_sla_ms": round(sla_ms),
+        # Emission-time coordinates: the UI locates every agent event from the
+        # evidence, even when the entity has left the live snapshot.
+        "lat": lat,
+        "lon": lon,
     }
 
 
@@ -116,6 +121,8 @@ def dock_evidence(dock: dict) -> dict:
         "bikes": dock.get("bikes"),
         "empty_docks": dock.get("empty_docks"),
         "total_docks": dock.get("total_docks"),
+        "lat": dock.get("lat"),
+        "lon": dock.get("lon"),
     }
 
 

@@ -79,16 +79,16 @@ class ParseLegsTest(unittest.TestCase):
 
 
 class HubStationsTest(unittest.TestCase):
-    def test_filters_to_curated_hubs(self):
+    def test_filters_to_curated_hubs_with_coordinates(self):
         stops = [
-            {"id": "940GZZLUKSX"},
+            {"id": "940GZZLUKSX", "lat": 51.5308, "lon": -0.1238},
             {"id": "940GZZLUBND"},
-            {"id": "940GZZLULNB"},
+            {"id": "940GZZLULNB", "lat": 51.5045, "lon": -0.0865},
         ]
         with mock.patch.object(journey, "_get_json", return_value=stops):
             hubs = journey.hub_stations_on_line("northern")
-        self.assertEqual(hubs, [("940GZZLUKSX", "King's Cross St Pancras"),
-                                ("940GZZLULNB", "London Bridge")])
+        self.assertEqual(hubs, [("940GZZLUKSX", "King's Cross St Pancras", 51.5308, -0.1238),
+                                ("940GZZLULNB", "London Bridge", 51.5045, -0.0865)])
 
     def test_bad_response_gives_no_hubs(self):
         with mock.patch.object(journey, "_get_json", return_value=None):
@@ -108,8 +108,8 @@ class RouteAdvisoryTest(unittest.TestCase):
         }
         with mock.patch.object(
             journey, "hub_stations_on_line",
-            return_value=[("940GZZLUKSX", "King's Cross St Pancras"),
-                          ("940GZZLULNB", "London Bridge")],
+            return_value=[("940GZZLUKSX", "King's Cross St Pancras", 51.5308, -0.1238),
+                          ("940GZZLULNB", "London Bridge", 51.5045, -0.0865)],
         ), mock.patch.object(journey, "_get_json", return_value=planner):
             result = journey.route_advisory_for_line(
                 "northern", "Northern", "Severe Delays", "signal failure")
@@ -117,6 +117,8 @@ class RouteAdvisoryTest(unittest.TestCase):
         evidence, recommendation = result
         self.assertEqual(evidence["from"], "King's Cross St Pancras")
         self.assertEqual(evidence["to"], "London Bridge")
+        self.assertEqual(evidence["lat"], 51.5308)
+        self.assertEqual(evidence["lon"], -0.1238)
         self.assertEqual(evidence["duration_min"], 15)
         self.assertEqual(evidence["legs"][0]["line"], "Northern")
         self.assertIn("Northern", recommendation)
@@ -125,8 +127,8 @@ class RouteAdvisoryTest(unittest.TestCase):
     def test_no_planner_data_is_none(self):
         with mock.patch.object(
             journey, "hub_stations_on_line",
-            return_value=[("940GZZLUKSX", "King's Cross St Pancras"),
-                          ("940GZZLULNB", "London Bridge")],
+            return_value=[("940GZZLUKSX", "King's Cross St Pancras", 51.5308, -0.1238),
+                          ("940GZZLULNB", "London Bridge", 51.5045, -0.0865)],
         ), mock.patch.object(journey, "_get_json", return_value=None):
             self.assertIsNone(
                 journey.route_advisory_for_line("n", "Northern", "Severe", ""))
@@ -134,7 +136,7 @@ class RouteAdvisoryTest(unittest.TestCase):
     def test_fewer_than_two_hubs_is_none(self):
         with mock.patch.object(
             journey, "hub_stations_on_line",
-            return_value=[("940GZZLUKSX", "King's Cross St Pancras")],
+            return_value=[("940GZZLUKSX", "King's Cross St Pancras", 51.5308, -0.1238)],
         ):
             self.assertIsNone(
                 journey.route_advisory_for_line("n", "Northern", "Severe", ""))

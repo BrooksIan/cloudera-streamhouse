@@ -108,7 +108,7 @@ class BreachDetector(KeyedBroadcastProcessFunction):
         "city-context", Types.STRING(), Types.PICKLED_BYTE_ARRAY())
 
     def open(self, ctx):
-        self.state = ctx.get_state(ValueStateDescriptor("dupe", Types.PICKLED_BYTE_ARRAY()))
+        self.state = ctx.get_state(ValueStateDescriptor("camera_dupe", Types.PICKLED_BYTE_ARRAY()))
 
     def _context(self, ctx):
         bstate = ctx.get_broadcast_state(self.CONTEXT_DESCRIPTOR)
@@ -139,7 +139,8 @@ class BreachDetector(KeyedBroadcastProcessFunction):
             self.state.update(detector.next_state(kind, now_ms, prev))
             return
         evidence = detector.evidence(
-            ev["available"], ev["capture_ts"], ev["ingested_at"], stale, SLA_MS)
+            ev["available"], ev["capture_ts"], ev["ingested_at"], stale, SLA_MS,
+            camera_lat, camera_lon)
         disruptions, weather, air, _transit = self._context(ctx)
         kind, evidence, override = fusion.correlate(
             kind, evidence, camera_lat, camera_lon, disruptions, weather, air)
@@ -177,7 +178,7 @@ class DockDetector(KeyedBroadcastProcessFunction):
     CONTEXT_DESCRIPTOR = BreachDetector.CONTEXT_DESCRIPTOR
 
     def open(self, ctx):
-        self.state = ctx.get_state(ValueStateDescriptor("dupe", Types.PICKLED_BYTE_ARRAY()))
+        self.state = ctx.get_state(ValueStateDescriptor("dock_cycle", Types.PICKLED_BYTE_ARRAY()))
 
     def process_broadcast_element(self, value, ctx):
         # Shared broadcast stream: both detectors apply the same idempotent

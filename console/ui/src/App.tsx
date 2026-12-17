@@ -55,6 +55,7 @@ export function App() {
   // Stable identity: MapPanel's init effect depends on onSelect, and a fresh
   // inline closure per render would tear the map down on every SSE push.
   const selectFromMap = useCallback((cameraId: string) => {
+    setFocusPoint(null);
     setSelected(cameraId);
     setSelectedDock(null);
     setSelectedBus(null);
@@ -63,6 +64,7 @@ export function App() {
     setSelectedCorrelations([]);
   }, []);
   const selectDockFromMap = useCallback((dockId: string) => {
+    setFocusPoint(null);
     setSelected(null);
     setSelectedKind(null);
     setSelectedCorrelations([]);
@@ -71,6 +73,7 @@ export function App() {
     setSelectedTrain(null);
   }, []);
   const selectBusFromMap = useCallback((vehicleId: string) => {
+    setFocusPoint(null);
     setSelected(null);
     setSelectedKind(null);
     setSelectedCorrelations([]);
@@ -79,6 +82,7 @@ export function App() {
     setSelectedTrain(null);
   }, []);
   const selectTrainFromMap = useCallback((trainId: string) => {
+    setFocusPoint(null);
     setSelected(null);
     setSelectedKind(null);
     setSelectedCorrelations([]);
@@ -86,24 +90,53 @@ export function App() {
     setSelectedBus(null);
     setSelectedTrain(trainId);
   }, []);
-  const locateFromFeed = useCallback((cameraId: string, kind?: string, correlations?: string[]) => {
+  // Raw map focus for events whose entity is not in the live snapshot
+  // (e.g. a route advisory's corridor hub, or a dock that left the feed):
+  // fly to the emission-time coordinates carried in the evidence.
+  const [focusPoint, setFocusPoint] = useState<{ lat: number; lon: number } | null>(null);
+  const locateFromFeed = useCallback(
+    (cameraId: string, kind?: string, correlations?: string[],
+     point?: { lat: number; lon: number }) => {
+    const focusCoordinates = () => {
+      if (point) {
+        setSelected(null);
+        setSelectedDock(null);
+        setSelectedBus(null);
+        setSelectedTrain(null);
+        setSelectedKind(null);
+        setSelectedCorrelations([]);
+        setFocusPoint(point);
+      }
+    };
     // Dock-rebalance actions carry the dock_id in camera_id: route them to
     // the dock focus (ring + fly-to + docking status panel), not the camera.
-    if (snapshot?.bikes.some((d) => d.dock_id === cameraId)) {
-      setSelected(null);
-      setSelectedBus(null);
-      setSelectedTrain(null);
-      setSelectedKind(null);
-      setSelectedCorrelations([]);
-      setSelectedDock(cameraId);
+    if (kind === "dock-rebalance" || snapshot?.bikes.some((d) => d.dock_id === cameraId)) {
+      const dock = snapshot?.bikes.find((d) => d.dock_id === cameraId);
+      if (dock) {
+        setSelected(null);
+        setSelectedBus(null);
+        setSelectedTrain(null);
+        setSelectedKind(null);
+        setSelectedCorrelations([]);
+        setFocusPoint(null);
+        setSelectedDock(cameraId);
+        return;
+      }
+      focusCoordinates();
       return;
     }
-    setSelected(cameraId);
-    setSelectedDock(null);
-    setSelectedBus(null);
-    setSelectedTrain(null);
-    setSelectedKind(kind ?? null);
-    setSelectedCorrelations(correlations ?? []);
+    const camera = snapshot?.cameras.find((c) => c.camera_id === cameraId);
+    if (camera) {
+      setFocusPoint(null);
+      setSelected(cameraId);
+      setSelectedDock(null);
+      setSelectedBus(null);
+      setSelectedTrain(null);
+      setSelectedKind(kind ?? null);
+      setSelectedCorrelations(correlations ?? []);
+      return;
+    }
+    focusCoordinates();
   }, [snapshot]);
 
   // Correlated work sites for the focused event: full disruption records
@@ -233,6 +266,7 @@ export function App() {
             railLines={railLines}
             onDockSelect={selectDockFromMap}
             focusDock={selectedDockData}
+            focusPoint={focusPoint}
             onBusSelect={selectBusFromMap}
             onTrainSelect={selectTrainFromMap}
           />

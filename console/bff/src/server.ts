@@ -54,6 +54,25 @@ const STALE_FACTOR = 2;
 
 const cameras = new Map<string, CameraState>();
 const agentActions = new Map<string, AgentAction>();
+// Live pending decision per camera|kind — the supersede index.
+const pendingByEntity = new Map<string, string>();
+// Bounded agent-action store: the Flink job's startup replays the whole
+// retained agent.actions history, and an unbounded Map OOMs the BFF. Keep
+// every pending decision plus the newest MAX_AGENT_ACTIONS resolved ones —
+// the UI only renders the top 30.
+const MAX_AGENT_ACTIONS = Number(process.env.MAX_AGENT_ACTIONS ?? 1000);
+function pruneAgentActions(): void {
+  if (agentActions.size <= MAX_AGENT_ACTIONS) return;
+  const sorted = [...agentActions.values()].sort((a, b) =>
+    a.updated_ts < b.updated_ts ? 1 : -1);
+  for (let i = MAX_AGENT_ACTIONS; i < sorted.length; i += 1) {
+    const candidate = sorted[i];
+    // A still-live pending decision (not superseded, awaiting its executed
+    // record) must survive; superseded history older than the window goes.
+    const isLiveDecision = candidate.status === "PENDING_APPROVAL" && !candidate.superseded_by;
+    if (!isLiveDecision) agentActions.delete(candidate.action_id);
+  }
+}
 const cityDisruptions = new Map<string, CityDisruption>();
 let cityWeather: CityWeather | null = null;
 let cityAir: CityAir | null = null;
@@ -195,28 +214,35 @@ async function startConsumer(): Promise<void> {
                 if (action.status === "PENDING_APPROVAL") {
                   // Supersede: an older pending action for the same
                   // camera+kind is replaced by this arrival — one camera,
-                  // one live decision. In-memory only; the stream history
-                  // stays untouched.
-                  for (const other of agentActions.values()) {
-                    if (
-                      other.action_id !== action.action_id &&
-                      other.camera_id === action.camera_id &&
-                      other.kind === action.kind &&
-                      other.status === "PENDING_APPROVAL" &&
-                      other.updated_ts < action.updated_ts
-                    ) {
-                      other.superseded_by = action.action_id;
+                  // one live decision. Indexed O(1): a full scan per arrival
+                  // is quadratic and OOMs during a job-startup replay burst.
+                  const entityKey = `${action.camera_id}|${action.kind}`;
+                  const previousId = pendingByEntity.get(entityKey);
+                  if (previousId && previousId !== action.action_id) {
+                    const previous = agentActions.get(previousId);
+                    if (previous && previous.status === "PENDING_APPROVAL") {
+                      previous.superseded_by = action.action_id;
                     }
                   }
+                  pendingByEntity.set(entityKey, action.action_id);
                 }
                 // Gate off: auto-approve arrivals so the executor runs them
                 // without a human decision (audited under AUTO_ACTOR).
                 // Superseded actions are skipped — only the live decision
-                // executes.
-                if (!hitlEnforced && action.status === "PENDING_APPROVAL" && !action.superseded_by) {
+                // executes. Stale replayed pendings (job startup replays the
+                // whole retained history) are skipped: auto-approving them
+                // storms agent.control with a decision per historical action.
+                const actionAgeMs = Date.now() - Date.parse(action.updated_ts);
+                if (
+                  !hitlEnforced &&
+                  action.status === "PENDING_APPROVAL" &&
+                  !action.superseded_by &&
+                  actionAgeMs < 5 * 60_000
+                ) {
                   void publishDecision(action, "APPROVED", AUTO_ACTOR).catch((error) =>
                     console.error(`[hitl] auto-approve failed: ${String(error).slice(0, 120)}`));
                 }
+                pruneAgentActions();
               }
               return;
             }

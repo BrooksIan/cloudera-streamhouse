@@ -81,6 +81,18 @@ function dockSquare(lon: number, lat: number): number[][][] {
   ]];
 }
 
+/** Rough ~60 m circle around a raw coordinate, for the point-focus ring. */
+function coordinateRing(lon: number, lat: number, points = 20): number[][][] {
+  const radiusLat = 60 / 111_320;
+  const radiusLon = radiusLat / Math.max(0.3, Math.cos((lat * Math.PI) / 180));
+  const ring: number[][] = [];
+  for (let i = 0; i <= points; i++) {
+    const angle = (i / points) * 2 * Math.PI;
+    ring.push([lon + radiusLon * Math.cos(angle), lat + radiusLat * Math.sin(angle)]);
+  }
+  return [ring];
+}
+
 // OpenFreeMap Liberty: proper city detail (streets, boroughs, POIs), free,
 // no token. Camera dots overlay the TLRN road network they sit on.
 const LONDON_STYLE = "https://tiles.openfreemap.org/styles/liberty";
@@ -101,6 +113,7 @@ export function MapPanel({
   railLines,
   onDockSelect,
   focusDock,
+  focusPoint,
   onBusSelect,
   onTrainSelect,
 }: {
@@ -132,6 +145,9 @@ export function MapPanel({
   onDockSelect?: (dockId: string) => void;
   /** Dock the detail panel is showing; ringed on the map. */
   focusDock?: CityBikeDock | null;
+  /** Raw coordinates from an agent event's evidence (used when the event's
+   *  entity is not in the live snapshot); the map flies to and rings it. */
+  focusPoint?: { lat: number; lon: number } | null;
   /** Bus dot clicked on the map. */
   onBusSelect?: (vehicleId: string) => void;
   /** Train dot clicked on the map. */
@@ -161,6 +177,8 @@ export function MapPanel({
       zoom: LONDON_ZOOM,
     });
     map.on("load", () => {
+      // Test hook: lets headless checks assert fly-to behaviour.
+      (window as unknown as { __map?: maplibregl.Map }).__map = map;
       // Rail network drawn first so every marker layer stacks above it.
       map.addSource("rail-lines", { type: "geojson", data: emptyCollection() });
       map.addLayer({
@@ -286,6 +304,17 @@ export function MapPanel({
         source: "dock-focus",
         paint: {
           "line-color": "#ffffff",
+          "line-width": 2.5,
+        },
+      });
+      // Ring around a raw agent-event coordinate (entity not in the snapshot).
+      map.addSource("point-focus", { type: "geojson", data: emptyCollection() });
+      map.addLayer({
+        id: "point-focus-ring",
+        type: "line",
+        source: "point-focus",
+        paint: {
+          "line-color": "#ffd166",
           "line-width": 2.5,
         },
       });
@@ -554,9 +583,44 @@ export function MapPanel({
     }
   }, [focusDock]);
 
-  // Fly to and mark the focused camera (agent-card click → map location).
+  // Raw evidence-coordinate focus (agent event whose entity left the live
+  // snapshot — e.g. a route advisory's corridor hub): fly to it and ring it.
+  const focusPointSigRef = useRef("");
   useEffect(() => {
     const map = mapRef.current;
+    if (!map) return;
+    const source = map.getSource("point-focus");
+    if (!source || !("setData" in source)) return;
+    if (!focusPoint) {
+      (source as maplibregl.GeoJSONSource).setData(emptyCollection());
+      focusPointSigRef.current = "";
+      return;
+    }
+    (source as maplibregl.GeoJSONSource).setData({
+      type: "FeatureCollection",
+      features: [{
+        type: "Feature",
+        geometry: {
+          type: "Polygon",
+          coordinates: coordinateRing(focusPoint.lon, focusPoint.lat),
+        },
+        properties: {},
+      }],
+    } as never);
+    const sig = `${focusPoint.lat},${focusPoint.lon}`;
+    if (sig !== focusPointSigRef.current) {
+      focusPointSigRef.current = sig;
+      map.flyTo({
+        center: [focusPoint.lon, focusPoint.lat],
+        zoom: 15,
+        speed: 1.2,
+        essential: true,
+      });
+    }
+  }, [focusPoint]);
+
+  // Fly to and mark the focused camera (agent-card click → map location).
+  useEffect(() => {    const map = mapRef.current;
     if (!map) return;
     const focusSource = map.getSource("focus");
     if (!focusSource || !("setData" in focusSource)) return;

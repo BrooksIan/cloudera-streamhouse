@@ -46,8 +46,9 @@ def _get_json(path: str) -> object | None:
         return None
 
 
-def hub_stations_on_line(line_id: str) -> list[tuple[str, str]]:
-    """Interchange hubs served by the given line, in route order."""
+def hub_stations_on_line(line_id: str) -> list[tuple[str, str, float | None, float | None]]:
+    """Interchange hubs served by the given line, in route order, with
+    coordinates (the advisory evidence locates the corridor on the map)."""
     stops = _get_json(f"/Line/{urllib.parse.quote(line_id)}/StopPoints")
     if not isinstance(stops, list):
         return []
@@ -55,7 +56,7 @@ def hub_stations_on_line(line_id: str) -> list[tuple[str, str]]:
     for stop in stops:
         sid = (stop or {}).get("id")
         if sid in RAIL_STATIONS:
-            hubs.append((sid, RAIL_STATIONS[sid]))
+            hubs.append((sid, RAIL_STATIONS[sid], stop.get("lat"), stop.get("lon")))
     return hubs
 
 
@@ -94,8 +95,8 @@ def route_advisory_for_line(
     hubs = hub_stations_on_line(line_id)
     if len(hubs) < 2:
         return None
-    from_id, from_name = hubs[0]
-    to_id, to_name = hubs[-1]
+    from_id, from_name, from_lat, from_lon = hubs[0]
+    to_id, to_name = hubs[-1][0], hubs[-1][1]
     data = _get_json(f"/Journey/JourneyResults/{from_id}/to/{to_id}")
     if not isinstance(data, dict):
         return None
@@ -114,6 +115,8 @@ def route_advisory_for_line(
         "reason": (reason or "")[:200],
         "from": from_name,
         "to": to_name,
+        "lat": from_lat,
+        "lon": from_lon,
         "duration_min": duration_min,
         "legs": legs,
         "planner": "TfL Journey Planner (disruption-aware)",

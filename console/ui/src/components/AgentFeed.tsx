@@ -35,12 +35,28 @@ function evidenceSummary(evidenceJson: string): string {
   }
 }
 
+/** Emission-time coordinates from the evidence bag: every agent event
+ * carries them, so clicking locates the event even if the entity (camera,
+ * dock, corridor hub) is not in the live snapshot. */
+function evidencePoint(evidenceJson: string): { lat: number; lon: number } | null {
+  try {
+    const ev = JSON.parse(evidenceJson) as { lat?: number | null; lon?: number | null };
+    if (typeof ev.lat === "number" && typeof ev.lon === "number") {
+      return { lat: ev.lat, lon: ev.lon };
+    }
+  } catch {
+    /* no coordinates in the evidence */
+  }
+  return null;
+}
+
 function AgentCard({
   action,
   onLocate,
 }: {
   action: AgentAction;
-  onLocate: (cameraId: string, kind?: string, correlations?: string[]) => void;
+  onLocate: (cameraId: string, kind?: string, correlations?: string[],
+    point?: { lat: number; lon: number }) => void;
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -56,7 +72,7 @@ function AgentCard({
       return [];
     }
   };
-  const locate = () => onLocate(action.camera_id, action.kind, correlate());
+  const locate = () => onLocate(action.camera_id, action.kind, correlate(), evidencePoint(action.evidence) ?? undefined);
 
   const gate = async (decision: "APPROVED" | "REJECTED") => {
     setBusy(true);
@@ -136,7 +152,8 @@ export function AgentFeed({
   hitlEnforced,
 }: {
   actions: AgentAction[];
-  onLocate: (cameraId: string, kind?: string, correlations?: string[]) => void;
+  onLocate: (cameraId: string, kind?: string, correlations?: string[],
+    point?: { lat: number; lon: number }) => void;
   hitlEnforced: boolean;
 }) {
   return (
