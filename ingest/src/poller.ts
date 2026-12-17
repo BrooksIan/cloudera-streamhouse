@@ -105,7 +105,7 @@ export async function pollFusionOnce(
     await Promise.all(
       [...byTopic].map(([topic, batch]) => produceBatch(producer, topic, batch)),
     );
-    console.log(`[fusion] produced domains: ${[...byTopic].join(", ")}; disruptions tracked: ${seen.size}`);
+    console.log(`[fusion] produced domains: ${[...byTopic.keys()].join(", ")}; disruptions tracked: ${seen.size}`);
   });
 }
 
