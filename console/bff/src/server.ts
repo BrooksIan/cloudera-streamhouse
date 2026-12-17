@@ -22,9 +22,11 @@ import type {
   CityBikeDock,
   CityBus,
   CityDisruption,
+  CityTrain,
   CityTransitLine,
   CityWeather,
   FleetStats,
+  RailLine,
   StateSnapshot,
 } from "@streamhouse/types";
 
@@ -40,6 +42,8 @@ const TRANSIT_TOPIC = "city_transit_state";
 // Raw (uncompacted) pseudo-GPS feed: ingest emits one record per vehicle per
 // 30 s tick; the BFF keeps the newest record per vehicle in memory.
 const BUS_GPS_TOPIC = "city.bus-gps";
+const TRAIN_GPS_TOPIC = "city.train-gps";
+const RAIL_GEOMETRY_TOPIC = "city.transit-geometry";
 /** Buses not seen again within this window drop off the map. */
 const BUS_GPS_TTL_MS = 3 * 60_000;
 const AGENT_ACTIONS_TOPIC = "agent.actions";
@@ -56,6 +60,8 @@ let cityAir: CityAir | null = null;
 const cityBikes = new Map<string, CityBikeDock>();
 const cityTransit = new Map<string, CityTransitLine>();
 const cityBuses = new Map<string, CityBus>();
+const cityTrains = new Map<string, CityTrain>();
+const railLines = new Map<string, RailLine>();
 let controlProducer: { send(args: { topic: string; messages: { key: string; value: string }[] }): Promise<unknown> } | null = null;
 /**
  * HITL enforcement switch. Enforced (default): actions wait at the gate for a
@@ -112,10 +118,32 @@ async function startConsumer(): Promise<void> {
       await consumer.subscribe({ topic: BIKES_TOPIC, fromBeginning: true });
       await consumer.subscribe({ topic: TRANSIT_TOPIC, fromBeginning: true });
       await consumer.subscribe({ topic: BUS_GPS_TOPIC, fromBeginning: true });
+      await consumer.subscribe({ topic: TRAIN_GPS_TOPIC, fromBeginning: true });
+      await consumer.subscribe({ topic: RAIL_GEOMETRY_TOPIC, fromBeginning: true });
       await consumer.run({
         eachMessage: async ({ topic, message }) => {
           if (!message.value) return;
           try {
+            if (topic === TRAIN_GPS_TOPIC) {
+              const train = JSON.parse(message.value.toString()) as CityTrain;
+              if (train.train_id) {
+                cityTrains.set(train.train_id, train);
+                const now = Date.now();
+                for (const [tid, t] of cityTrains) {
+                  if (now - Date.parse(t.timestamp) > BUS_GPS_TTL_MS) cityTrains.delete(tid);
+                }
+              }
+              return;
+            }
+            if (topic === RAIL_GEOMETRY_TOPIC) {
+              // Static route geometry; the ingest producer keys with the
+              // plain line_id string (not a Flink upsert key JSON).
+              const line = JSON.parse(message.value.toString()) as RailLine;
+              if (line.line_id) {
+                railLines.set(line.line_id, line);
+              }
+              return;
+            }
             if (topic === BUS_GPS_TOPIC) {
               // Raw bus pseudo-GPS: the key is the plain vehicle_id string
               // (kafkajs producer from ingest, not a Flink upsert sink).
@@ -271,6 +299,7 @@ function snapshot(): StateSnapshot {
     bikes: [...cityBikes.values()],
     transit: [...cityTransit.values()],
     buses: [...cityBuses.values()],
+    trains: [...cityTrains.values()],
   };
 }
 
@@ -287,6 +316,12 @@ app.get("/api/health", (_req, res) => {
 
 app.get("/api/state", (_req, res) => {
   res.json(snapshot());
+});
+
+// Rail line geometry is static and ~1 MB: served on demand once per page
+// load, deliberately outside the hot SSE snapshot stream.
+app.get("/api/transit-geometry", (_req, res) => {
+  res.json({ lines: [...railLines.values()] });
 });
 
 function agentEventPayload() {

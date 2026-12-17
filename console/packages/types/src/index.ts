@@ -108,6 +108,30 @@ export interface CityBus {
   timestamp: string;
 }
 
+/** Rail line route geometry served once via /api/transit-geometry. */
+export interface RailLine {
+  line_id: string;
+  line_name: string;
+  color: string;
+  paths: number[][][];
+  timestamp: string;
+}
+
+/** Live train tracked near a rail interchange (arrivals-derived pseudo-GPS). */
+export interface CityTrain {
+  train_id: string;
+  line_id: string;
+  destination: string;
+  station_id: string;
+  station_name: string;
+  lat: number;
+  lon: number;
+  platform: string | null;
+  current_location: string | null;
+  time_to_station_s: number | null;
+  timestamp: string;
+}
+
 export interface StateSnapshot {
   cameras: CameraView[];
   stats: FleetStats;
@@ -119,6 +143,7 @@ export interface StateSnapshot {
   bikes: CityBikeDock[];
   transit: CityTransitLine[];
   buses: CityBus[];
+  trains: CityTrain[];
 }
 
 /** UI-facing camera with derived freshness state. */

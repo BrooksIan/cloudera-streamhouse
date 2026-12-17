@@ -8,7 +8,13 @@
 
 import { Kafka, type Producer } from "kafkajs";
 import { transformPlaces, type TfLPlace } from "./transform.js";
-import { pollBusGps, pollFusion, tombstonesFor } from "./fusion.js";
+import {
+  pollBusGps,
+  pollFusion,
+  pollRailGeometry,
+  pollTrains,
+  tombstonesFor,
+} from "./fusion.js";
 
 const BROKERS = (process.env.KAFKA_BROKERS ?? "localhost:9092").split(",");
 const OBSERVATIONS_TOPIC = "jamcam.observations";
@@ -177,22 +183,46 @@ export async function runLoop(): Promise<void> {
   const fusionTimer = setInterval(fusionTick, FUSION_INTERVAL_MS);
 
   // Live bus arrivals on their own fast cadence.
+  const produceRecords = async (records: { topic: string; key: string; value: unknown }[]) => {
+    const byTopic = new Map<string, { key: string; value: unknown }[]>();
+    for (const r of records) {
+      const batch = byTopic.get(r.topic) ?? [];
+      batch.push({ key: r.key, value: r.value });
+      byTopic.set(r.topic, batch);
+    }
+    await Promise.all(
+      [...byTopic].map(([topic, batch]) => produceBatch(producer, topic, batch)),
+    );
+  };
   const busGpsTick = async () => {
     await pollBusGps(async (records) => {
-      const byTopic = new Map<string, { key: string; value: unknown }[]>();
-      for (const r of records) {
-        const batch = byTopic.get(r.topic) ?? [];
-        batch.push({ key: r.key, value: r.value });
-        byTopic.set(r.topic, batch);
-      }
-      await Promise.all(
-        [...byTopic].map(([topic, batch]) => produceBatch(producer, topic, batch)),
-      );
+      await produceRecords(records);
       console.log(`[bus-gps] produced ${records.length} vehicles`);
     });
   };
   void busGpsTick();
   const busGpsTimer = setInterval(busGpsTick, BUS_GPS_INTERVAL_MS);
+
+  // Rail line geometry is static: sweep at startup with retries until the
+  // full network is in, then refresh hourly to pick up TfL route changes.
+  let railGeometryTimer: NodeJS.Timeout | null = null;
+  const railGeometrySweep = async () => {
+    const count = await pollRailGeometry(produceRecords);
+    console.log(`[rail-geometry] produced ${count}/${19} lines`);
+    if (count === 19 && railGeometryTimer) {
+      clearInterval(railGeometryTimer);
+      railGeometryTimer = setInterval(railGeometrySweep, 3_600_000);
+    }
+  };
+  void railGeometrySweep();
+  railGeometryTimer = setInterval(railGeometrySweep, 60_000);
+
+  // Live train arrivals at curated interchanges, same cadence as buses.
+  const trainsTick = async () => {
+    await pollTrains(produceRecords);
+  };
+  void trainsTick();
+  const trainsTimer = setInterval(trainsTick, BUS_GPS_INTERVAL_MS);
 
   const shutdown = async () => {
     if (stopped) return;
@@ -200,6 +230,8 @@ export async function runLoop(): Promise<void> {
     clearInterval(timer);
     clearInterval(fusionTimer);
     clearInterval(busGpsTimer);
+    if (railGeometryTimer) clearInterval(railGeometryTimer);
+    clearInterval(trainsTimer);
     await producer.disconnect();
     process.exit(0);
   };

@@ -426,3 +426,200 @@ export async function pollBusGps(
     console.error(`[bus-gps] poll failed: ${String(error)}`);
   }
 }
+
+// ---------------------------------------------------------------------------
+// Rail: line geometry (static) + live train arrivals (pseudo-GPS)
+//
+// Geometry comes from /Line/{id}/Route/Sequence/outbound (keyless, ~50 KB per
+// line, fetched rarely). Train "positions" reuse the bus cheat: arrivals for
+// 5 curated interchange stations, one dot per train at the station it is
+// approaching, with platform and currentLocation from the feed.
+// ---------------------------------------------------------------------------
+
+export interface RailLineDef {
+  id: string;
+  name: string;
+  color: string;
+}
+
+/** TfL line palette; overground sub-lines use their 2024 named-service hues. */
+export const RAIL_LINES: RailLineDef[] = [
+  { id: "bakerloo", name: "Bakerloo", color: "#B36305" },
+  { id: "central", name: "Central", color: "#E32017" },
+  { id: "circle", name: "Circle", color: "#FFD300" },
+  { id: "district", name: "District", color: "#00782A" },
+  { id: "hammersmith-city", name: "Hammersmith & City", color: "#F3A9BB" },
+  { id: "jubilee", name: "Jubilee", color: "#A0A5A9" },
+  { id: "metropolitan", name: "Metropolitan", color: "#9B0056" },
+  { id: "northern", name: "Northern", color: "#000000" },
+  { id: "piccadilly", name: "Piccadilly", color: "#003688" },
+  { id: "victoria", name: "Victoria", color: "#0098D4" },
+  { id: "waterloo-city", name: "Waterloo & City", color: "#95CDBA" },
+  { id: "elizabeth", name: "Elizabeth line", color: "#6950A1" },
+  { id: "dlr", name: "DLR", color: "#00AFAD" },
+  { id: "mildmay", name: "Overground · Mildmay", color: "#6BC4B7" },
+  { id: "windrush", name: "Overground · Windrush", color: "#84CAE5" },
+  { id: "liberty", name: "Overground · Liberty", color: "#1C3F94" },
+  { id: "lioness", name: "Overground · Lioness", color: "#E8A33D" },
+  { id: "suffragette", name: "Overground · Suffragette", color: "#66C010" },
+  { id: "weaver", name: "Overground · Weaver", color: "#EF4F23" },
+];
+
+export interface RailLineEvent {
+  line_id: string;
+  line_name: string;
+  color: string;
+  /** Independent polylines in [lon, lat] pairs. */
+  paths: number[][][];
+  timestamp: string;
+}
+
+/** Curated rail interchange stations (ids verified against the API). */
+export const RAIL_STATIONS: { id: string; name: string; lat: number; lon: number }[] = [
+  { id: "940GZZLUKSX", name: "King's Cross St Pancras", lat: 51.531683, lon: -0.123538 },
+  { id: "940GZZLUBNK", name: "Bank", lat: 51.513395, lon: -0.089095 },
+  { id: "940GZZLUWLO", name: "Waterloo", lat: 51.503299, lon: -0.11478 },
+  { id: "940GZZLUOXC", name: "Oxford Circus", lat: 51.515224, lon: -0.141903 },
+  { id: "940GZZLULNB", name: "London Bridge", lat: 51.505721, lon: -0.088873 },
+];
+
+interface TfLRailArrival extends TfLBusArrival {
+  platformName?: string;
+  currentLocation?: string;
+}
+
+export interface TrainGpsEvent {
+  train_id: string;
+  line_id: string;
+  destination: string;
+  station_id: string;
+  station_name: string;
+  lat: number;
+  lon: number;
+  platform: string | null;
+  current_location: string | null;
+  time_to_station_s: number | null;
+  timestamp: string;
+}
+
+/** Collect [lon, lat] points in order from the arbitrarily nested
+ *  lineString JSON (branches concatenate along the main path). */
+function collectPoints(node: unknown, out: number[][]): void {
+  if (!Array.isArray(node)) return;
+  if (typeof node[0] === "number" && typeof node[1] === "number") {
+    out.push([node[0], node[1]]);
+    return;
+  }
+  for (const child of node) collectPoints(child, out);
+}
+
+async function fetchRailLine(def: RailLineDef): Promise<RailLineEvent> {
+  const raw = await fetchJson<{ lineStrings?: string[] }>(
+    `https://api.tfl.gov.uk/Line/${def.id}/Route/Sequence/outbound`,
+  );
+  const paths: number[][][] = [];
+  for (const s of raw.lineStrings ?? []) {
+    // lineStrings entries are JSON-encoded strings, not arrays.
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(s);
+    } catch {
+      continue;
+    }
+    const points: number[][] = [];
+    collectPoints(parsed, points);
+    if (points.length > 1) paths.push(points);
+  }
+  return {
+    line_id: def.id,
+    line_name: def.name,
+    color: def.color,
+    paths,
+    timestamp: new Date().toISOString(),
+  };
+}
+
+/** One geometry sweep: fetch every rail line once. Never throws — lines that
+ *  fail simply stay absent until the next sweep. */
+export async function pollRailGeometry(
+  produce: (records: { topic: string; key: string; value: unknown }[]) => Promise<void>,
+): Promise<number> {
+  const settled = await Promise.allSettled(RAIL_LINES.map(fetchRailLine));
+  const events = settled
+    .filter((r): r is PromiseFulfilledResult<RailLineEvent> => r.status === "fulfilled")
+    .map((r) => r.value)
+    .filter((e) => e.paths.length > 0);
+  if (events.length > 0) {
+    await produce(
+      events.map((e) => ({ topic: "city.transit-geometry", key: e.line_id, value: e })),
+    );
+  }
+  const failed = RAIL_LINES.length - events.length;
+  if (failed > 0) console.error(`[rail-geometry] ${failed} lines failed this sweep`);
+  return events.length;
+}
+
+async function fetchRailArrivals(): Promise<TfLRailArrival[]> {
+  const settled = await Promise.allSettled(
+    RAIL_STATIONS.map((s) => fetchJson<TfLRailArrival[]>(`https://api.tfl.gov.uk/StopPoint/${s.id}/Arrivals`)),
+  );
+  return settled.flatMap((r) =>
+    r.status === "fulfilled" && Array.isArray(r.value) ? r.value : [],
+  );
+}
+
+export function transformTrainGps(
+  raw: TfLRailArrival[],
+  ingestedAt: Date = new Date(),
+): TrainGpsEvent[] {
+  const stationById = new Map(RAIL_STATIONS.map((s) => [s.id, s]));
+  const byTrain = new Map<string, TrainGpsEvent>();
+  for (const p of raw) {
+    if (!p.vehicleId || !p.lineId) continue;
+    const station = stationById.get(p.naptanId ?? "");
+    if (!station) continue;
+    const tts = typeof p.timeToStation === "number" ? p.timeToStation : null;
+    const trainId = `${p.lineId}-${p.vehicleId}`;
+    const existing = byTrain.get(trainId);
+    if (
+      existing &&
+      existing.time_to_station_s !== null &&
+      tts !== null &&
+      existing.time_to_station_s <= tts
+    ) {
+      continue;
+    }
+    byTrain.set(trainId, {
+      train_id: trainId,
+      line_id: p.lineId,
+      destination: p.destinationName ?? "",
+      station_id: station.id,
+      station_name: p.stationName ?? station.name,
+      lat: station.lat,
+      lon: station.lon,
+      platform: p.platformName ?? null,
+      current_location: p.currentLocation ?? null,
+      time_to_station_s: tts,
+      timestamp: ingestedAt.toISOString(),
+    });
+  }
+  return [...byTrain.values()];
+}
+
+/** One train-GPS poll: fetch arrivals for the curated stations and produce
+ *  one record per train to `city.train-gps`. Never throws. */
+export async function pollTrains(
+  produce: (records: { topic: string; key: string; value: unknown }[]) => Promise<void>,
+): Promise<void> {
+  try {
+    const arrivals = await fetchRailArrivals();
+    const events = transformTrainGps(arrivals);
+    if (events.length > 0) {
+      await produce(
+        events.map((e) => ({ topic: "city.train-gps", key: e.train_id, value: e })),
+      );
+    }
+  } catch (error) {
+    console.error(`[train-gps] poll failed: ${String(error)}`);
+  }
+}

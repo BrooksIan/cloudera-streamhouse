@@ -1,9 +1,18 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import type { AgentAction, CameraView, CityBikeDock, CityBus, StateSnapshot } from "@streamhouse/types";
+import type {
+  AgentAction,
+  CameraView,
+  CityBikeDock,
+  CityBus,
+  CityTrain,
+  RailLine,
+  StateSnapshot,
+} from "@streamhouse/types";
 import { MapPanel } from "./components/MapPanel";
 import { CameraDetail } from "./components/CameraDetail";
 import { DockDetail } from "./components/DockDetail";
 import { BusDetail } from "./components/BusDetail";
+import { TrainDetail } from "./components/TrainDetail";
 import { FreshnessStrip } from "./components/FreshnessStrip";
 import { AgentFeed } from "./components/AgentFeed";
 import { useConsoleState } from "./api";
@@ -19,6 +28,24 @@ export function App() {
   const [selectedDock, setSelectedDock] = useState<string | null>(null);
   // Bus dot opened from the map; third mutually-exclusive detail panel.
   const [selectedBus, setSelectedBus] = useState<string | null>(null);
+  // Train dot opened from the map; fourth mutually-exclusive detail panel.
+  const [selectedTrain, setSelectedTrain] = useState<string | null>(null);
+  // Static rail route geometry, fetched once — never rides the SSE snapshot.
+  const [railLines, setRailLines] = useState<RailLine[]>([]);
+  useEffect(() => {
+    let cancelled = false;
+    fetch("/api/transit-geometry")
+      .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
+      .then((d: { lines: RailLine[] }) => {
+        if (!cancelled) setRailLines(d.lines ?? []);
+      })
+      .catch(() => {
+        /* map simply renders without the network overlay */
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
   // Kind of the agent event that focused the map (null when the map itself
   // was clicked) — drives the red fault ring.
   const [selectedKind, setSelectedKind] = useState<string | null>(null);
@@ -31,6 +58,7 @@ export function App() {
     setSelected(cameraId);
     setSelectedDock(null);
     setSelectedBus(null);
+    setSelectedTrain(null);
     setSelectedKind(null);
     setSelectedCorrelations([]);
   }, []);
@@ -40,6 +68,7 @@ export function App() {
     setSelectedCorrelations([]);
     setSelectedDock(dockId);
     setSelectedBus(null);
+    setSelectedTrain(null);
   }, []);
   const selectBusFromMap = useCallback((vehicleId: string) => {
     setSelected(null);
@@ -47,6 +76,15 @@ export function App() {
     setSelectedCorrelations([]);
     setSelectedDock(null);
     setSelectedBus(vehicleId);
+    setSelectedTrain(null);
+  }, []);
+  const selectTrainFromMap = useCallback((trainId: string) => {
+    setSelected(null);
+    setSelectedKind(null);
+    setSelectedCorrelations([]);
+    setSelectedDock(null);
+    setSelectedBus(null);
+    setSelectedTrain(trainId);
   }, []);
   const locateFromFeed = useCallback((cameraId: string, kind?: string, correlations?: string[]) => {
     setSelected(cameraId);
@@ -75,6 +113,11 @@ export function App() {
   const selectedBusData: CityBus | null = useMemo(
     () => snapshot?.buses.find((b) => b.vehicle_id === selectedBus) ?? null,
     [snapshot, selectedBus],
+  );
+
+  const selectedTrainData: CityTrain | null = useMemo(
+    () => snapshot?.trains.find((t) => t.train_id === selectedTrain) ?? null,
+    [snapshot, selectedTrain],
   );
 
   // Ring only cameras that BOTH have an open decision AND are currently
@@ -149,6 +192,12 @@ export function App() {
         >
           BUSES {snapshot ? snapshot.buses.length : "…"}
         </span>
+        <span
+          className="context-chip"
+          title="Live trains tracked at rail interchange stations (TfL arrivals-derived positions)"
+        >
+          TRAINS {snapshot ? snapshot.trains.length : "…"}
+        </span>
         <span className="sla-clock">
           SLA: fresh ≤ {snapshot ? Math.round(snapshot.freshnessSlaMs / 60_000) : 10} min
         </span>
@@ -166,9 +215,12 @@ export function App() {
             focusWorkzones={focusWorkzones}
             bikes={snapshot?.bikes ?? []}
             buses={snapshot?.buses ?? []}
+            trains={snapshot?.trains ?? []}
+            railLines={railLines}
             onDockSelect={selectDockFromMap}
             focusDock={selectedDockData}
             onBusSelect={selectBusFromMap}
+            onTrainSelect={selectTrainFromMap}
           />
         </div>
         {selectedCamera && (
@@ -193,6 +245,14 @@ export function App() {
             <BusDetail
               bus={selectedBusData}
               onClose={() => setSelectedBus(null)}
+            />
+          </aside>
+        )}
+        {!selectedCamera && !selectedDockData && !selectedBusData && selectedTrainData && (
+          <aside className="detail">
+            <TrainDetail
+              train={selectedTrainData}
+              onClose={() => setSelectedTrain(null)}
             />
           </aside>
         )}

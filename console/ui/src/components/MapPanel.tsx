@@ -1,6 +1,13 @@
 import { useEffect, useMemo, useRef } from "react";
 import maplibregl, { type Map as MapLibreMap } from "maplibre-gl";
-import type { CameraView, CityBikeDock, CityBus, CityDisruption } from "@streamhouse/types";
+import type {
+  CameraView,
+  CityBikeDock,
+  CityBus,
+  CityDisruption,
+  CityTrain,
+  RailLine,
+} from "@streamhouse/types";
 
 const STATE_COLOR: Record<CameraView["freshness"], string> = {
   fresh: "#3fb96f",
@@ -35,6 +42,11 @@ export function dockState(dock: CityBikeDock): string {
 /** Half-size in degrees of the ~45 m square drawn for a dock. */
 const DOCK_SQUARE_HALF_LAT = 0.0002;
 
+/** Line color for a train dot; fallback violet when geometry hasn't loaded. */
+function railLineColor(lines: RailLine[], lineId: string): string {
+  return lines.find((l) => l.line_id === lineId)?.color ?? "#b07cff";
+}
+
 /** Square GeoJSON polygon around a dock point (lon corrected by latitude). */
 function dockSquare(lon: number, lat: number): number[][][] {
   const halfLat = DOCK_SQUARE_HALF_LAT;
@@ -64,9 +76,12 @@ export function MapPanel({
   focusWorkzones,
   bikes,
   buses,
+  trains,
+  railLines,
   onDockSelect,
   focusDock,
   onBusSelect,
+  onTrainSelect,
 }: {
   cameras: CameraView[];
   onSelect: (cameraId: string) => void;
@@ -88,12 +103,18 @@ export function MapPanel({
   bikes?: CityBikeDock[];
   /** Citizen mobility: live buses at central interchanges (pseudo-GPS). */
   buses?: CityBus[];
+  /** Live trains at rail interchanges (pseudo-GPS). */
+  trains?: CityTrain[];
+  /** Static rail line route geometry (fetched once via /api/transit-geometry). */
+  railLines?: RailLine[];
   /** Dock square clicked on the map. */
   onDockSelect?: (dockId: string) => void;
   /** Dock the detail panel is showing; ringed on the map. */
   focusDock?: CityBikeDock | null;
   /** Bus dot clicked on the map. */
   onBusSelect?: (vehicleId: string) => void;
+  /** Train dot clicked on the map. */
+  onTrainSelect?: (trainId: string) => void;
 }) {
   const container = useRef<HTMLDivElement>(null);
   const mapRef = useRef<MapLibreMap | null>(null);
@@ -106,6 +127,8 @@ export function MapPanel({
   onDockSelectRef.current = onDockSelect;
   const onBusSelectRef = useRef(onBusSelect);
   onBusSelectRef.current = onBusSelect;
+  const onTrainSelectRef = useRef(onTrainSelect);
+  onTrainSelectRef.current = onTrainSelect;
   const lastFocusSigRef = useRef("");
 
   useEffect(() => {
@@ -117,6 +140,18 @@ export function MapPanel({
       zoom: LONDON_ZOOM,
     });
     map.on("load", () => {
+      // Rail network drawn first so every marker layer stacks above it.
+      map.addSource("rail-lines", { type: "geojson", data: emptyCollection() });
+      map.addLayer({
+        id: "rail-line-paths",
+        type: "line",
+        source: "rail-lines",
+        paint: {
+          "line-color": ["get", "color"],
+          "line-width": 2.5,
+          "line-opacity": 0.55,
+        },
+      });
       map.addSource("cameras", { type: "geojson", data: emptyCollection() });
       map.addLayer({
         id: "camera-dots",
@@ -272,6 +307,23 @@ export function MapPanel({
         const id = event.features?.[0]?.properties?.vehicle_id;
         if (typeof id === "string") onBusSelectRef.current?.(id);
       });
+      // Live trains at rail interchanges: dots colored by line, above buses.
+      map.addSource("train-gps", { type: "geojson", data: emptyCollection() });
+      map.addLayer({
+        id: "train-dots",
+        type: "circle",
+        source: "train-gps",
+        paint: {
+          "circle-radius": 5,
+          "circle-color": ["get", "color"],
+          "circle-stroke-width": 1.5,
+          "circle-stroke-color": "#ffffff",
+        },
+      });
+      map.on("click", "train-dots", (event) => {
+        const id = event.features?.[0]?.properties?.train_id;
+        if (typeof id === "string") onTrainSelectRef.current?.(id);
+      });
       // Drive the pulses by animating ring radii; paint-property updates
       // are cheap and independent of React re-renders.
       const animate = (time: number) => {
@@ -409,6 +461,53 @@ export function MapPanel({
       (source as maplibregl.GeoJSONSource).setData(busGeojson as never);
     }
   }, [busGeojson]);
+
+  // Rail line geometry: rebuilt when the (rarely fetched) geometry loads.
+  const railGeojson = useMemo(
+    () => ({
+      type: "FeatureCollection" as const,
+      features: (railLines ?? [])
+        .filter((l) => l.paths.length > 0)
+        .map((l) => ({
+          type: "Feature" as const,
+          geometry: {
+            type: "MultiLineString" as const,
+            coordinates: l.paths,
+          },
+          properties: { line_id: l.line_id, color: l.color },
+        })),
+    }),
+    [railLines],
+  );
+
+  useEffect(() => {
+    const source = mapRef.current?.getSource("rail-lines");
+    if (source && "setData" in source) {
+      (source as maplibregl.GeoJSONSource).setData(railGeojson as never);
+    }
+  }, [railGeojson]);
+
+  const trainGeojson = useMemo(
+    () => ({
+      type: "FeatureCollection" as const,
+      features: (trains ?? []).map((t) => ({
+        type: "Feature" as const,
+        geometry: { type: "Point" as const, coordinates: [t.lon, t.lat] },
+        properties: {
+          train_id: t.train_id,
+          color: railLineColor(railLines ?? [], t.line_id),
+        },
+      })),
+    }),
+    [trains, railLines],
+  );
+
+  useEffect(() => {
+    const source = mapRef.current?.getSource("train-gps");
+    if (source && "setData" in source) {
+      (source as maplibregl.GeoJSONSource).setData(trainGeojson as never);
+    }
+  }, [trainGeojson]);
 
   // White ring around the dock selected in the detail panel; fly to it once.
   const focusDockSigRef = useRef("");
