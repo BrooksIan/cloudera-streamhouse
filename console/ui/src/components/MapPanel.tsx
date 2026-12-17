@@ -50,6 +50,35 @@ function railLineColor(lines: RailLine[], lineId: string): string {
 }
 
 /** Bus triangle icon (points north; the symbol layer rotates it by bearing). */
+const PENTAGON_COLORS = new Set<string>();
+
+/** Regular 5-sided pentagon marker for cameras; a distinct silhouette so
+ *  cameras, docks (squares), buses and appliances (triangles) never blur
+ *  together on the map. One cached icon per freshness color. */
+function cameraPentagonIcon(color: string): ImageData {
+  const size = 18;
+  const canvas = document.createElement("canvas");
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext("2d")!;
+  const r = size / 2 - 2;
+  ctx.beginPath();
+  for (let i = 0; i < 5; i += 1) {
+    const angle = (Math.PI * 2 * i) / 5 - Math.PI / 2;
+    const x = size / 2 + r * Math.cos(angle);
+    const y = size / 2 + r * Math.sin(angle);
+    if (i === 0) ctx.moveTo(x, y);
+    else ctx.lineTo(x, y);
+  }
+  ctx.closePath();
+  ctx.fillStyle = color;
+  ctx.strokeStyle = "#0b0f14";
+  ctx.lineWidth = 1.5;
+  ctx.fill();
+  ctx.stroke();
+  return ctx.getImageData(0, 0, size, size);
+}
+
 function busTriangleIcon(): ImageData {
   const size = 16;
   const canvas = document.createElement("canvas");
@@ -217,6 +246,12 @@ export function MapPanel({
     map.on("load", () => {
       // Test hook: lets headless checks assert fly-to behaviour.
       (window as unknown as { __map?: maplibregl.Map }).__map = map;
+      for (const color of Object.values(STATE_COLOR)) {
+        if (!PENTAGON_COLORS.has(color)) {
+          map.addImage(`camera-pentagon-${color}`, cameraPentagonIcon(color));
+          PENTAGON_COLORS.add(color);
+        }
+      }
       // Rail network drawn first so every marker layer stacks above it.
       map.addSource("rail-lines", { type: "geojson", data: emptyCollection() });
       map.addLayer({
@@ -232,13 +267,12 @@ export function MapPanel({
       map.addSource("cameras", { type: "geojson", data: emptyCollection() });
       map.addLayer({
         id: "camera-dots",
-        type: "circle",
+        type: "symbol",
         source: "cameras",
-        paint: {
-          "circle-radius": 4,
-          "circle-color": ["get", "color"],
-          "circle-stroke-width": 0.5,
-          "circle-stroke-color": "#0b0f14",
+        layout: {
+          "icon-image": ["concat", "camera-pentagon-", ["get", "color"]],
+          "icon-allow-overlap": true,
+          "icon-ignore-placement": true,
         },
       });
       // Focus marker: a bright ring over the camera the UI is looking at.
