@@ -20,8 +20,10 @@ import type {
   CameraView,
   CityAir,
   CityBikeDock,
+  CityAppliance,
   CityBus,
   CityDisruption,
+  CityIncident,
   CityTrain,
   CityTransitLine,
   CityWeather,
@@ -43,6 +45,8 @@ const TRANSIT_TOPIC = "city_transit_state";
 // 30 s tick; the BFF keeps the newest record per vehicle in memory.
 const BUS_GPS_TOPIC = "city.bus-gps";
 const TRAIN_GPS_TOPIC = "city.train-gps";
+const FLEET_TOPIC = "fleet.appliances";
+const INCIDENTS_TOPIC = "city.incidents";
 const RAIL_GEOMETRY_TOPIC = "city.transit-geometry";
 /** Buses not seen again within this window drop off the map. */
 const BUS_GPS_TTL_MS = 3 * 60_000;
@@ -80,6 +84,8 @@ const cityBikes = new Map<string, CityBikeDock>();
 const cityTransit = new Map<string, CityTransitLine>();
 const cityBuses = new Map<string, CityBus>();
 const cityTrains = new Map<string, CityTrain>();
+const cityAppliances = new Map<string, CityAppliance>();
+const cityIncidents = new Map<string, CityIncident>();
 const railLines = new Map<string, RailLine>();
 let controlProducer: { send(args: { topic: string; messages: { key: string; value: string }[] }): Promise<unknown> } | null = null;
 /**
@@ -139,10 +145,35 @@ async function startConsumer(): Promise<void> {
       await consumer.subscribe({ topic: BUS_GPS_TOPIC, fromBeginning: true });
       await consumer.subscribe({ topic: TRAIN_GPS_TOPIC, fromBeginning: true });
       await consumer.subscribe({ topic: RAIL_GEOMETRY_TOPIC, fromBeginning: true });
+      await consumer.subscribe({ topic: FLEET_TOPIC, fromBeginning: true });
+      await consumer.subscribe({ topic: INCIDENTS_TOPIC, fromBeginning: true });
       await consumer.run({
         eachMessage: async ({ topic, message }) => {
           if (!message.value) return;
           try {
+            if (topic === FLEET_TOPIC) {
+              const appliance = JSON.parse(message.value.toString()) as CityAppliance;
+              if (appliance.appliance_id) {
+                cityAppliances.set(appliance.appliance_id, appliance);
+                const now = Date.now();
+                for (const [aid, a] of cityAppliances) {
+                  if (now - Date.parse(a.timestamp) > BUS_GPS_TTL_MS) cityAppliances.delete(aid);
+                }
+              }
+              return;
+            }
+            if (topic === INCIDENTS_TOPIC) {
+              const incident = JSON.parse(message.value.toString()) as CityIncident;
+              if (incident.incident_id) {
+                if (incident.status === "resolved" && incident.resolved_at
+                    && Date.now() - Date.parse(incident.resolved_at) > 10 * 60_000) {
+                  cityIncidents.delete(incident.incident_id);
+                } else {
+                  cityIncidents.set(incident.incident_id, incident);
+                }
+              }
+              return;
+            }
             if (topic === TRAIN_GPS_TOPIC) {
               const train = JSON.parse(message.value.toString()) as CityTrain;
               if (train.train_id) {
@@ -326,6 +357,8 @@ function snapshot(): StateSnapshot {
     transit: [...cityTransit.values()],
     buses: [...cityBuses.values()],
     trains: [...cityTrains.values()],
+    appliances: [...cityAppliances.values()],
+    incidents: [...cityIncidents.values()].filter((i) => i.status === "open"),
   };
 }
 

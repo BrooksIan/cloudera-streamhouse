@@ -3,8 +3,10 @@ import maplibregl, { type Map as MapLibreMap } from "maplibre-gl";
 import type {
   CameraView,
   CityBikeDock,
+  CityAppliance,
   CityBus,
   CityDisruption,
+  CityIncident,
   CityTrain,
   RailLine,
 } from "@streamhouse/types";
@@ -68,6 +70,26 @@ function busTriangleIcon(): ImageData {
   return ctx.getImageData(0, 0, size, size);
 }
 
+function applianceTriangleIcon(): ImageData {
+  const size = 16;
+  const canvas = document.createElement("canvas");
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext("2d")!;
+  ctx.beginPath();
+  ctx.moveTo(size / 2, 1);
+  ctx.lineTo(size - 1.5, size - 1.5);
+  ctx.lineTo(size / 2, size - 4);
+  ctx.lineTo(1.5, size - 1.5);
+  ctx.closePath();
+  ctx.fillStyle = "#e63946";
+  ctx.strokeStyle = "#ffffff";
+  ctx.lineWidth = 1.5;
+  ctx.fill();
+  ctx.stroke();
+  return ctx.getImageData(0, 0, size, size);
+}
+
 /** Square GeoJSON polygon around a dock point (lon corrected by latitude). */
 function dockSquare(lon: number, lat: number): number[][][] {
   const halfLat = DOCK_SQUARE_HALF_LAT;
@@ -110,12 +132,16 @@ export function MapPanel({
   bikes,
   buses,
   trains,
+  appliances,
+  incidents,
   railLines,
   onDockSelect,
   focusDock,
   focusPoint,
   onBusSelect,
   onTrainSelect,
+  onApplianceSelect,
+  onIncidentSelect,
 }: {
   cameras: CameraView[];
   onSelect: (cameraId: string) => void;
@@ -139,6 +165,10 @@ export function MapPanel({
   buses?: CityBus[];
   /** Live trains at rail interchanges (pseudo-GPS). */
   trains?: CityTrain[];
+  /** Emergency response: simulated fire-appliance GPS. */
+  appliances?: CityAppliance[];
+  /** Emergency response: open LFB incidents. */
+  incidents?: CityIncident[];
   /** Static rail line route geometry (fetched once via /api/transit-geometry). */
   railLines?: RailLine[];
   /** Dock square clicked on the map. */
@@ -152,6 +182,10 @@ export function MapPanel({
   onBusSelect?: (vehicleId: string) => void;
   /** Train dot clicked on the map. */
   onTrainSelect?: (trainId: string) => void;
+  /** Appliance triangle clicked on the map. */
+  onApplianceSelect?: (applianceId: string) => void;
+  /** Incident ring clicked on the map. */
+  onIncidentSelect?: (incidentId: string) => void;
 }) {
   const container = useRef<HTMLDivElement>(null);
   const mapRef = useRef<MapLibreMap | null>(null);
@@ -166,6 +200,10 @@ export function MapPanel({
   onBusSelectRef.current = onBusSelect;
   const onTrainSelectRef = useRef(onTrainSelect);
   onTrainSelectRef.current = onTrainSelect;
+  const onApplianceSelectRef = useRef(onApplianceSelect);
+  onApplianceSelectRef.current = onApplianceSelect;
+  const onIncidentSelectRef = useRef(onIncidentSelect);
+  onIncidentSelectRef.current = onIncidentSelect;
   const lastFocusSigRef = useRef("");
 
   useEffect(() => {
@@ -365,6 +403,44 @@ export function MapPanel({
         const id = event.features?.[0]?.properties?.train_id;
         if (typeof id === "string") onTrainSelectRef.current?.(id);
       });
+      // Emergency response: fire appliances as red bearing triangles, open
+      // incidents as red rings. Above buses/trains so blue-light traffic
+      // reads first.
+      map.addImage("appliance-triangle", applianceTriangleIcon());
+      map.addSource("fleet-gps", { type: "geojson", data: emptyCollection() });
+      map.addLayer({
+        id: "appliance-arrows",
+        type: "symbol",
+        source: "fleet-gps",
+        layout: {
+          "icon-image": "appliance-triangle",
+          "icon-size": 1.1,
+          "icon-rotate": ["coalesce", ["get", "bearing"], 0],
+          "icon-rotation-alignment": "map",
+          "icon-allow-overlap": true,
+          "icon-ignore-placement": true,
+        },
+      });
+      map.on("click", "appliance-arrows", (event) => {
+        const id = event.features?.[0]?.properties?.appliance_id;
+        if (typeof id === "string") onApplianceSelectRef.current?.(id);
+      });
+      map.addSource("incidents", { type: "geojson", data: emptyCollection() });
+      map.addLayer({
+        id: "incident-rings",
+        type: "circle",
+        source: "incidents",
+        paint: {
+          "circle-radius": 9,
+          "circle-color": "rgba(230, 57, 70, 0.35)",
+          "circle-stroke-width": 2.5,
+          "circle-stroke-color": "#e63946",
+        },
+      });
+      map.on("click", "incident-rings", (event) => {
+        const id = event.features?.[0]?.properties?.incident_id;
+        if (typeof id === "string") onIncidentSelectRef.current?.(id);
+      });
       // Drive the pulses by animating ring radii; paint-property updates
       // are cheap and independent of React re-renders.
       const animate = (time: number) => {
@@ -549,6 +625,51 @@ export function MapPanel({
       (source as maplibregl.GeoJSONSource).setData(trainGeojson as never);
     }
   }, [trainGeojson]);
+
+  const applianceGeojson = useMemo(
+    () => ({
+      type: "FeatureCollection" as const,
+      features: (appliances ?? []).map((a) => ({
+        type: "Feature" as const,
+        geometry: { type: "Point" as const, coordinates: [a.lon, a.lat] },
+        properties: {
+          appliance_id: a.appliance_id,
+          call_sign: a.call_sign,
+          status: a.status,
+          bearing: a.bearing,
+        },
+      })),
+    }),
+    [appliances],
+  );
+
+  useEffect(() => {
+    const source = mapRef.current?.getSource("fleet-gps");
+    if (source && "setData" in source) {
+      (source as maplibregl.GeoJSONSource).setData(applianceGeojson as never);
+    }
+  }, [applianceGeojson]);
+
+  const incidentGeojson = useMemo(
+    () => ({
+      type: "FeatureCollection" as const,
+      features: (incidents ?? [])
+        .filter((i) => i.status === "open")
+        .map((i) => ({
+          type: "Feature" as const,
+          geometry: { type: "Point" as const, coordinates: [i.lon, i.lat] },
+          properties: { incident_id: i.incident_id, type: i.type },
+        })),
+    }),
+    [incidents],
+  );
+
+  useEffect(() => {
+    const source = mapRef.current?.getSource("incidents");
+    if (source && "setData" in source) {
+      (source as maplibregl.GeoJSONSource).setData(incidentGeojson as never);
+    }
+  }, [incidentGeojson]);
 
   // White ring around the dock selected in the detail panel; fly to it once.
   const focusDockSigRef = useRef("");

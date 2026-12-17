@@ -217,3 +217,85 @@ def dock_recommendation(dock_state: str, ev: dict, correlation: dict | None) -> 
         if bits:
             base += " Why now: " + " and ".join(bits) + "."
     return base
+
+
+# --- Emergency response: appliance corridor verification ---------------------
+
+KIND_CORRIDOR_BLOCKED = "corridor-blocked"
+KIND_CORRIDOR_DEGRADED = "corridor-degraded"
+KIND_ARRIVAL = "arrival-confirmed"
+
+# A disruption within this radius of the appliance's live position sits on
+# the corridor it is committing to — wider than the camera correlation
+# radius because an appliance's corridor is metres-ahead, not at-the-camera.
+EMERGENCY_RADIUS_M = 350.0
+ARRIVAL_RADIUS_M = 150.0
+
+
+def haversine_m(lat1: float | None, lon1: float | None,
+                lat2: float | None, lon2: float | None) -> float | None:
+    if lat1 is None or lon1 is None or lat2 is None or lon2 is None:
+        return None
+    import math
+    rad = math.pi / 180
+    a = (math.sin((lat2 - lat1) * rad / 2) ** 2
+         + math.cos(lat1 * rad) * math.cos(lat2 * rad)
+         * math.sin((lon2 - lon1) * rad / 2) ** 2)
+    return 6_371_000 * 2 * math.atan2(math.sqrt(a), math.sqrt(1 - a))
+
+
+def corridor_verdict(appliance: dict, disruptions: list[dict]):
+    """Verdict for the corridor the appliance is committing to right now.
+
+    blocked: an active closure-form disruption within EMERGENCY_RADIUS_M.
+    degraded: an active disruption nearby without closures (slow-moving
+    traffic through works). clear: no nearby works.
+    Returns (kind, disruption_or_None).
+    """
+    lat, lon = appliance.get("lat"), appliance.get("lon")
+    if lat is None or lon is None:
+        return KIND_OK, None
+    nearby = []
+    for d in disruptions:
+        dist = haversine_m(lat, lon, d.get("lat"), d.get("lon"))
+        if dist is not None and dist <= EMERGENCY_RADIUS_M:
+            nearby.append((dist, d))
+    if not nearby:
+        return KIND_OK, None
+    nearby.sort(key=lambda pair: pair[0])
+    closest = nearby[0][1]
+    if any(d.get("has_closures") for _dist, d in nearby):
+        return KIND_CORRIDOR_BLOCKED, closest
+    return KIND_CORRIDOR_DEGRADED, closest
+
+
+def emergency_should_emit(prev: dict | None, kind: str, incident_id: str | None,
+                          disruption_id: str | None, now_ms: float,
+                          re_emit_ms: float) -> bool:
+    """One corridor action per (incident, disruption) pair; re-emit an
+    unresolved blockage only after the re-emit interval. Arrival emits once
+    per incident."""
+    if kind == KIND_OK:
+        return False
+    key = f"{incident_id}|{disruption_id or 'none'}|{kind}"
+    if not prev or prev.get("key") != key:
+        return True
+    return (now_ms - prev.get("emit_ms", 0)) > re_emit_ms
+
+
+def emergency_next_state(kind: str, incident_id: str | None,
+                         disruption_id: str | None, now_ms: float) -> dict:
+    if kind == KIND_OK:
+        return {}
+    return {"key": f"{incident_id}|{disruption_id or 'none'}|{kind}", "emit_ms": now_ms}
+
+
+def emergency_recommendation(kind: str, ev: dict) -> str:
+    if kind == KIND_CORRIDOR_BLOCKED:
+        return (f"Corridor blocked ahead: {ev.get('disruption_road')} works "
+                f"({ev.get('disruption_category')}), {ev.get('blockage_distance_m')} m ahead with closures. "
+                "Do NOT commit — approve an alternative route via the nearest through-corridor.")
+    if kind == KIND_CORRIDOR_DEGRADED:
+        return (f"Corridor degraded: {ev.get('disruption_road')} works "
+                f"{ev.get('blockage_distance_m')} m ahead, passable but slow. Expect delay on approach.")
+    return "No action required."

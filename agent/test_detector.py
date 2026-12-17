@@ -92,3 +92,51 @@ class ActionShape(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# --- Emergency response: corridor verification -------------------------------
+
+def test_haversine_sane():
+    # Trafalgar Square to Bank: roughly 2.5-3 km straight line.
+    d = detector.haversine_m(51.5080, -0.1281, 51.5133, -0.0890)
+    assert 2_000 < d < 4_000
+    assert detector.haversine_m(None, None, 51.5, -0.1) is None
+
+
+def _disruption(disruption_id="D1", lat=51.5100, lon=-0.1300, closures=True, active=True):
+    return {"disruption_id": disruption_id, "road": "Oxford St", "category": "Works",
+            "lat": lat, "lon": lon, "has_closures": closures, "active": active}
+
+
+def test_corridor_verdict_blocked():
+    appliance = {"lat": 51.5095, "lon": -0.1330}
+    kind, d = detector.corridor_verdict(appliance, [_disruption()])
+    assert kind == detector.KIND_CORRIDOR_BLOCKED
+    assert d["disruption_id"] == "D1"
+
+
+def test_corridor_verdict_degraded():
+    appliance = {"lat": 51.5095, "lon": -0.1330}
+    kind, _ = detector.corridor_verdict(appliance, [_disruption(closures=False)])
+    assert kind == detector.KIND_CORRIDOR_DEGRADED
+
+
+def test_corridor_verdict_clear_and_radius():
+    appliance = {"lat": 51.5095, "lon": -0.1330}
+    # > 350 m away -> clear.
+    far = _disruption(lat=51.5160, lon=-0.1420)
+    assert detector.corridor_verdict(appliance, [far]) == (detector.KIND_OK, None)
+    assert detector.corridor_verdict({"lat": None, "lon": None}, [_disruption()]) == (detector.KIND_OK, None)
+
+
+def test_emergency_emit_throttle():
+    now = 1_000_000.0
+    assert detector.emergency_should_emit(None, "corridor-blocked", "I1", "D1", now, 60_000)
+    prev = detector.emergency_next_state("corridor-blocked", "I1", "D1", now)
+    assert not detector.emergency_should_emit(prev, "corridor-blocked", "I1", "D1", now + 10_000, 60_000)
+    # New disruption on the same incident emits again.
+    assert detector.emergency_should_emit(prev, "corridor-blocked", "I1", "D2", now + 10_000, 60_000)
+    # Re-emit after the interval.
+    assert detector.emergency_should_emit(prev, "corridor-blocked", "I1", "D1", now + 61_000, 60_000)
+    # Arrival keyed per incident.
+    assert detector.emergency_should_emit(prev, "arrival-confirmed", "I1", None, now, 60_000)

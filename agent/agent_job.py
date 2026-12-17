@@ -91,6 +91,15 @@ def apply_context_write(bstate, value):
         else:
             merged.pop(value[1], None)
         bstate.put("transit", merged)
+    elif value[0] == "incident":
+        # Keyed by the ASSIGNED appliance_id; cleared when the incident
+        # resolves so the appliance detector's view is current-state only.
+        merged = dict(bstate.get("incidents") or {})
+        if payload and payload.get("assigned") and payload.get("status") != "resolved":
+            merged[value[1]] = payload
+        else:
+            merged.pop(value[1], None)
+        bstate.put("incidents", merged)
     elif value[0] in ("weather", "air") and payload:
         bstate.put(value[0], payload)
 
@@ -272,6 +281,112 @@ class TransitDetector(KeyedProcessFunction):
         yield Row8(action)
 
 
+# --- Emergency response: appliance corridor verification ---------------------
+
+FLEET_ROW = Types.ROW_NAMED(
+    ["appliance_id", "call_sign", "station", "lat", "lon", "bearing",
+     "speed_kph", "status", "incident_id", "incident_type", "timestamp"],
+    [Types.STRING(), Types.STRING(), Types.STRING(), Types.DOUBLE(), Types.DOUBLE(),
+     Types.DOUBLE(), Types.DOUBLE(), Types.STRING(), Types.STRING(),
+     Types.STRING(), Types.STRING()],
+)
+INCIDENT_ROW = Types.ROW_NAMED(
+    ["incident_id", "type", "address", "lat", "lon", "assigned",
+     "status", "opened_at", "resolved_at"],
+    [Types.STRING(), Types.STRING(), Types.STRING(), Types.DOUBLE(), Types.DOUBLE(),
+     Types.STRING(), Types.STRING(), Types.STRING(), Types.STRING()],
+)
+
+
+class EmergencyDetector(KeyedBroadcastProcessFunction):
+    """Keyed by appliance_id; verifies the corridor the appliance is
+    committing to, fusing its live GPS against the broadcast disruption
+    context. Blocked corridors wait at the HITL gate (a human dispatch
+    officer approves the reroute); degraded corridors and arrivals are
+    informational EXECUTED records."""
+
+    CONTEXT_DESCRIPTOR = BreachDetector.CONTEXT_DESCRIPTOR
+
+    def open(self, ctx):
+        self.state = ctx.get_state(ValueStateDescriptor("appliance_corr", Types.PICKLED_BYTE_ARRAY()))
+
+    def process_broadcast_element(self, value, ctx):
+        apply_context_write(ctx.get_broadcast_state(self.CONTEXT_DESCRIPTOR), value)
+
+    def process_element(self, value, ctx):
+        appliance = value.as_dict()
+        bstate = ctx.get_broadcast_state(self.CONTEXT_DESCRIPTOR)
+        disruptions = list((bstate.get("disruptions") or {}).values())
+        incident = (bstate.get("incidents") or {}).get(value[0])
+        now_ms = time.time() * 1000
+        prev = self.state.value()
+        if not incident:
+            self.state.update({})
+            return
+        arrival_dist = detector.haversine_m(
+            appliance.get("lat"), appliance.get("lon"),
+            incident.get("lat"), incident.get("lon"))
+        if arrival_dist is not None and arrival_dist <= detector.ARRIVAL_RADIUS_M:
+            if not detector.emergency_should_emit(
+                    prev, detector.KIND_ARRIVAL, incident.get("incident_id"),
+                    None, now_ms, RE_EMIT_MS):
+                return
+            self.state.update(detector.emergency_next_state(
+                detector.KIND_ARRIVAL, incident.get("incident_id"), None, now_ms))
+            ev = {
+                "incident_id": incident.get("incident_id"),
+                "incident_type": incident.get("type"),
+                "address": incident.get("address"),
+                "lat": appliance.get("lat"), "lon": appliance.get("lon"),
+                "distance_m": round(arrival_dist),
+            }
+            action = detector.make_action(
+                value[0], appliance.get("call_sign") or value[0], detector.KIND_ARRIVAL, ev,
+                datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
+                f"arr-{uuid.uuid4().hex[:12]}",
+                f"On scene at {ev.get('address')} ({ev.get('incident_type')}); "
+                f"corridor approach recorded for the audit trail.",
+            )
+            action["status"] = "EXECUTED"  # informational: no gate on telemetry
+            yield Row8(action)
+            return
+
+        verdict, disruption = detector.corridor_verdict(appliance, disruptions)
+        if verdict == detector.KIND_OK:
+            self.state.update({})
+            return
+        disruption_id = (disruption or {}).get("disruption_id")
+        if not detector.emergency_should_emit(
+                prev, verdict, incident.get("incident_id"), disruption_id, now_ms, RE_EMIT_MS):
+            return
+        self.state.update(detector.emergency_next_state(
+            verdict, incident.get("incident_id"), disruption_id, now_ms))
+        blockage_dist = detector.haversine_m(
+            appliance.get("lat"), appliance.get("lon"),
+            (disruption or {}).get("lat"), (disruption or {}).get("lon"))
+        ev = {
+            "incident_id": incident.get("incident_id"),
+            "incident_type": incident.get("type"),
+            "appliance_status": appliance.get("status"),
+            "disruption_id": disruption_id,
+            "disruption_road": (disruption or {}).get("road"),
+            "disruption_category": (disruption or {}).get("category"),
+            "blockage_distance_m": None if blockage_dist is None else round(blockage_dist),
+            "lat": appliance.get("lat"), "lon": appliance.get("lon"),
+            "disruption_lat": (disruption or {}).get("lat"),
+            "disruption_lon": (disruption or {}).get("lon"),
+        }
+        action = detector.make_action(
+            value[0], appliance.get("call_sign") or value[0], verdict, ev,
+            datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
+            f"cor-{uuid.uuid4().hex[:12]}",
+            detector.emergency_recommendation(verdict, ev),
+        )
+        if verdict == detector.KIND_CORRIDOR_DEGRADED:
+            action["status"] = "EXECUTED"  # advisory, no gate
+        yield Row8(action)
+
+
 class DecisionExecutorWithAudit(FlatMapFunction):
     """Emits (action_record, audit_record_or_None) pairs via two side outputs."""
 
@@ -386,6 +501,32 @@ def build(env: StreamExecutionEnvironment):
         )""")
 
     t_env.execute_sql(f"""
+        CREATE TABLE context_fleet (
+          appliance_id STRING, call_sign STRING, station STRING,
+          lat DOUBLE, lon DOUBLE, bearing DOUBLE, speed_kph DOUBLE,
+          status STRING, incident_id STRING, incident_type STRING, `timestamp` STRING
+        ) WITH (
+          'connector'='kafka', 'topic'='fleet.appliances',
+          'properties.bootstrap.servers'='{brokers}',
+          'properties.group.id'='flink-agent-fleet',
+          'scan.startup.mode'='latest-offset',
+          'format'='json', 'json.ignore-parse-errors'='true'
+        )""")
+
+    t_env.execute_sql(f"""
+        CREATE TABLE context_incidents (
+          incident_id STRING, type STRING, address STRING,
+          lat DOUBLE, lon DOUBLE, assigned STRING,
+          status STRING, opened_at STRING, resolved_at STRING
+        ) WITH (
+          'connector'='kafka', 'topic'='city.incidents',
+          'properties.bootstrap.servers'='{brokers}',
+          'properties.group.id'='flink-agent-incidents',
+          'scan.startup.mode'='latest-offset',
+          'format'='json', 'json.ignore-parse-errors'='true'
+        )""")
+
+    t_env.execute_sql(f"""
         CREATE TABLE agent_actions (
           action_id STRING, camera_id STRING, common_name STRING, kind STRING,
           evidence STRING, recommendation STRING, status STRING, updated_ts STRING
@@ -456,6 +597,11 @@ def build(env: StreamExecutionEnvironment):
             [Types.STRING(), Types.STRING(), Types.STRING(), Types.STRING(),
              Types.STRING(), Types.BOOLEAN(), Types.STRING()]))
 
+    incident_rows = t_env.to_append_stream(t_env.sql_query(
+        "SELECT incident_id, type, address, lat, lon, assigned, "
+        "status, opened_at, resolved_at FROM context_incidents"),
+        INCIDENT_ROW)
+
     context = disruption_rows.map(
         lambda r: Row("disruption", str(r[0]), json.dumps(r.as_dict())),
         output_type=CONTEXT_ROW).union(
@@ -464,7 +610,10 @@ def build(env: StreamExecutionEnvironment):
         air_rows.map(lambda r: Row("air", str(r[0]), json.dumps(r.as_dict())),
                      output_type=CONTEXT_ROW)).union(
         transit_rows.map(lambda r: Row("transit", str(r[0]), json.dumps(r.as_dict())),
-                         output_type=CONTEXT_ROW))
+                         output_type=CONTEXT_ROW)).union(
+        incident_rows.map(
+            lambda r: Row("incident", str(r[5]) if r[5] else "", json.dumps(r.as_dict())),
+            output_type=CONTEXT_ROW))
 
     context_descriptor = BreachDetector.CONTEXT_DESCRIPTOR
     actions = (obs_stream
@@ -493,6 +642,18 @@ def build(env: StreamExecutionEnvironment):
         .key_by(lambda r: r[0])
         .process(TransitDetector(), output_type=ACTION_ROW))
 
+    # Pipeline F: appliance GPS + broadcast context -> corridor verification.
+    fleet_table = t_env.from_data_stream(
+        t_env.to_append_stream(
+            t_env.sql_query(
+                "SELECT appliance_id, call_sign, station, lat, lon, bearing, "
+                "speed_kph, status, incident_id, incident_type, `timestamp` "
+                "FROM context_fleet"),
+            FLEET_ROW)
+        .key_by(lambda r: r[0])
+        .connect(context.broadcast(context_descriptor))
+        .process(EmergencyDetector(), output_type=ACTION_ROW))
+
     # Pipeline B: control decisions -> executed/rejected records + audit
     control = t_env.sql_query(
         "SELECT decision, action_id, camera_id, common_name, kind, evidence, "
@@ -515,6 +676,7 @@ def build(env: StreamExecutionEnvironment):
     statement.add_insert("default_catalog.default_database.agent_actions", actions_table)
     statement.add_insert("default_catalog.default_database.agent_actions", docks_table)
     statement.add_insert("default_catalog.default_database.agent_actions", transit_table)
+    statement.add_insert("default_catalog.default_database.agent_actions", fleet_table)
     statement.add_insert("default_catalog.default_database.agent_actions",
                          t_env.from_data_stream(actions_out))
     statement.add_insert("default_catalog.default_database.agent_audit",

@@ -10,6 +10,7 @@ import { Kafka, type Producer } from "kafkajs";
 import { transformPlaces, type TfLPlace } from "./transform.js";
 import { pollBusGps, pollFusion, pollRailGeometry, pollTrains, tflAuthParams, tombstonesFor } from "./fusion.js";
 import { fetchBodsVehicles } from "./bods.js";
+import { startEmergencyFeed } from "./emergency.js";
 
 const BROKERS = (process.env.KAFKA_BROKERS ?? "localhost:9092").split(",");
 const OBSERVATIONS_TOPIC = "jamcam.observations";
@@ -250,6 +251,9 @@ export async function runLoop(): Promise<void> {
   void trainsTick();
   const trainsTimer = setInterval(trainsTick, BUS_GPS_INTERVAL_MS);
 
+  // Emergency response: simulated fire-appliance fleet + incidents.
+  const emergencyTimer = startEmergencyFeed(producer);
+
   const shutdown = async () => {
     if (stopped) return;
     stopped = true;
@@ -258,6 +262,7 @@ export async function runLoop(): Promise<void> {
     clearInterval(busGpsTimer);
     if (railGeometryTimer) clearInterval(railGeometryTimer);
     clearInterval(trainsTimer);
+    clearInterval(emergencyTimer);
     await producer.disconnect();
     process.exit(0);
   };

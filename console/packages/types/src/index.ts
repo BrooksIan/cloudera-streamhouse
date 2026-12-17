@@ -114,6 +114,34 @@ export interface CityBus {
   timestamp: string;
 }
 
+/** Simulated fire appliance (LFB stand-in) GPS ping. */
+export interface CityAppliance {
+  appliance_id: string;
+  call_sign: string;
+  station: string;
+  lat: number;
+  lon: number;
+  bearing: number;
+  speed_kph: number;
+  status: "available" | "en-route" | "on-scene";
+  incident_id: string | null;
+  incident_type: string | null;
+  timestamp: string;
+}
+
+/** Simulated LFB incident lifecycle record. */
+export interface CityIncident {
+  incident_id: string;
+  type: string;
+  address: string;
+  lat: number;
+  lon: number;
+  assigned: string | null;
+  status: "open" | "resolved";
+  opened_at: string;
+  resolved_at: string | null;
+}
+
 /** Rail line route geometry served once via /api/transit-geometry. */
 export interface RailLine {
   line_id: string;
@@ -150,6 +178,8 @@ export interface StateSnapshot {
   transit: CityTransitLine[];
   buses: CityBus[];
   trains: CityTrain[];
+  appliances: CityAppliance[];
+  incidents: CityIncident[];
 }
 
 /** UI-facing camera with derived freshness state. */

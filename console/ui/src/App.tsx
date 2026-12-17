@@ -12,6 +12,7 @@ import { MapPanel } from "./components/MapPanel";
 import { CameraDetail } from "./components/CameraDetail";
 import { DockDetail } from "./components/DockDetail";
 import { BusDetail } from "./components/BusDetail";
+import { EmergencyDetail } from "./components/EmergencyDetail";
 import { TrainDetail } from "./components/TrainDetail";
 import { FreshnessStrip } from "./components/FreshnessStrip";
 import { AgentFeed } from "./components/AgentFeed";
@@ -30,6 +31,10 @@ export function App() {
   const [selectedBus, setSelectedBus] = useState<string | null>(null);
   // Train dot opened from the map; fourth mutually-exclusive detail panel.
   const [selectedTrain, setSelectedTrain] = useState<string | null>(null);
+  // Emergency layer: appliance triangle or incident ring clicked on the map.
+  const [selectedEmergency, setSelectedEmergency] = useState<
+    { kind: "appliance" | "incident"; id: string } | null
+  >(null);
   // Static rail route geometry, fetched once — never rides the SSE snapshot.
   const [railLines, setRailLines] = useState<RailLine[]>([]);
   useEffect(() => {
@@ -71,7 +76,8 @@ export function App() {
     setSelectedDock(dockId);
     setSelectedBus(null);
     setSelectedTrain(null);
-  }, []);
+    setSelectedEmergency(null);
+  }, [])
   const selectBusFromMap = useCallback((vehicleId: string) => {
     setFocusPoint(null);
     setSelected(null);
@@ -80,6 +86,7 @@ export function App() {
     setSelectedDock(null);
     setSelectedBus(vehicleId);
     setSelectedTrain(null);
+  setSelectedEmergency(null);
   }, []);
   const selectTrainFromMap = useCallback((trainId: string) => {
     setFocusPoint(null);
@@ -89,6 +96,17 @@ export function App() {
     setSelectedDock(null);
     setSelectedBus(null);
     setSelectedTrain(trainId);
+  setSelectedEmergency(null);
+  }, []);
+  const selectEmergencyFromMap = useCallback((kind: "appliance" | "incident", id: string) => {
+    setFocusPoint(null);
+    setSelected(null);
+    setSelectedKind(null);
+    setSelectedCorrelations([]);
+    setSelectedDock(null);
+    setSelectedBus(null);
+    setSelectedTrain(null);
+    setSelectedEmergency({ kind, id });
   }, []);
   // Raw map focus for events whose entity is not in the live snapshot
   // (e.g. a route advisory's corridor hub, or a dock that left the feed):
@@ -165,6 +183,15 @@ export function App() {
   const selectedTrainData: CityTrain | null = useMemo(
     () => snapshot?.trains.find((t) => t.train_id === selectedTrain) ?? null,
     [snapshot, selectedTrain],
+  );
+
+  const selectedApplianceData = useMemo(
+    () => snapshot?.appliances.find((a) => a.appliance_id === selectedEmergency?.id) ?? null,
+    [snapshot, selectedEmergency],
+  );
+  const selectedIncidentData = useMemo(
+    () => snapshot?.incidents.find((i) => i.incident_id === selectedEmergency?.id) ?? null,
+    [snapshot, selectedEmergency],
   );
 
   // Ring only cameras that BOTH have an open decision AND are currently
@@ -269,6 +296,10 @@ export function App() {
             focusPoint={focusPoint}
             onBusSelect={selectBusFromMap}
             onTrainSelect={selectTrainFromMap}
+            appliances={snapshot?.appliances ?? []}
+            incidents={snapshot?.incidents ?? []}
+            onApplianceSelect={(id) => selectEmergencyFromMap("appliance", id)}
+            onIncidentSelect={(id) => selectEmergencyFromMap("incident", id)}
           />
         </div>
         {selectedCamera && (
@@ -277,6 +308,24 @@ export function App() {
               camera={selectedCamera}
               onClose={() => setSelected(null)}
               serverTime={snapshot?.serverTime}
+            />
+          </aside>
+        )}
+        {!selectedCamera && !selectedDockData && !selectedBusData && !selectedTrainData
+          && selectedApplianceData && (
+          <aside className="detail">
+            <EmergencyDetail
+              appliance={selectedApplianceData}
+              onClose={() => setSelectedEmergency(null)}
+            />
+          </aside>
+        )}
+        {!selectedCamera && !selectedDockData && !selectedBusData && !selectedTrainData
+          && !selectedApplianceData && selectedIncidentData && (
+          <aside className="detail">
+            <EmergencyDetail
+              incident={selectedIncidentData}
+              onClose={() => setSelectedEmergency(null)}
             />
           </aside>
         )}

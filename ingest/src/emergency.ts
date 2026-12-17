@@ -1,0 +1,235 @@
+/**
+ * Emergency-response feed: simulated LFB fire-appliance fleet + incidents.
+ *
+ * Real blue-light vehicle GPS is not public, so this stands in for the
+ * fleet telematics feed of the reference architecture — same event shapes a
+ * real AVL (automatic vehicle location) publisher would emit.
+ *
+ * Topics:
+ *   fleet.appliances  — GPS pings per appliance, keyed by appliance_id
+ *   city.incidents    — incident lifecycle, keyed by incident_id
+ *                       (resolved:true tombstones let consumers clear state)
+ *
+ * Lifecycle: an incident spawns near a fire station's response area, the
+ * nearest available appliance is assigned and drives toward it (~30 mph),
+ * reports on-scene within the arrival geofence, stands down after a few
+ * minutes, and the incident resolves. All movement is straight-line — the
+ * demo's corridor logic lives in the agent, not here.
+ */
+
+import type { Producer } from "kafkajs";
+
+export const FLEET_TOPIC = "fleet.appliances";
+export const INCIDENTS_TOPIC = "city.incidents";
+
+const FLEET_TICK_MS = 5_000;
+const INCIDENT_SPAWN_MS = Number(process.env.EMERGENCY_INCIDENT_SPAWN_MS ?? 45_000);
+const SPEED_MPS = 13; // ~30 mph through central London
+const ARRIVAL_RADIUS_M = 120;
+const ON_SCENE_MS = 120_000;
+
+/** Three appliances at real LFB stations, spread across central London. */
+const APPLIANCES = [
+  { appliance_id: "A222", call_sign: "A222 [Soho]", station: "Soho", lat: 51.5136, lon: -0.1365 },
+  { appliance_id: "B332", call_sign: "B332 [Poplar]", station: "Poplar", lat: 51.5075, lon: -0.0195 },
+  { appliance_id: "E422", call_sign: "E422 [Euston]", station: "Euston", lat: 51.5280, lon: -0.1337 },
+];
+
+/** Incident seeds across the same response areas. */
+const INCIDENT_SEEDS = [
+  { type: "Dwelling fire", address: "Denmark St, Camden", lat: 51.5190, lon: -0.1310 },
+  { type: "Flat fire", address: "Commercial St, Spitalfields", lat: 51.5180, lon: -0.0730 },
+  { type: "Road traffic collision", address: "Euston Rd, Kings Cross", lat: 51.5300, lon: -0.1230 },
+  { type: "Fire in commercial building", address: "Southwark St, Bankside", lat: 51.5050, lon: -0.0980 },
+  { type: "Refuse fire", address: "Bethnal Green Rd, Tower Hamlets", lat: 51.5250, lon: -0.0640 },
+];
+
+export interface Appliance {
+  appliance_id: string;
+  call_sign: string;
+  station: string;
+  lat: number;
+  lon: number;
+  bearing: number;
+  speed_kph: number;
+  status: "available" | "en-route" | "on-scene";
+  incident_id: string | null;
+  incident_type: string | null;
+  timestamp: string;
+}
+
+export interface EmergencyIncident {
+  incident_id: string;
+  type: string;
+  address: string;
+  lat: number;
+  lon: number;
+  assigned: string | null;
+  status: "open" | "resolved";
+  opened_at: string;
+  resolved_at: string | null;
+}
+
+export function distanceM(lat1: number, lon1: number, lat2: number, lon2: number): number {
+  const rad = Math.PI / 180;
+  const a =
+    Math.sin(((lat2 - lat1) * rad) / 2) ** 2 +
+    Math.cos(lat1 * rad) * Math.cos(lat2 * rad) * Math.sin(((lon2 - lon1) * rad) / 2) ** 2;
+  return 6_371_000 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+
+function bearingDeg(lat1: number, lon1: number, lat2: number, lon2: number): number {
+  const rad = Math.PI / 180;
+  const y = Math.sin((lon2 - lon1) * rad) * Math.cos(lat2 * rad);
+  const x =
+    Math.cos(lat1 * rad) * Math.sin(lat2 * rad) -
+    Math.sin(lat1 * rad) * Math.cos(lat2 * rad) * Math.cos((lon2 - lon1) * rad);
+  return (Math.atan2(y, x) / rad + 360) % 360;
+}
+
+function stepToward(pos: { lat: number; lon: number }, target: { lat: number; lon: number }, meters: number): void {
+  const d = distanceM(pos.lat, pos.lon, target.lat, target.lon);
+  if (d <= meters) {
+    pos.lat = target.lat;
+    pos.lon = target.lon;
+    return;
+  }
+  const f = meters / d;
+  pos.lat += (target.lat - pos.lat) * f;
+  pos.lon += (target.lon - pos.lon) * f;
+}
+
+type ProduceFn = (records: { topic: string; key: string; value: unknown }[]) => Promise<void>;
+
+export interface EmergencyState {
+  appliances: Map<string, Appliance>;
+  incidents: Map<string, EmergencyIncident>;
+  /** Per-appliance on-scene timer (incident_id -> resolved-at epoch ms). */
+  sceneUntil: Map<string, number>;
+  nextIncidentIdx: number;
+  lastSpawnMs: number;
+}
+
+export function newEmergencyState(): EmergencyState {
+  const appliances = new Map<string, Appliance>();
+  for (const a of APPLIANCES) {
+    appliances.set(a.appliance_id, { ...a, bearing: 0, speed_kph: 0, status: "available", incident_id: null, incident_type: null, timestamp: "" });
+  }
+  return { appliances, incidents: new Map(), sceneUntil: new Map(), nextIncidentIdx: 0, lastSpawnMs: 0 };
+}
+
+/** One simulation tick: spawn/incubate incidents, move appliances, publish. */
+export async function emergencyTick(
+  producer: Producer,
+  state: EmergencyState,
+  now = Date.now(),
+): Promise<{ pings: number; incidents: number }> {
+  // Spawn a new open incident (keep at most 2 live).
+  const liveIncidents = [...state.incidents.values()].filter((i) => i.status === "open");
+  if (liveIncidents.length < 2 && now - (state.lastSpawnMs ?? 0) > INCIDENT_SPAWN_MS) {
+    state.lastSpawnMs = now;
+    const seed = INCIDENT_SEEDS[state.nextIncidentIdx % INCIDENT_SEEDS.length];
+    state.nextIncidentIdx += 1;
+    const incident: EmergencyIncident = {
+      incident_id: `INC-${now.toString(36)}`,
+      type: seed.type,
+      address: seed.address,
+      lat: seed.lat,
+      lon: seed.lon,
+      assigned: null,
+      status: "open",
+      opened_at: new Date(now).toISOString(),
+      resolved_at: null,
+    };
+    // Assign the nearest available appliance immediately.
+    let best: Appliance | null = null;
+    let bestD = Infinity;
+    for (const a of state.appliances.values()) {
+      if (a.status !== "available") continue;
+      const d = distanceM(a.lat, a.lon, incident.lat, incident.lon);
+      if (d < bestD) {
+        best = a;
+        bestD = d;
+      }
+    }
+    if (best) {
+      incident.assigned = best.appliance_id;
+      best.status = "en-route";
+      best.incident_id = incident.incident_id;
+      best.incident_type = incident.type;
+    }
+    state.incidents.set(incident.incident_id, incident);
+  }
+
+  // Move en-route appliances; stand down on-scene appliances.
+  for (const a of state.appliances.values()) {
+    if (a.status === "available") continue;
+    const incident = a.incident_id ? state.incidents.get(a.incident_id) : undefined;
+    if (!incident || incident.status === "resolved") {
+      a.status = "available";
+      a.incident_id = null;
+      a.incident_type = null;
+      a.speed_kph = 0;
+      continue;
+    }
+    if (a.status === "en-route") {
+      stepToward(a, incident, SPEED_MPS * (FLEET_TICK_MS / 1_000));
+      a.bearing = bearingDeg(a.lat, a.lon, incident.lat, incident.lon);
+      a.speed_kph = Math.round(SPEED_MPS * 3.6);
+      if (distanceM(a.lat, a.lon, incident.lat, incident.lon) <= ARRIVAL_RADIUS_M) {
+        a.status = "on-scene";
+        a.speed_kph = 0;
+        state.sceneUntil.set(a.appliance_id, now + ON_SCENE_MS);
+      }
+    } else if (a.status === "on-scene" && now > (state.sceneUntil.get(a.appliance_id) ?? 0)) {
+      incident.status = "resolved";
+      incident.resolved_at = new Date(now).toISOString();
+    }
+  }
+
+  // Publish GPS pings + incident lifecycle records; tombstone resolved
+  // incidents after a grace window so consumers can clear state.
+  const records: { topic: string; key: string; value: unknown }[] = [];
+  for (const a of state.appliances.values()) {
+    const value = { ...a, timestamp: new Date(now).toISOString() };
+    records.push({ topic: FLEET_TOPIC, key: a.appliance_id, value });
+  }
+  for (const i of state.incidents.values()) {
+    records.push({ topic: INCIDENTS_TOPIC, key: i.incident_id, value: i });
+  }
+  for (const [id, i] of state.incidents) {
+    if (i.status === "resolved" && i.resolved_at && now - Date.parse(i.resolved_at) > 10 * 60_000) {
+      state.incidents.delete(id);
+    }
+  }
+  await emergencyProduce(producer, records);
+  return { pings: state.appliances.size, incidents: [...state.incidents.values()].filter((i) => i.status === "open").length };
+}
+
+async function emergencyProduce(producer: Producer, records: { topic: string; key: string; value: unknown }[]): Promise<void> {
+  if (!records.length) return;
+  await producer.send({
+    topic: records[0].topic,
+    messages: records.filter((r) => r.topic === records[0].topic).map((r) => ({
+      key: r.key,
+      value: JSON.stringify(r.value),
+    })),
+  });
+  const rest = records.filter((r) => r.topic !== records[0].topic);
+  if (rest.length) await emergencyProduce(producer, rest);
+}
+
+/** Start the emergency feed loop; returns its interval for shutdown. */
+export function startEmergencyFeed(producer: Producer): NodeJS.Timeout {
+  const state = newEmergencyState();
+  const tick = async () => {
+    try {
+      const { pings, incidents } = await emergencyTick(producer, state);
+      console.log(`[emergency] ${pings} appliance pings; ${incidents} open incidents`);
+    } catch (error) {
+      console.error(`[emergency] tick failed: ${String(error).slice(0, 160)}`);
+    }
+  };
+  void tick();
+  return setInterval(tick, FLEET_TICK_MS);
+}
