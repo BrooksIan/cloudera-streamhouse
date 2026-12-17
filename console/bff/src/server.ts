@@ -395,6 +395,31 @@ app.get("/api/agent-events", (_req, res) => {
   res.json(agentEventPayload());
 });
 
+app.post("/api/emergency/incident", async (_req, res) => {
+  // Operator-injected incident: pin it on an active closure-form disruption
+  // when one exists, so the agent's corridor verification is guaranteed a
+  // blockage to find; otherwise fall back to a central-London location.
+  const closures = [...cityDisruptions.values()].filter((d) => d.active && d.has_closures
+    && d.lat !== null && d.lon !== null);
+  const works = closures.length
+    ? closures[Math.floor(Math.random() * closures.length)]
+    : null;
+  const seed = works
+    ? { type: "Dwelling fire", address: `${works.road ?? "nearby road"} (near works)`,
+        lat: works.lat as number, lon: works.lon as number }
+    : { type: "Dwelling fire", address: "Shaftesbury Ave, West End", lat: 51.5120, lon: -0.1310 };
+  try {
+    if (!controlProducer) throw new Error("producer not ready");
+    await controlProducer.send({
+      topic: "emergency.inject",
+      messages: [{ key: `inject-${Date.now()}`, value: JSON.stringify(seed) }],
+    });
+    res.json({ ok: true, incident: seed, pinned_to_works: !!works });
+  } catch (error) {
+    res.status(503).json({ error: String(error).slice(0, 200) });
+  }
+});
+
 app.get("/api/hitl", (_req, res) => {
   res.json({ hitlEnforced });
 });

@@ -1,6 +1,6 @@
 import { useState } from "react";
 import type { AgentAction } from "@streamhouse/types";
-import { decide, setHitl } from "../api";
+import { decide, injectIncident, setHitl } from "../api";
 
 const KIND_LABEL: Record<string, string> = {
   "camera-dead": "CAMERA DEAD",
@@ -129,6 +129,7 @@ function HitlSwitch({ enforced }: { enforced: boolean }) {
 
   return (
     <div className="hitl-switch">
+      <InjectButton />
       <button
         className={`hitl-toggle ${enforced ? "enforced" : "auto"}`}
         disabled={busy}
@@ -143,6 +144,28 @@ function HitlSwitch({ enforced }: { enforced: boolean }) {
       </button>
       {error && <span className="evidence error">{error}</span>}
     </div>
+  );
+}
+
+function InjectButton() {
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState<string | null>(null);
+  const fire = async () => {
+    setBusy(true);
+    setNote(null);
+    const result = await injectIncident();
+    setNote(result.ok ? "incident dispatched" : (result.error ?? "inject failed"));
+    setBusy(false);
+    if (result.ok) setTimeout(() => setNote(null), 4000);
+  };
+  return (
+    <>
+      <button className="hitl-toggle enforced" disabled={busy} onClick={fire}
+        title="Publish a demo incident to emergency.inject: the nearest appliance is assigned and the agent verifies its corridor live">
+        {busy ? "DISPATCHING…" : "INJECT INCIDENT"}
+      </button>
+      {note && <span className="evidence">{note}</span>}
+    </>
   );
 }
 

@@ -17,7 +17,9 @@
  * demo's corridor logic lives in the agent, not here.
  */
 
-import type { Producer } from "kafkajs";
+import { Kafka, type Consumer, type Producer } from "kafkajs";
+
+export const INJECT_TOPIC = "emergency.inject";
 
 export const FLEET_TOPIC = "fleet.appliances";
 export const INCIDENTS_TOPIC = "city.incidents";
@@ -118,6 +120,43 @@ export function newEmergencyState(): EmergencyState {
   return { appliances, incidents: new Map(), sceneUntil: new Map(), nextIncidentIdx: 0, lastSpawnMs: 0 };
 }
 
+/** Create an incident and assign the nearest available appliance. */
+export function spawnIncident(
+  state: EmergencyState,
+  seed: { type: string; address: string; lat: number; lon: number },
+  now = Date.now(),
+): EmergencyIncident {
+  const incident: EmergencyIncident = {
+    incident_id: `INC-${now.toString(36)}`,
+    type: seed.type,
+    address: seed.address,
+    lat: seed.lat,
+    lon: seed.lon,
+    assigned: null,
+    status: "open",
+    opened_at: new Date(now).toISOString(),
+    resolved_at: null,
+  };
+  let best: Appliance | null = null;
+  let bestD = Infinity;
+  for (const a of state.appliances.values()) {
+    if (a.status !== "available") continue;
+    const d = distanceM(a.lat, a.lon, incident.lat, incident.lon);
+    if (d < bestD) {
+      best = a;
+      bestD = d;
+    }
+  }
+  if (best) {
+    incident.assigned = best.appliance_id;
+    best.status = "en-route";
+    best.incident_id = incident.incident_id;
+    best.incident_type = incident.type;
+  }
+  state.incidents.set(incident.incident_id, incident);
+  return incident;
+}
+
 /** One simulation tick: spawn/incubate incidents, move appliances, publish. */
 export async function emergencyTick(
   producer: Producer,
@@ -126,39 +165,11 @@ export async function emergencyTick(
 ): Promise<{ pings: number; incidents: number }> {
   // Spawn a new open incident (keep at most 2 live).
   const liveIncidents = [...state.incidents.values()].filter((i) => i.status === "open");
-  if (liveIncidents.length < 2 && now - (state.lastSpawnMs ?? 0) > INCIDENT_SPAWN_MS) {
+  if (liveIncidents.length < 2 && now - state.lastSpawnMs > INCIDENT_SPAWN_MS) {
     state.lastSpawnMs = now;
     const seed = INCIDENT_SEEDS[state.nextIncidentIdx % INCIDENT_SEEDS.length];
     state.nextIncidentIdx += 1;
-    const incident: EmergencyIncident = {
-      incident_id: `INC-${now.toString(36)}`,
-      type: seed.type,
-      address: seed.address,
-      lat: seed.lat,
-      lon: seed.lon,
-      assigned: null,
-      status: "open",
-      opened_at: new Date(now).toISOString(),
-      resolved_at: null,
-    };
-    // Assign the nearest available appliance immediately.
-    let best: Appliance | null = null;
-    let bestD = Infinity;
-    for (const a of state.appliances.values()) {
-      if (a.status !== "available") continue;
-      const d = distanceM(a.lat, a.lon, incident.lat, incident.lon);
-      if (d < bestD) {
-        best = a;
-        bestD = d;
-      }
-    }
-    if (best) {
-      incident.assigned = best.appliance_id;
-      best.status = "en-route";
-      best.incident_id = incident.incident_id;
-      best.incident_type = incident.type;
-    }
-    state.incidents.set(incident.incident_id, incident);
+    spawnIncident(state, seed, now);
   }
 
   // Move en-route appliances; stand down on-scene appliances.
@@ -219,9 +230,40 @@ async function emergencyProduce(producer: Producer, records: { topic: string; ke
   if (rest.length) await emergencyProduce(producer, rest);
 }
 
+const BROKERS = (process.env.KAFKA_BROKERS ?? "localhost:9092").split(",");
+
+/** Consume operator-injected incidents (POST /api/emergency/incident -> the
+ *  BFF publishes to emergency.inject) and run them through the same
+ *  assignment + movement logic as autonomous spawns. */
+export async function startInjectConsumer(state: EmergencyState): Promise<Consumer> {
+  const consumer = new Kafka({ clientId: "emergency-injector", brokers: BROKERS }).consumer({
+    groupId: `emergency-injector-${Date.now()}`,
+  });
+  await consumer.connect();
+  await consumer.subscribe({ topic: INJECT_TOPIC, fromBeginning: false });
+  await consumer.run({
+    eachMessage: async ({ message }) => {
+      if (!message.value) return;
+      try {
+        const seed = JSON.parse(message.value.toString()) as {
+          type: string; address: string; lat: number; lon: number;
+        };
+        if (typeof seed.lat !== "number" || typeof seed.lon !== "number") return;
+        spawnIncident(state, seed);
+        console.log(`[emergency] injected incident at ${seed.address}`);
+      } catch (error) {
+        console.error(`[emergency] inject failed: ${String(error).slice(0, 160)}`);
+      }
+    },
+  });
+  return consumer;
+}
+
 /** Start the emergency feed loop; returns its interval for shutdown. */
 export function startEmergencyFeed(producer: Producer): NodeJS.Timeout {
   const state = newEmergencyState();
+  void startInjectConsumer(state).catch((error) =>
+    console.error(`[emergency] inject consumer failed: ${String(error).slice(0, 160)}`));
   const tick = async () => {
     try {
       const { pings, incidents } = await emergencyTick(producer, state);

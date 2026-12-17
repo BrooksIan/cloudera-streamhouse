@@ -84,6 +84,15 @@ export async function decide(
   return { ok: false, error: body.error ?? `HTTP ${response.status}` };
 }
 
+/** Inject a demo incident: the simulator assigns the nearest appliance and
+ *  drives it; the pin targets an active closure so the corridor check bites. */
+export async function injectIncident(): Promise<{ ok: boolean; error?: string }> {
+  const response = await fetch("/api/emergency/incident", { method: "POST" });
+  if (response.ok) return { ok: true };
+  const body = await response.json().catch(() => ({}));
+  return { ok: false, error: body.error ?? `HTTP ${response.status}` };
+}
+
 /** Flip the HITL enforcement gate. When off, arriving actions auto-execute. */
 export async function setHitl(enforced: boolean): Promise<{ ok: boolean; error?: string }> {
   const response = await fetch("/api/hitl", {
