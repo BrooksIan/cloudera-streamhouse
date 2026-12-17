@@ -47,6 +47,27 @@ function railLineColor(lines: RailLine[], lineId: string): string {
   return lines.find((l) => l.line_id === lineId)?.color ?? "#b07cff";
 }
 
+/** Bus triangle icon (points north; the symbol layer rotates it by bearing). */
+function busTriangleIcon(): ImageData {
+  const size = 16;
+  const canvas = document.createElement("canvas");
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext("2d")!;
+  ctx.beginPath();
+  ctx.moveTo(size / 2, 1);
+  ctx.lineTo(size - 1.5, size - 1.5);
+  ctx.lineTo(size / 2, size - 4);
+  ctx.lineTo(1.5, size - 1.5);
+  ctx.closePath();
+  ctx.fillStyle = "#b07cff";
+  ctx.strokeStyle = "#0b0f14";
+  ctx.lineWidth = 1.5;
+  ctx.fill();
+  ctx.stroke();
+  return ctx.getImageData(0, 0, size, size);
+}
+
 /** Square GeoJSON polygon around a dock point (lon corrected by latitude). */
 function dockSquare(lon: number, lat: number): number[][][] {
   const halfLat = DOCK_SQUARE_HALF_LAT;
@@ -276,34 +297,25 @@ export function MapPanel({
         const id = event.features?.[0]?.properties?.dock_id;
         if (typeof id === "string") onDockSelectRef.current?.(id);
       });
-      // Live buses at central interchanges: small violet dots above the
-      // dock squares, labeled with the line number.
+      // Live buses: violet triangles pointing along their bearing. With
+      // ~1000 GPS-positioned vehicles the line-number labels were noise,
+      // so direction now carries the information.
+      map.addImage("bus-triangle", busTriangleIcon());
       map.addSource("bus-gps", { type: "geojson", data: emptyCollection() });
       map.addLayer({
-        id: "bus-dots",
-        type: "circle",
-        source: "bus-gps",
-        paint: {
-          "circle-radius": 5,
-          "circle-color": "#b07cff",
-          "circle-stroke-width": 1.5,
-          "circle-stroke-color": "#0b0f14",
-        },
-      });
-      map.addLayer({
-        id: "bus-line-label",
+        id: "bus-arrows",
         type: "symbol",
         source: "bus-gps",
         layout: {
-          "text-field": ["get", "line"],
-          "text-font": ["Noto Sans Bold"],
-          "text-size": 9,
-        },
-        paint: {
-          "text-color": "#0b0f14",
+          "icon-image": "bus-triangle",
+          "icon-size": 0.85,
+          "icon-rotate": ["coalesce", ["get", "bearing"], 0],
+          "icon-rotation-alignment": "map",
+          "icon-allow-overlap": true,
+          "icon-ignore-placement": true,
         },
       });
-      map.on("click", "bus-dots", (event) => {
+      map.on("click", "bus-arrows", (event) => {
         const id = event.features?.[0]?.properties?.vehicle_id;
         if (typeof id === "string") onBusSelectRef.current?.(id);
       });
