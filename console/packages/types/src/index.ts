@@ -50,6 +50,11 @@ export interface CityDisruption {
   end_ts: string | null;
   comments: string | null;
   active: boolean;
+  /** Registered-tier enrichment (absent on the keyless tier). */
+  has_closures?: boolean;
+  level_of_interest?: string | null;
+  is_provisional?: boolean;
+  url?: string | null;
   ingested_at: string;
 }
 

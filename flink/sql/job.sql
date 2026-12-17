@@ -71,6 +71,10 @@ CREATE TABLE disruptions (
   end_ts STRING,
   comments STRING,
   active BOOLEAN,
+  has_closures BOOLEAN,
+  level_of_interest STRING,
+  is_provisional BOOLEAN,
+  url STRING,
   ingested_at TIMESTAMP_LTZ(3),
   PRIMARY KEY (disruption_id) NOT ENFORCED
 ) WITH (
@@ -94,6 +98,10 @@ CREATE TABLE disruptions_source (
   end_ts STRING,
   comments STRING,
   active BOOLEAN,
+  has_closures BOOLEAN,
+  level_of_interest STRING,
+  is_provisional BOOLEAN,
+  url STRING,
   ingested_at TIMESTAMP_LTZ(3)
 ) WITH (
   'connector' = 'kafka',
@@ -263,7 +271,8 @@ WHERE rn = 1;
 
 INSERT INTO disruptions
 SELECT disruption_id, road, category, subcategory, severity, lat, lon,
-       start_ts, end_ts, comments, active, ingested_at
+       start_ts, end_ts, comments, active,
+       has_closures, level_of_interest, is_provisional, url, ingested_at
 FROM (
   SELECT *,
          ROW_NUMBER() OVER (PARTITION BY disruption_id ORDER BY ingested_at DESC) AS rn

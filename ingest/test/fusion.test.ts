@@ -43,6 +43,27 @@ test("transformDisruptions normalizes TfL fields", () => {
   assert.equal(e.lat, 51.5);
   assert.equal(e.lon, -0.15);
   assert.equal(e.active, true);
+  assert.equal(e.has_closures, false);
+  assert.equal(e.level_of_interest, null);
+});
+
+test("transformDisruptions keeps registered-tier enrichment", () => {
+  const events = transformDisruptions([
+    {
+      id: "TIMS-2",
+      point: "[-0.12,51.51]",
+      category: "Works",
+      hasClosures: true,
+      levelOfInterest: "High",
+      isProvisional: false,
+      url: "https://tfl.gov.uk/works/TIMS-2",
+    },
+  ]);
+  const e = events[0];
+  assert.equal(e.has_closures, true);
+  assert.equal(e.level_of_interest, "High");
+  assert.equal(e.is_provisional, false);
+  assert.equal(e.url, "https://tfl.gov.uk/works/TIMS-2");
 });
 
 test("tombstonesFor marks vanished disruptions inactive", () => {

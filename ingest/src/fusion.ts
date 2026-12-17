@@ -20,6 +20,11 @@ export interface TfLDisruption {
   startDateTime?: string;
   endDateTime?: string;
   comments?: string;
+  // Registered-tier fields (keyless feed omits or sparsely fills these).
+  hasClosures?: boolean;
+  levelOfInterest?: string;
+  isProvisional?: boolean;
+  url?: string;
 }
 
 export interface DisruptionEvent {
@@ -34,6 +39,11 @@ export interface DisruptionEvent {
   end_ts: string | null;
   comments: string | null;
   active: boolean;
+  /** Registered-tier enrichment (false/null on the keyless tier). */
+  has_closures: boolean;
+  level_of_interest: string | null;
+  is_provisional: boolean;
+  url: string | null;
   ingested_at: string;
 }
 
@@ -171,6 +181,10 @@ export function transformDisruptions(
       end_ts: d.endDateTime ?? null,
       comments: d.comments ?? null,
       active: true,
+      has_closures: d.hasClosures === true,
+      level_of_interest: d.levelOfInterest ?? null,
+      is_provisional: d.isProvisional === true,
+      url: d.url ?? null,
       ingested_at: ingestedAt.toISOString(),
     }));
 }
@@ -196,6 +210,10 @@ export function tombstonesFor(
       end_ts: null,
       comments: null,
       active: false,
+      has_closures: false,
+      level_of_interest: null,
+      is_provisional: false,
+      url: null,
       ingested_at: ingestedAt.toISOString(),
     }));
 }

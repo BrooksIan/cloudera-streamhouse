@@ -274,7 +274,9 @@ def build(env: StreamExecutionEnvironment):
         CREATE TABLE context_disruptions (
           disruption_id STRING, road STRING, category STRING, subcategory STRING,
           severity STRING, lat DOUBLE, lon DOUBLE, start_ts STRING, end_ts STRING,
-          comments STRING, active BOOLEAN, ingested_at STRING
+          comments STRING, active BOOLEAN, has_closures BOOLEAN,
+          level_of_interest STRING, is_provisional BOOLEAN, url STRING,
+          ingested_at STRING
         ) WITH (
           'connector'='kafka', 'topic'='city.disruptions',
           'properties.bootstrap.servers'='{brokers}',
@@ -375,13 +377,16 @@ def build(env: StreamExecutionEnvironment):
     # detector subtask so a camera breach can correlate across domains.
     disruption_rows = t_env.to_append_stream(t_env.sql_query(
         "SELECT disruption_id, road, category, subcategory, severity, lat, lon, "
-        "start_ts, end_ts, comments, active, ingested_at FROM context_disruptions"),
+        "start_ts, end_ts, comments, active, has_closures, level_of_interest, "
+        "is_provisional, url, ingested_at FROM context_disruptions"),
         Types.ROW_NAMED(
             ["disruption_id", "road", "category", "subcategory", "severity", "lat",
-             "lon", "start_ts", "end_ts", "comments", "active", "ingested_at"],
+             "lon", "start_ts", "end_ts", "comments", "active", "has_closures",
+             "level_of_interest", "is_provisional", "url", "ingested_at"],
             [Types.STRING(), Types.STRING(), Types.STRING(), Types.STRING(),
              Types.STRING(), Types.DOUBLE(), Types.DOUBLE(), Types.STRING(),
-             Types.STRING(), Types.STRING(), Types.BOOLEAN(), Types.STRING()]))
+             Types.STRING(), Types.STRING(), Types.BOOLEAN(), Types.BOOLEAN(),
+             Types.STRING(), Types.BOOLEAN(), Types.STRING(), Types.STRING()]))
     weather_rows = t_env.to_append_stream(t_env.sql_query(
         "SELECT location, temperature_c, precipitation_mm, wind_kph, observed_at "
         "FROM context_weather"),

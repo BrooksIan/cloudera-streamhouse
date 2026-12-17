@@ -99,6 +99,8 @@ def correlate(
                     "category": h.get("category"),
                     "severity": h.get("severity"),
                     "distance_m": h["distance_m"],
+                    "has_closures": bool(h.get("has_closures")),
+                    "level_of_interest": h.get("level_of_interest"),
                 }
                 for h in hits[:3]
             ],
@@ -107,10 +109,15 @@ def correlate(
         }
         near = hits[0]
         distance = f"{near['distance_m']} m"
+        # Registered-tier enrichment: closures and level of interest sharpen
+        # the "how badly will this worksite complicate a dispatch" call.
+        closures = " with lane closures" if near.get("has_closures") else ""
         if rain_or_wind:
-            cause = f"Active works ({near.get('category') or 'roadworks'}, {near.get('severity') or 'n/a'}) {distance} away, {rain_or_wind}"
+            cause = (f"Active works ({near.get('category') or 'roadworks'}, "
+                     f"{near.get('severity') or 'n/a'}{closures}) {distance} away, {rain_or_wind}")
         else:
-            cause = f"Active works ({near.get('category') or 'roadworks'}, {near.get('severity') or 'n/a'}) {distance} away"
+            cause = (f"Active works ({near.get('category') or 'roadworks'}, "
+                     f"{near.get('severity') or 'n/a'}{closures}) {distance} away")
         recommendation = (
             f"{cause} — likely shared infrastructure cause (power/fibre cut by works). "
             f"Raise ONE correlated ticket with the works promoter ({near['disruption_id']}) "
