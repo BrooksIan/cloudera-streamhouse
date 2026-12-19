@@ -440,3 +440,55 @@ changes, multi-node deployments, Trino.
   server, minimal MinIO.
 - Fluss tiering coverage of the audit stream may be partial → fallback is the
   explicit Flink append job in Phase 3.
+
+### 10.7 Follow-up: Apache Ossie semantic layer
+
+**Status:** Proposed (after Phase 4) · **Source:** https://ossie.apache.org/ —
+formerly Open Semantic Interchange, Apache Incubator since July 2026.
+
+Ossie is a vendor-neutral **specification** (declarative YAML, not runtime
+infrastructure) for semantic metadata — datasets, fields, metrics, dimensions,
+relationships — with an explicit `ai_context` block designed for LLM grounding.
+Its premise: agents hallucinate when they guess at business logic, so
+definitions should be governed, versioned, and shared rather than buried in
+application code.
+
+In this project the agent's semantics are implicit today — "what counts as
+stale" lives in `detector.py` and an env var. Once the Fluss/Iceberg tables of
+§10 exist, an Ossie model points at them:
+
+```yaml
+datasets:
+  - name: camera_state
+    source: fluss.fluss_camera_state
+    ai_context:
+      instructions: "Live freshness state of TfL traffic cameras; use for corridor checks"
+    fields:
+      - name: staleness
+        expression: { sql: staleness_ms }
+      - name: freshness_sla_breach
+        expression: { sql: staleness_ms > 600000 }
+    metrics:
+      - name: fleet_fresh_pct
+        expression: { sql: AVG(CASE WHEN freshness = 'fresh' THEN 1.0 ELSE 0 END) }
+```
+
+What that buys:
+
+1. **One definition everywhere** — "SLA breach" is defined once; the agent, the
+   console SLA strip, and any BI tool inherit it. No drift between what the
+   agent flags and what the dashboard shows.
+2. **Agent portability** — swap the Mistral-backed drafting for another model
+   or vendor agent; it reads the same governed `ossie.yaml`. Reinforces the
+   no-lock-in pillar of the streamhouse argument.
+3. **A governance demo beat** — "the agent doesn't invent what *stale* means;
+   here is the governed, versioned, auditable definition, shared with the BI
+   layer."
+
+**Effort:** ~half a day. Author `city-semantics.ossie.yaml` over the §10
+tables (5–6 core metrics), validate with the spec's compliance tests, load the
+`ai_context` into the Mistral drafting prompt, add the governance beat to the
+demo script. No new containers.
+
+**Ordering:** strictly after §10 Phases 3–4 — the semantic layer needs the
+Fluss/Iceberg tables to point at.
