@@ -419,11 +419,12 @@ Kafka-only until each phase flips its switch; every phase ends with
 |---|-------|--------|---------------|
 | **0 — Spike** | Fluss coordinator + tablet containers; stock connector on our Flink 1.20 arm64 cluster; scratch PK table round-trip | ½ d | upsert + point lookup work on the existing cluster, jobs fit in 2 slots. **Decision gate: if the connector cannot run, stop here and record why** |
 | **1 — Vertical slice** | `fluss_camera_state` end-to-end: current-state job dual-writes (Kafka + Fluss), BFF reads via point lookup behind `CAMERA_STATE_SOURCE=fluss\|kafka` flag | 1 d | e2e PASS; BFF restart preserves camera state; console indistinguishable |
+| **1.5 — Flink 2.x bump** | Upgrade the cluster 1.20 → 2.3 (fall back to 2.2.2): `agent/Dockerfile` base image, connector pins in `init-lib.sh` (Kafka `5.0.0-2.2`, Fluss `fluss-flink-2.2/2.3-1.0.0`), compose image tags, re-run agent unit tests against PyFlink 2.x. Its own spike, never mixed with a Fluss phase — an e2e failure must be attributable to exactly one change | ½ d | `fluss/spike.sh` SPIKE PASS on 2.x; e2e PASS; 25 agent tests green. Fl connector availability verified 2026-12-19 (repo1: `fluss-flink-2.2/2.3@1.0.0` exist; Kafka connector `5.0.0-2.2` built for 2.2 — verify on 2.3 before committing to it) |
 | **2 — Full migration** | Remaining PK tables (corridor, appliance, incident, dock, transit, agent_action); BFF swaps all Maps for lookups; delete bounded-store/prune code | 1 d | full corridor-blocked demo loop passes; BFF memory drops; replay bursts cannot OOM |
 | **3 — Iceberg tier** | MinIO + Iceberg catalog; Fluss tiering → `iceberg_*`; append job for audit if needed; day partitions, 7-day retention | 1 d | time-travel query returns yesterday's corridor verdicts |
 | **4 — Demo surface** | Console History panel (camera/corridor → 24 h of changes); scripted beats: corridor post-mortem, approval audit | ½ d | both beats run from the console without typing SQL |
 
-**Total:** ~4 days, 5 commits.
+**Total:** ~4½ days, 6 commits.
 
 **Rollback at every layer:** `CAMERA_STATE_SOURCE`-style flags mean phases 1–2
 revert with an env var; phases 3–4 are purely additive (Iceberg consumes,
