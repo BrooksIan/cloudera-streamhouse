@@ -1,494 +1,146 @@
-# Cloudera Streamhouse
+# Cloudera Blueprint: Streamhouse Current-State Demo (Smart City)
 
-**Status:** Proposal draft · **Created:** December 2026 · **Owner:** Ian Brooks
+[![Author-Ian%20Brooks](https://img.shields.io/badge/Author-Ian%20Brooks-555555)](https://github.com/BrooksIan)
+[![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](#license)
+[![TypeScript](https://img.shields.io/badge/TypeScript-5.x-blue.svg)](console/package.json)
+[![Flink](https://img.shields.io/badge/Flink-1.20-orange.svg)](agent/Dockerfile)
+[![Cloudera Blueprint](https://img.shields.io/badge/Cloudera-Blueprint-f96702.svg)](METADATA.yaml)
+[![Stars](https://img.shields.io/github/stars/BrooksIan/cloudera-streamhouse?logo=github&cacheSeconds=300)](https://github.com/BrooksIan/cloudera-streamhouse/stargazers)
+[![Forks](https://img.shields.io/github/forks/BrooksIan/cloudera-streamhouse?logo=github&cacheSeconds=300)](https://github.com/BrooksIan/cloudera-streamhouse/network/members)
 
-> A reference architecture and demo program showing how **Cloudera Data Flow**, **Cloudera Streaming**, and the **Cloudera Data Platform (Public Cloud / anywhere)** satisfy the vendor-neutral **Streamhouse** definition — capture, transport, transform, govern, and serve the *current state* of the business continuously, at production service levels, where the data already lives.
+> A working Streamhouse demo on **live London open data**: cameras, buses, bike docks, roadworks and rail feed Kafka; Flink computes the *current state* of every entity; a PyFlink watchdog agent reasons over freshness SLAs and drafts actions — every consequential action held at a human-in-the-loop gate, every decision an auditable stream event. Served as a real-time TypeScript map console.
 
----
+## Table of Contents
 
-## 1. The Streamhouse definition, distilled
+- [Overview](#overview)
+- [Use Case](#use-case)
+- [Key Features](#key-features)
+- [Quickstart](#quickstart)
+- [Architecture / Software Components](#architecture)
+- [Target Audience](#target-audience)
+- [Repository Structure](#repository-structure)
+- [Prerequisites](#prerequisites)
+- [Hardware Requirements](#hardware-requirements)
+- [Documentation](#documentation)
 
-Per the Streamhouse Working Group (Sept 15, 2026), a Streamhouse architecture:
+## Overview
 
-| # | Requirement | What it means in practice |
-|---|-------------|---------------------------|
-| 1 | **Capture** | Change data capture from operational systems as events occur |
-| 2 | **Transport** | Reliable, replayable event streams |
-| 3 | **Transform** | Continuous stream processing — not periodic batch refresh |
-| 4 | **Govern** | Policies, lineage, and quality applied continuously, everywhere |
-| 5 | **Serve** | Low-latency serving of the *current state* to apps, analytics, and **agents** |
-| 6 | **Production-native** | Engineered to production SLAs because critical systems depend on it |
-| 7 | **Decentralized** | Meets data where it lives — no forced consolidation into a monolith |
-| 8 | **Open** | Built on open source projects and open standards; no single vendor defines it |
+Streamhouse architectures capture, transport, transform, govern, and serve the **current state** of the business continuously — so production applications and agents can act on it. This blueprint proves the pattern end-to-end on live Transport for London open data: ~900 traffic cameras, BODS bus GPS, cycle-hire docks, roadworks and rail statuses stream through Kafka, Flink SQL and PyFlink jobs collapse them into a newest-wins current-state layer, and a governance-gated agent watches the stream — correlating a stale camera with nearby roadworks into one infrastructure-fault ticket instead of three. The demo is fully local (Docker Compose) and maps 1:1 onto Cloudera Data Flow, Cloudera Streaming, and Cloudera on cloud: the same topics, Flink jobs, Iceberg tables and Ranger/Atlas governance run on the platform unchanged. The full design rationale lives in [`docs/design.md`](docs/design.md).
 
-The strategic hook: **requirement 5 names agents explicitly.** The current state of the business must be served to AI agents continuously — this connects the Streamhouse directly to the agentic work we've already built (agentic-360, once-only demo, governed agent tooling).
+## Use Case
 
----
+**Smart-city operations on a streamhouse.** A city's transport, environment and works feeds live in different systems with different owners; operations teams triage them as separate tickets. This demo shows a single governed stream where every entity has a continuously current state and an SLA, and an agent that correlates cross-domain evidence (stale camera + active roadworks 600 m away + disrupted bus routes) into one recommended action — with the human approval decision itself captured as an auditable event on the stream. The same pattern applies to any "operations room" domain: fleet, grid, network, or supply-chain current state.
 
-## 2. Gap analysis: why enterprises can't do this today
+## Key Features
 
-Most organizations run a **lambda-ish** estate:
+- **Live current state per entity** — newest-wins per camera, dock, bus line and appliance, computed by Flink and served over SSE to a real-time map (no batch refresh).
+- **Agent as a stream job, not a bystander** — the watchdog runs on the same Flink cluster, keyed by entity, checkpointed, with rule-based fallback when no LLM key is present.
+- **Human-in-the-loop gate on the stream** — recommendations land on `agent.actions` as `PENDING_APPROVAL`; only human `APPROVED` events on `agent.control` reach the executor; every outcome lands on `agent.audit`.
+- **TypeScript-only console** — React + MapLibre London map with Express BFF (no Streamlit), filter chips on the agent activity feed, camera image proxy with enforced TfL attribution.
+- **Fully local, fully open** — `docker compose up -d` runs Kafka, Flink, ingest, agent and console; a cold-start e2e check verifies the whole path.
+- **Cloudera mapping included** — the design doc maps each demo component to Cloudera Data Flow (NiFi), Streams Messaging, Streaming Analytics, Iceberg, and SDX governance.
 
-- **Batch lakehouse** (nightly ETL → warehouse) — data is hours/days stale
-- **Point-solution streaming** (Kafka cluster, single-use Flink jobs) — no governance, no catalog, no serving layer, unmanaged
-- **CDC bolted on** as a one-off project per system — no shared lineage
-- **Agents fed by RAG over stale snapshots** — the agent reasons about *yesterday's* business
+## Quickstart
 
-The gap is not any single component — it's that capture, transport, transform, govern, and serve live in **five different products from four different vendors**, with governance either absent or retrofitted. That is precisely the space Cloudera occupies: one platform that spans all five stages, on-prem and cloud.
+```bash
+git clone https://github.com/BrooksIan/cloudera-streamhouse.git
+cd cloudera-streamhouse
+cp .env.example .env          # optional: add TfL/BODS/Mistral keys (demo works keyless with reduced feeds)
+docker compose up -d          # kafka + flink + ingest + agent + console
+./tools/e2e-check.sh          # cold-start verification — should print E2E PASS
+open http://localhost:8200    # city current-state board
+```
 
----
+To exercise the agent loop: watch the **Agent Activity** panel for a `PENDING_APPROVAL` recommendation (e.g. a stale camera), click **Approve** or **Reject**, and see the decision flow through `agent.control` → executor → `agent.audit`.
 
-## 3. Cloudera mapping: every pillar, one platform
+## Architecture / Software Components
 
-| Streamhouse pillar | Cloudera capability | Why it fits |
-|---|---|---|
-| **1. Capture (CDC)** | **Cloudera Flow Management (Apache NiFi)** — CDC processors for Oracle, SQL Server, Postgres, MySQL, mainframe; MiNiFi for edge devices | NiFi *goes to the data* (decentralization, req. 7): point captures at source, including edge and legacy, without disturbing the source system |
-| **2. Transport** | **Cloudera Streams Messaging (Apache Kafka)** + Schema Registry + Streams Replication Manager | Replayable, schema-governed streams; SRM replicates topics across clusters/data centers/clouds — decentralized by design |
-| **3. Transform** | **Cloudera Streaming Analytics (Apache Flink / Flink SQL)** | Exactly-once continuous processing; Flink SQL Iceberg sink lands *current state* into open tables — not a proprietary compute silo |
-| **4. Govern** | **Shared Data Experience (SDX)** — Ranger (policy), Atlas (lineage), shared catalog | Governance follows the data across every cluster, environment, and cloud — this is Cloudera's unique answer to a decentralized architecture; no competitor governs streaming + batch + lake uniformly across hybrid |
-| **5. Store (open formats)** | **Apache Iceberg** on Cloudera Observability/Ozone/HMS, Iceberg REST catalog | Open table format = open standard; CDC upserts give the table a *continuously current* state; no vendor lock on the data |
-| **6. Serve** | **Impala** on Iceberg (low-latency SQL), **Cloudera Semantic Search**, materialized views, and Kafka consumers for apps; **AI Inference Service** for agents | Same governed table serves BI, search, and agents — no copies, no divergence |
-| **7. Production SLAs** | CDP services with HA, autoscaling, Kubernetes-based delivery, unified operations | The same operational fabric runs streaming, batch, and serving — one SLA story |
-| **8. Anywhere** | CDP Public Cloud + Private Cloud + data center — one control plane | "Meets data where it lives" is literally the Cloudera hybrid model |
-
----
-
-## 4. Reference architecture
+Demo dataflow (this repo):
 
 ```mermaid
 flowchart LR
-    subgraph Sources["Where data lives (decentralized)"]
-        DB[("Operational DBs<br/>Oracle / Postgres / SQL Server")]
-        EDGE["Edge & IoT<br/>MiNiFi agents"]
-        SAAS["SaaS / external feeds"]
+    subgraph Sources["Live London open data"]
+        CAM["TfL JamCams<br/>~900 cameras"]
+        BUS["BODS bus GPS"]
+        DOCKS["Cycle-hire docks"]
+        DISR["Roadworks & rail"]
     end
-
-    subgraph Capture["1 · Capture — Cloudera Flow Management (NiFi)"]
-        NIFI["CDC + route + enrich<br/>continuous ingestion"]
+    subgraph Capture["ingest/ — TypeScript poller"]
+        ING["Poll · enrich · publish"]
     end
-
-    subgraph Transport["2 · Transport — Streams Messaging"]
-        K[(Kafka topics<br/>Schema Registry)]
+    K([Kafka topics<br/>obs · health · agent.*])
+    subgraph Transform["Flink 1.20 cluster"]
+        SQL["Flink SQL<br/>latest-wins per entity"]
+        AGENT["PyFlink watchdog agent<br/>detector → HITL gate → executor"]
     end
-
-    subgraph Transform["3 · Transform — Streaming Analytics"]
-        FLINK["Flink SQL jobs<br/>joins · windows · dedupe"]
+    subgraph Serve["console/ — TypeScript"]
+        BFF["Express BFF<br/>Kafka consumer · SSE · SLA math"]
+        UI["React + MapLibre map"]
     end
+    HUMAN(["Human decision<br/>Approve / Reject"])
 
-    subgraph Govern["4 · Govern — SDX (everywhere)"]
-        RANGER["Ranger policies"]
-        ATLAS["Atlas lineage"]
-        CATALOG["Iceberg REST catalog"]
-    end
-
-    subgraph Serve["5 · Serve current state — open formats"]
-        ICEBERG[("Apache Iceberg<br/>continuously current tables")]
-        IMPALA["Impala<br/>low-latency SQL"]
-        SEARCH["Semantic Search"]
-    end
-
-    subgraph Consumers["Production apps & agents"]
-        APPS["Business apps"]
-        BI["Analytics / BI"]
-        AGENT["AI agents<br/>Inference Service"]
-    end
-
-    DB --> NIFI
-    EDGE --> NIFI
-    SAAS --> NIFI
-    NIFI --> K
-    K --> FLINK
-    FLINK --> ICEBERG
-    K --> APPS
-    RANGER -.-> NIFI & K & FLINK & ICEBERG & IMPALA
-    ATLAS -.-> NIFI & K & FLINK & ICEBERG
-    CATALOG -.-> ICEBERG
-    ICEBERG --> IMPALA --> BI
-    ICEBERG --> SEARCH --> AGENT
-    IMPALA --> AGENT
-    AGENT --> APPS
+    CAM & BUS & DOCKS & DISR --> ING --> K
+    K --> SQL --> BFF
+    K --> AGENT
+    AGENT -- "agent.actions (PENDING_APPROVAL)" --> BFF
+    BFF -- "agent.control" --> HUMAN
+    HUMAN -- "APPROVED/REJECTED" --> AGENT
+    AGENT -- "agent.audit" --> K
+    BFF --> UI
 ```
 
-The key property: **one governed path from event to agent.** A row updated in Oracle at T+0ms is a CDC event, a Kafka message, a Flink-computed upsert, an Iceberg row, and an answer an agent can act on — under the same Ranger policy and Atlas lineage the whole way.
-
----
-
-## 4b. Flink Agents: the agent as a stream job, not a bystander
-
-Prior art (`campossalex/streamhouse`, reviewed Dec 2026) runs the agent *outside* the pipeline: Claude connects over MCP and **pulls** from Fluss/Trino on demand. That works for exploration, but the agent is a bystander — it only sees events when someone asks.
-
-**Ratatoskr** (`FlinkDockerWithAgents` — our Cloudera Blueprint for Apache Flink Agents) shows the other model: agents defined as `@action` / `@tool` graphs **running as Flink jobs inside the data plane** — event-driven, stateful (keyed state, checkpoints, exactly-once), always-on. In the Streamhouse this becomes:
-
-```mermaid
-flowchart LR
-    K[(Kafka stream<br/>current-state events)] --> FA["Flink Agent job<br/>@action: classify → decide → act"]
-    FA -->|keyed state| ST["Checkpoints / savepoints<br/>production SLA"]
-    FA -->|tool: enrich| LLM["LLM tool call<br/>Inference Service"]
-    FA -->|decision event| D[(Kafka topic<br/>agent decisions)]
-    FA -->|audit row| I[("Iceberg<br/>append-only decision log")]
-    D --> APP["Production apps<br/>/ console / HITL gate"]
-```
-
-Why this is the differentiator for the Cloudera story:
-
-1. **Agents meet the definition's SLA bar.** A Flink Agent job is just a job on the same runtime, ops fabric, and SDX governance as every other stream — checkpointed, restartable, monitored. A pull-based MCP agent is a pet process; a Flink Agent is production-native (requirement 6).
-2. **Event-driven, not poll-driven.** The agent reacts to the QC-status change within milliseconds of the CDC event — no RAG-over-a-snapshot, no cron.
-3. **The Ratatoskr patterns carry over directly**: phased/gated actions with human-in-the-loop approval (recommend → approve → heal), agent catalog + manifest, Control API, and the Agent Designer/Studio dashboard — reuse as the streamhouse console.
-4. **Hybrid agents.** Both models coexist: Flink Agents act on streams (push); the governed chat agent (agentic-360 pattern) serves users on demand (pull) — over the same governed tables. The MCP lab from the community workshop is the pull-side sketch.
-
-**Lab translation map** (community workshop → this project):
-
-| Community lab (open source) | This project (Cloudera) |
-|---|---|
-| Fluss PK tables (current state) | HBase/Phoenix current-state serving (agentic-360 pattern) or Flink keyed state |
-| Fluss log → Iceberg tiering | Flink SQL Iceberg sink / managed Iceberg tables |
-| Polaris REST catalog | Cloudera Iceberg REST catalog |
-| Trino / CloudBeaver | Impala |
-| Claude via MCP (pull) | Governed chat agent (pull) **+ Flink Agents (push)** |
-| — (no governance lab) | **SDX: Ranger policy + Atlas lineage across the whole path** |
-| — (no production story) | **Flink Agents as checkpointed jobs with gated actions (Ratatoskr)** |
-
----
-
-## 5. Why Cloudera (not just a Kafka + Flink stack)
-
-1. **Governance is the moat.** Anyone can run Kafka + Flink + Iceberg. Nobody else runs SDX governance uniformly across streaming, batch, and serving, across hybrid clouds. For regulated industries (public sector, finance, healthcare — our SE focus), requirement 4 is the deal-breaker that point stacks fail.
-2. **Decentralized is native, not aspirational.** NiFi/MiNiFi at the edge, Kafka replication across environments, one catalog over dispersed data — "meet data where it lives" without a big-bang consolidation.
-3. **Open where it matters.** Kafka, Flink, NiFi, Iceberg, Ranger, Atlas are all Apache projects. We can honestly claim alignment with the vendor-neutral definition — the working group would expect nothing less.
-4. **Agents are first-class consumers.** Inference Service + Semantic Search + governed tables = agents acting on the *current* state, with audit and scope control — extending our agentic-360 and once-only patterns from static tables to live streams.
-
----
-
-## 6. Proposed demo program
-
-Follow the AMP-demo playbook we've used successfully (once-only, agentic-360):
-
-| Phase | Deliverable |
-|---|---|
-| **0** | Proposal + this architecture doc; align terminology with the working-group definition |
-| **1** | Local Docker pipeline: NiFi (CDC from a sample Postgres) → Kafka → Flink SQL → Iceberg table; prove sub-second staleness |
-| **2** | Serving layer: Impala/Spark queries over the live Iceberg table; staleness dashboard (batch vs stream) |
-| **3** | Agent on top: governed chat agent for on-demand questions (pull) **plus a Ratatoskr-pattern Flink Agent job reacting to stream events (push)** — scope-enforced tools, gated actions, audit trail |
-| **4** | SDX story: Ranger policies + Atlas lineage over the whole path (screenshots/docs for SE enablement) |
-| **5** | AMP packaging: `cloudera-streamhouse` demo project with catalog metadata, runbook, 6-language console where applicable |
-
-### Example end-to-end demo scenario
-A vehicle-manufacturing thread (consistent with our 360 use case): **a QC status changes on the line → CDC event → Kafka → Flink recomputes "vehicles currently quarantined" → Iceberg upsert. Two agents light up: a Flink Agent job reacts to the event in-line (classifies the failure, drafts a disposition, holds it at a HITL gate) and the chat agent answers "which GT builds are quarantined right now?" with a freshness guarantee** — versus the same question answered from a nightly batch (stale, wrong).
-
----
-
-## 6b. Demo console: the city current-state board (TypeScript-only)
-
-The console's single job is to let the audience watch one causal chain happen live:
-**stream event → agent decision → governance check → human approval → action**.
-Everything on screen answers: *does the agent see the city's current state, governed, in real time?*
-
-Streamlit is deliberately **not** part of this project. The once-only demo needed it only
-because CML engine images ship no Node.js; this demo runs where we control the runtime
-(and the Step 1 Node-provisioning code from the once-only demo drops in unchanged if we
-ever target a hardened engine). One stack, `npm run dev`, one build artifact.
-
-### Stack
-
-| Layer | Choice | Why |
-|---|---|---|
-| Frontend | React 18 + TypeScript + Vite | same toolchain as the once-only console — proven |
-| Map | MapLibre GL JS (OSS, no token) | 889 cameras as a GeoJSON source; city-scale scatter |
-| BFF | Node/Express | owns the Kafka consumer, freshness reads, license enforcement, HITL path |
-| Real-time | SSE from BFF (`EventSource`) | ~1 event/5 min per camera + agent events; simpler than WebSockets |
-| Shared types | `packages/types` workspace | feed cards / HITL gates type-checked against actual Kafka payload schemas |
-| Charts | uPlot or hand-rolled SVG | fleet sparklines; 889 points is trivial |
-
-### Main screen — one operational view, three panels
-
-```
-┌─────────────────────────────────────────────────────────────┐
-│  HEADER: corridor filter · SLA clock · live/paused toggle   │
-├──────────────────────────┬──────────────────────────────────┤
-│                          │  AGENT ACTIVITY FEED             │
-│  MAP (889 cameras)       │  event → evidence → suggested    │
-│  color = freshness state │  action → [Approve] [Reject]     │
-│  green fresh / amber     │  reasoning trace (collapsible)   │
-│  stale >10m / red dead   │  governance stamp per card       │
-│  click → camera detail   │                                  │
-├──────────────────────────┴──────────────────────────────────┤
-│  FRESHNESS / SLA STRIP: fleet % fresh · p95 staleness ·     │
-│  SLA-breaching cameras (live sparklines)                    │
-└─────────────────────────────────────────────────────────────┘
-```
-
-**Map panel** — the Fluss/HBase current-state table rendered. Color encodes *freshness
-state*, not traffic volume. Click a camera → detail: live JPEG (via BFF proxy), capture
-age ticking live, view direction, observation sparkline.
-
-**Agent activity feed** — every Flink Agent action as a card: structured facts first
-(camera id, timestamps, SLA rule triggered), reasoning collapsible below, and the
-**governance stamp** (which Atlas tags / Ranger policies were evaluated). Consequential
-actions hold at a **HITL gate** (recommend → approve → act, the Ratatoskr phasing).
-Agents speak in evidence, not prose — public-sector reviewers trust receipts, not chatty LLMs.
-
-**Freshness/SLA strip** — the one number that proves the architecture: fleet % within
-freshness SLA, p95 staleness, cameras breaching. This is the screen you point at when
-someone asks "why not just batch?" (It replaces the community workshop's Grafana board
-with something an executive reads.)
-
-### Topic → UI bindings
-
-| Stream / table | UI element |
-|---|---|
-| `jamcam.observations` (Kafka) | map dot color, camera detail capture-age |
-| `jamcam.health` (Kafka) | red/amber states, SLA strip breach count |
-| current-state table (PK = camera_id) | initial map paint on page load |
-| Iceberg observations | sparklines, corridor trend overlay |
-| `agent.actions` (Kafka) | activity feed cards |
-| `agent.control` (Kafka) | Approve/Reject writes — the human decision is itself a stream event |
-
-### What the BFF must own (why the UI never talks to Kafka directly)
-
-1. **Image proxy** — attaches the TfL attribution header and can refuse requests that
-   violate a license tag. Governance visible in the network tab.
-2. **HITL path** — Approve/Reject publishes to `agent.control`, which the Flink Agent
-   job consumes. Approval, rejection, and actor identity are auditable stream events,
-   not UI state.
-
-### Design rules
-
-- Dark, dense, TMC control-room aesthetic — reads as production, not prototype
-  (the production-SLA pillar, made visible).
-- No video playback. Stills with a ticking age counter make staleness visceral;
-  video hides it.
-- Every state change animates in stream order: map dot flips first, feed card second —
-  the audience sees data → decision → governance → approval as one chain.
-
----
-
-## 7. Open questions
-
-1. Target audience first: public-sector/federal (our kit focus) or manufacturing/360 (our demo data)?
-2. Demo data volume — is the FLATROCK seed data reusable, or do we need a change-data generator?
-3. Should the agent layer surface the **staleness/freshness** metadata itself (a trust feature worth demoing)?
-4. Which Cloudera runtime do we demo on — CDF in CDP Public Cloud, or a pure local Docker stack for Phase 1–3?
-
----
-
-## 8. References
-
-- Streamhouse Working Group definition (approved 2026-09-15) — vendor-neutral, open term
-- Cloudera: Flow Management (NiFi), Streams Messaging (Kafka), Streaming Analytics (Flink), SDX, Iceberg + Iceberg REST catalog, Impala, AI Inference Service
-- Prior art in this workspace: `agentic-360`, `cloudera-once-only-demo`, `governed-agent-toolkit`, `CDF_SensorAlert`, `FlinkDockerWithAgents`
-
----
-
-## 9. Running the Phase 1 demo (this repo)
-
-A fully local, all-TypeScript Phase 1 implementation of the smart-city scenario is in
-this repository: real TfL JamCam data → Kafka → Flink SQL → current state → console.
-
-```
-docker compose up -d        # kafka + flink + ingest + console
-./tools/e2e-check.sh        # end-to-end verification (should print E2E PASS)
-open http://localhost:8200  # city current-state board
-```
-
-Components:
-
-| Path | What it is |
-|---|---|
-| `ingest/` | TypeScript poller: TfL JamCam API → `jamcam.observations` / `jamcam.health` (Kafka). Enriches every observation with the image's S3 `Last-Modified` — the API's `modified` stamp is sticky and does not track captures. Unit-tested (`npm test`). |
-| `flink/sql/job.sql` | Flink SQL job: latest observation per camera → `camera_state` (compacted topic = current state). Submitted by `flink/submit-job.sh`. |
-| `console/` | TypeScript-only console (React + MapLibre + Express BFF, no Streamlit). BFF owns the Kafka consumer, freshness/SLA math, SSE push, and the TfL image proxy with enforced attribution. |
-| `tools/e2e-check.sh` | Cold-start verification: broker health, ingest flow, Flink current state, BFF fleet stats + SLA math, SSE, image proxy. |
-
-Data notes (verified live 2026-12-16): 889 cameras, ~764 available, all geo-coded,
-images refresh ~5 min. Freshness SLA default 10 min (`FRESHNESS_SLA_MS`).
-
-### Phase 3 (implemented): the watchdog agent
-
-`agent/` adds the agent as a stream job on the same Flink cluster (PyFlink 1.20,
-checkpointed, single StatementSet job with three Kafka sinks):
-
-- **Detector** (keyed by camera): classifies freshness-SLA breaches against the live
-  observation stream, throttles per camera, drafts a recommendation (Mistral when
-  `MISTRAL_API_KEY` is set, rule-based otherwise), and holds every consequential
-  action at a HITL gate on `agent.actions` (`PENDING_APPROVAL`).
-- **Executor**: consumes `agent.control`; only APPROVED decisions execute (→
-  `EXECUTED` + audit record on `agent.audit`). REJECTED decisions are recorded, never
-  acted on. The agent cannot act without a human approval event — the Ratatoskr
-  recommend → approve → act phasing.
-- **Console**: the agent-activity panel is now live — cards with evidence, the
-  governance-visible recommendation, and Approve/Reject buttons. The decision is
-  published to `agent.control` by the BFF, so the human decision is itself an
-  auditable stream event.
-
-Framework note: Apache Flink Agents is not yet on PyPI (incubating), so the agent
-logic lives in framework-free modules (`detector.py`, `executor.py`) with 25 unit
-tests, wrapped by a plain PyFlink job — the swap to the flink-agents API when it
-ships is a follow-up, not a rewrite.
-
-Phase 2+ (per §6): Iceberg history sink, governed chat agent (pull side), SDX/Ranger/Atlas story.
-
----
-
-## 10. Next phase: Fluss current-state tier + Iceberg history tier
-
-**Status:** Proposed · **Owner:** Ian Brooks · **Created:** December 2026
-
-### 10.1 Motivation
-
-The demo's core trick is "current state per entity" — newest-wins per camera,
-dock, appliance, agent action. Today that is implemented three separate ways,
-each with a structural weakness:
-
-| Concern | Today | Problem |
-|---|-------|---------|
-| Current state for Flink jobs | compacted Kafka topics | no point lookups, no partial updates, TTL by hand |
-| Current state for the BFF | in-memory `Map`s | lost on restart; unbounded replays OOM'd the BFF twice |
-| History / audit | raw topics retained on disk | not queryable with SQL, no compaction, no time travel |
-
-**Apache Fluss** (streaming storage: primary-key tables with upserts, point
-lookups, Flink-native reads/writes) addresses rows 1–2 natively. **Iceberg**
-(compacted, partitioned, time-travel-able tables on S3/MinIO) addresses row 3.
-Together they complete the streamhouse story this demo argues for: *Fluss is
-the operational current-state store, Iceberg is the analytical lakehouse, one
-Flink pipeline writes both* — the streaming-plus-lakehouse, one-copy-of-truth
-architecture the platform sells, demonstrated live.
-
-### 10.2 Proposed tables
-
-**Fluss (current-state tier, primary-key tables)** — Flink jobs upsert, BFF
-point-reads:
-
-```sql
-fluss_camera_state    (camera_id PRIMARY KEY, common_name, lat, lon,
-                       freshness, staleness_ms, updated_ts)
-fluss_corridor_state  (segment_id PRIMARY KEY, verdict, verdict_age_ms,
-                       disruption_id, workzone_dist_m, updated_ts)
-fluss_appliance_state (appliance_id PRIMARY KEY, call_sign, lat, lon,
-                       status, incident_id, speed_kph, updated_ts)
-fluss_incident_state  (incident_id PRIMARY KEY, type, address, lat, lon,
-                       assigned, status, opened_at)
-fluss_dock_state      (dock_id PRIMARY KEY, bikes, empty_docks, total_docks,
-                       state, updated_ts)
-fluss_transit_state   (line_id PRIMARY KEY, status, reason, disrupted,
-                       updated_ts)
-fluss_agent_action    (action_id PRIMARY KEY, entity_id, kind, evidence,
-                       recommendation, status, actor, updated_ts)
-```
-
-**Iceberg (history tier)** — Fluss tiering (or a Flink append job) lands the
-same streams as Iceberg tables on local MinIO/S3:
-
-```sql
-iceberg_camera_observations  -- every observation, partitioned by day
-iceberg_corridor_history     -- every verdict transition, partitioned by day
-iceberg_agent_audit          -- the immutable HITL trail, partitioned by day
-```
-
-### 10.3 What changes where
-
-- **Flink jobs** — current-state INSERT sinks become Fluss upserts (connector
-  swap; detector logic untouched). Agent job dual-writes
-  `agent.actions`/`agent.audit` into `fluss_agent_action`.
-- **BFF** — in-memory Maps replaced by Fluss point lookups with a short cache.
-  Deletes the entire bounded-store/prune/supersede machinery built for the OOM
-  fix, and removes the replay-blast-radius bug class. Biggest LOC reduction.
-- **Ingest** — unchanged; raw events stay in Kafka. Fluss only takes over the
-  state tables, so a Fluss outage cannot take down the ingest path.
-- **New containers** — fluss-coordinator, fluss-tablet-server, MinIO (~+2 GB
-  RAM local budget; single tablet server).
-- **Console** — new History panel: "this camera's state at 14:32" / "corridor
-  verdicts, last 24 h" via Flink SQL over Iceberg. No new query engine in the
-  first cut (Trino sidecar is a follow-up if needed).
-
-### 10.4 Demo beats this unlocks
-
-- *"Why was the corridor blocked at 14:05?"* → time-travel query on
-  `iceberg_corridor_history`.
-- *"Show every reroute the officer approved this week"* → SQL over
-  `iceberg_agent_audit`.
-- *"Replay yesterday's camera freshness through the agent"* → Iceberg read
-  back into the stream.
-
-### 10.5 Build plan (phased; demo stays intact at every boundary)
-
-Each phase lands something demonstrable and commits. The stack runs
-Kafka-only until each phase flips its switch; every phase ends with
-`e2e-check.sh` PASS and a clean `docker compose up -d` from scratch.
-
-| Phase | Scope | Effort | Exit criteria |
-|---|-------|--------|---------------|
-| **0 — Spike** | Fluss coordinator + tablet containers; stock connector on our Flink 1.20 arm64 cluster; scratch PK table round-trip | ½ d | upsert + point lookup work on the existing cluster, jobs fit in 2 slots. **Decision gate: if the connector cannot run, stop here and record why** |
-| **1 — Vertical slice** | `fluss_camera_state` end-to-end: current-state job dual-writes (Kafka + Fluss), BFF reads via point lookup behind `CAMERA_STATE_SOURCE=fluss\|kafka` flag | 1 d | e2e PASS; BFF restart preserves camera state; console indistinguishable |
-| **2 — Full migration** | Remaining PK tables (corridor, appliance, incident, dock, transit, agent_action); BFF swaps all Maps for lookups; delete bounded-store/prune code | 1 d | full corridor-blocked demo loop passes; BFF memory drops; replay bursts cannot OOM |
-| **3 — Iceberg tier** | MinIO + Iceberg catalog; Fluss tiering → `iceberg_*`; append job for audit if needed; day partitions, 7-day retention | 1 d | time-travel query returns yesterday's corridor verdicts |
-| **4 — Demo surface** | Console History panel (camera/corridor → 24 h of changes); scripted beats: corridor post-mortem, approval audit | ½ d | both beats run from the console without typing SQL |
-
-**Total:** ~4 days, 5 commits.
-
-**Rollback at every layer:** `CAMERA_STATE_SOURCE`-style flags mean phases 1–2
-revert with an env var; phases 3–4 are purely additive (Iceberg consumes,
-never serves).
-
-**Explicitly out of scope:** Kafka topic re-architecture, agent detector logic
-changes, multi-node deployments, Trino.
-
-### 10.6 Known risks
-
-- Fluss docker images + Flink 1.20 connector version pinning; arm64 image
-  availability (the PyFlink wheel pain we already know) — de-risked by Phase 0.
-- Local memory budget: +3 containers (~2 GB). Mitigation: single tablet
-  server, minimal MinIO.
-- Fluss tiering coverage of the audit stream may be partial → fallback is the
-  explicit Flink append job in Phase 3.
-
-### 10.7 Follow-up: Apache Ossie semantic layer
-
-**Status:** Proposed (after Phase 4) · **Source:** https://ossie.apache.org/ —
-formerly Open Semantic Interchange, Apache Incubator since July 2026.
-
-Ossie is a vendor-neutral **specification** (declarative YAML, not runtime
-infrastructure) for semantic metadata — datasets, fields, metrics, dimensions,
-relationships — with an explicit `ai_context` block designed for LLM grounding.
-Its premise: agents hallucinate when they guess at business logic, so
-definitions should be governed, versioned, and shared rather than buried in
-application code.
-
-In this project the agent's semantics are implicit today — "what counts as
-stale" lives in `detector.py` and an env var. Once the Fluss/Iceberg tables of
-§10 exist, an Ossie model points at them:
-
-```yaml
-datasets:
-  - name: camera_state
-    source: fluss.fluss_camera_state
-    ai_context:
-      instructions: "Live freshness state of TfL traffic cameras; use for corridor checks"
-    fields:
-      - name: staleness
-        expression: { sql: staleness_ms }
-      - name: freshness_sla_breach
-        expression: { sql: staleness_ms > 600000 }
-    metrics:
-      - name: fleet_fresh_pct
-        expression: { sql: AVG(CASE WHEN freshness = 'fresh' THEN 1.0 ELSE 0 END) }
-```
-
-What that buys:
-
-1. **One definition everywhere** — "SLA breach" is defined once; the agent, the
-   console SLA strip, and any BI tool inherit it. No drift between what the
-   agent flags and what the dashboard shows.
-2. **Agent portability** — swap the Mistral-backed drafting for another model
-   or vendor agent; it reads the same governed `ossie.yaml`. Reinforces the
-   no-lock-in pillar of the streamhouse argument.
-3. **A governance demo beat** — "the agent doesn't invent what *stale* means;
-   here is the governed, versioned, auditable definition, shared with the BI
-   layer."
-
-**Effort:** ~half a day. Author `city-semantics.ossie.yaml` over the §10
-tables (5–6 core metrics), validate with the spec's compliance tests, load the
-`ai_context` into the Mistral drafting prompt, add the governance beat to the
-demo script. No new containers.
-
-**Ordering:** strictly after §10 Phases 3–4 — the semantic layer needs the
-Fluss/Iceberg tables to point at.
+| Component | Role |
+| --- | --- |
+| `ingest/` | TypeScript pollers: TfL JamCams (with S3 `Last-Modified` enrichment), BODS bus GPS, docks, disruptions → Kafka topics |
+| Kafka | Observation, health and `agent.actions` / `agent.control` / `agent.audit` topics (compacted for current state) |
+| Flink SQL | Latest observation per entity → current-state topics |
+| PyFlink agent | Freshness-SLA detector, Mistral-backed (or rule-based) recommender, HITL gate, executor — 25 unit tests |
+| Express BFF + React/MapLibre | Real-time board: map, entity cards, agent activity with approval buttons |
+
+On Cloudera, the same topology maps to Cloudera Flow Management (NiFi) for capture, Streams Messaging for transport, Streaming Analytics for transform, and Iceberg + Impala + SDX for serving and governance — see [docs/design.md §3–5](docs/design.md).
+
+## Target Audience
+
+- **Data engineers** — Kafka + Flink current-state patterns, CDC and enrichment
+- **AI/agent engineers** — agents as stream jobs with auditable HITL control
+- **Solution architects / SEs** — the Cloudera Streamhouse story in a vertical they can demo in 10 minutes
+
+## Repository Structure
+
+| Path | Description |
+| --- | --- |
+| `ingest/` | TypeScript pollers: TfL JamCams, BODS bus GPS, docks, disruptions → Kafka (unit-tested) |
+| `flink/` | Flink SQL current-state job + submit script |
+| `agent/` | PyFlink watchdog agent: detector, recommender, HITL gate, executor (+ Dockerfile, tests) |
+| `console/` | TypeScript console: React + MapLibre UI, Express BFF, shared types (+ Dockerfile) |
+| `tools/` | `e2e-check.sh` cold-start verification |
+| `docs/` | Extended design documentation (`design.md` — full architecture, Cloudera mapping, next-phase plan) |
+| `assets/` | Diagrams and screenshots |
+| `docker-compose.yml` | Full local stack: Kafka, Flink, ingest, agent, console |
+| `METADATA.yaml` | Catalog metadata for the Cloudera blueprint website |
+
+## Prerequisites
+
+- **Docker + Docker Compose** (v2) — the entire stack is containerized; no Cloudera entitlement needed for the local demo.
+- **API keys (all optional, free registration):**
+  - [TfL Unified API](https://api-portal.tfl.gov.uk/) — `TFL_APP_KEY` (camera images, disruptions, TrackerNet)
+  - [BODS](https://data.bus-data.dft.gov.uk/) — `BODS_API_KEY` (bus GPS)
+  - [Mistral API](https://console.mistral.ai/) — `MISTRAL_API_KEY` (LLM-backed recommendations; the agent falls back to rule-based reasoning without it)
+- **Tooling:** `git`, a modern browser; Node 20+ only if developing the console outside Docker.
+- **For the Cloudera deployment path:** Cloudera on cloud with Streaming/Flow/Analytics entitlements — the mapping and migration plan are in `docs/design.md`.
+
+## Hardware Requirements
+
+| Deployment | Minimum |
+| --- | --- |
+| Local demo (Docker Compose) | 4 CPU · 16 GB RAM · 10 GB disk |
+| Production (Cloudera Streaming/Analytics) | Right-sized per cluster; current-state topics compacted, agent is a single checkpointed job |
+
+## Documentation
+
+- [`docs/design.md`](docs/design.md) — full design: Streamhouse definition distilled, gap analysis, Cloudera pillar mapping, reference architecture, Flink-Agents framing, demo program, run guide, and the next-phase plan (Apache Fluss current-state tier + Iceberg history tier + Apache Ossie semantic layer).
+- Data sources: [TfL JamCams](https://www.tfl.gov.uk/info-for/open-data-users/), [BODS](https://data.bus-data.dft.gov.uk/), [TfL Open Data licence](https://tfl.gov.uk/corporate/terms-and-conditions/open-data-policy) — console displays *Contains TfL Open Data (JamCams)* attribution.
+
+## License
+
+Apache License 2.0 — see [LICENSE](LICENSE).

@@ -1,0 +1,53 @@
+# Cloudera Blueprint catalog metadata
+# Populate fields used by the master blueprint website and internal catalog.
+
+# --- Identity ---
+name: "Streamhouse Current-State Demo (Smart City)"
+slug: "cloudera-streamhouse"
+description: "A Streamhouse demo on live London open data: Kafka -> Flink current state -> a governance-gated watchdog agent, served on a real-time map."
+reprise_link: ""                             # Public reprise link (add when published)
+
+# --- Classification (website filters) ---
+catalog_classification:
+  - Enterprise Blueprint                     # Options: Enterprise Blueprint | Research | Launchable (AMP) | Developer Example
+launchable: false                            # Local Docker Compose demo; not an AMP launchable yet
+lifecycle_status: Active                     # e.g., Active | Deprecated
+
+# --- Industry & alignment ---
+industry: General                            # e.g., General | Telecom | Financial Services | Healthcare & Life Sciences | Retail | Media | Physical AI & Robotics
+industry_alignment: "Horizontal"             # Horizontal | Vertical
+target_vertical: "Smart City / Public Sector" # Optional finer-grained vertical
+
+# --- Tags (website search & browse) ---
+tags:
+  - streamhouse
+  - kafka
+  - flink
+  - agents
+  - real-time
+  - smart-city
+
+# --- Relationships ---
+product_mapping:                             # Cloudera products used
+  - Cloudera Data Flow                       # NiFi capture layer (mapped in docs/design.md)
+  - Cloudera Streaming                       # Kafka transport
+  - Cloudera Streaming Analytics             # Flink transform
+  - Cloudera Data Platform (Iceberg / SDX)   # Serving + governance
+# model_dependencies:
+#   - mistral (LLM-backed recommendations; rule-based fallback)
+
+# --- Provenance ---
+publisher: cloudera                          # cloudera | partner-name
+source: Internal                             # Internal | Partner | NVIDIA Adaptation | Customer
+
+# --- Repository & assets ---
+public_github_link: "https://github.com/BrooksIan/cloudera-streamhouse"
+#private_github_link: ""                      # If applicable, original repo during development
+
+# --- Ownership ---
+maintainer_name: "Ian Brooks"
+
+# --- Dates ---
+date_created: "2026-12-01"
+date_updated: "2026-12-16"
+published_date: "2026-12-16"                 # Published date / last modified
