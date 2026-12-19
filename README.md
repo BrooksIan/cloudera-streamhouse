@@ -326,3 +326,117 @@ tests, wrapped by a plain PyFlink job — the swap to the flink-agents API when 
 ships is a follow-up, not a rewrite.
 
 Phase 2+ (per §6): Iceberg history sink, governed chat agent (pull side), SDX/Ranger/Atlas story.
+
+---
+
+## 10. Next phase: Fluss current-state tier + Iceberg history tier
+
+**Status:** Proposed · **Owner:** Ian Brooks · **Created:** December 2026
+
+### 10.1 Motivation
+
+The demo's core trick is "current state per entity" — newest-wins per camera,
+dock, appliance, agent action. Today that is implemented three separate ways,
+each with a structural weakness:
+
+| Concern | Today | Problem |
+|---|-------|---------|
+| Current state for Flink jobs | compacted Kafka topics | no point lookups, no partial updates, TTL by hand |
+| Current state for the BFF | in-memory `Map`s | lost on restart; unbounded replays OOM'd the BFF twice |
+| History / audit | raw topics retained on disk | not queryable with SQL, no compaction, no time travel |
+
+**Apache Fluss** (streaming storage: primary-key tables with upserts, point
+lookups, Flink-native reads/writes) addresses rows 1–2 natively. **Iceberg**
+(compacted, partitioned, time-travel-able tables on S3/MinIO) addresses row 3.
+Together they complete the streamhouse story this demo argues for: *Fluss is
+the operational current-state store, Iceberg is the analytical lakehouse, one
+Flink pipeline writes both* — the streaming-plus-lakehouse, one-copy-of-truth
+architecture the platform sells, demonstrated live.
+
+### 10.2 Proposed tables
+
+**Fluss (current-state tier, primary-key tables)** — Flink jobs upsert, BFF
+point-reads:
+
+```sql
+fluss_camera_state    (camera_id PRIMARY KEY, common_name, lat, lon,
+                       freshness, staleness_ms, updated_ts)
+fluss_corridor_state  (segment_id PRIMARY KEY, verdict, verdict_age_ms,
+                       disruption_id, workzone_dist_m, updated_ts)
+fluss_appliance_state (appliance_id PRIMARY KEY, call_sign, lat, lon,
+                       status, incident_id, speed_kph, updated_ts)
+fluss_incident_state  (incident_id PRIMARY KEY, type, address, lat, lon,
+                       assigned, status, opened_at)
+fluss_dock_state      (dock_id PRIMARY KEY, bikes, empty_docks, total_docks,
+                       state, updated_ts)
+fluss_transit_state   (line_id PRIMARY KEY, status, reason, disrupted,
+                       updated_ts)
+fluss_agent_action    (action_id PRIMARY KEY, entity_id, kind, evidence,
+                       recommendation, status, actor, updated_ts)
+```
+
+**Iceberg (history tier)** — Fluss tiering (or a Flink append job) lands the
+same streams as Iceberg tables on local MinIO/S3:
+
+```sql
+iceberg_camera_observations  -- every observation, partitioned by day
+iceberg_corridor_history     -- every verdict transition, partitioned by day
+iceberg_agent_audit          -- the immutable HITL trail, partitioned by day
+```
+
+### 10.3 What changes where
+
+- **Flink jobs** — current-state INSERT sinks become Fluss upserts (connector
+  swap; detector logic untouched). Agent job dual-writes
+  `agent.actions`/`agent.audit` into `fluss_agent_action`.
+- **BFF** — in-memory Maps replaced by Fluss point lookups with a short cache.
+  Deletes the entire bounded-store/prune/supersede machinery built for the OOM
+  fix, and removes the replay-blast-radius bug class. Biggest LOC reduction.
+- **Ingest** — unchanged; raw events stay in Kafka. Fluss only takes over the
+  state tables, so a Fluss outage cannot take down the ingest path.
+- **New containers** — fluss-coordinator, fluss-tablet-server, MinIO (~+2 GB
+  RAM local budget; single tablet server).
+- **Console** — new History panel: "this camera's state at 14:32" / "corridor
+  verdicts, last 24 h" via Flink SQL over Iceberg. No new query engine in the
+  first cut (Trino sidecar is a follow-up if needed).
+
+### 10.4 Demo beats this unlocks
+
+- *"Why was the corridor blocked at 14:05?"* → time-travel query on
+  `iceberg_corridor_history`.
+- *"Show every reroute the officer approved this week"* → SQL over
+  `iceberg_agent_audit`.
+- *"Replay yesterday's camera freshness through the agent"* → Iceberg read
+  back into the stream.
+
+### 10.5 Build plan (phased; demo stays intact at every boundary)
+
+Each phase lands something demonstrable and commits. The stack runs
+Kafka-only until each phase flips its switch; every phase ends with
+`e2e-check.sh` PASS and a clean `docker compose up -d` from scratch.
+
+| Phase | Scope | Effort | Exit criteria |
+|---|-------|--------|---------------|
+| **0 — Spike** | Fluss coordinator + tablet containers; stock connector on our Flink 1.20 arm64 cluster; scratch PK table round-trip | ½ d | upsert + point lookup work on the existing cluster, jobs fit in 2 slots. **Decision gate: if the connector cannot run, stop here and record why** |
+| **1 — Vertical slice** | `fluss_camera_state` end-to-end: current-state job dual-writes (Kafka + Fluss), BFF reads via point lookup behind `CAMERA_STATE_SOURCE=fluss\|kafka` flag | 1 d | e2e PASS; BFF restart preserves camera state; console indistinguishable |
+| **2 — Full migration** | Remaining PK tables (corridor, appliance, incident, dock, transit, agent_action); BFF swaps all Maps for lookups; delete bounded-store/prune code | 1 d | full corridor-blocked demo loop passes; BFF memory drops; replay bursts cannot OOM |
+| **3 — Iceberg tier** | MinIO + Iceberg catalog; Fluss tiering → `iceberg_*`; append job for audit if needed; day partitions, 7-day retention | 1 d | time-travel query returns yesterday's corridor verdicts |
+| **4 — Demo surface** | Console History panel (camera/corridor → 24 h of changes); scripted beats: corridor post-mortem, approval audit | ½ d | both beats run from the console without typing SQL |
+
+**Total:** ~4 days, 5 commits.
+
+**Rollback at every layer:** `CAMERA_STATE_SOURCE`-style flags mean phases 1–2
+revert with an env var; phases 3–4 are purely additive (Iceberg consumes,
+never serves).
+
+**Explicitly out of scope:** Kafka topic re-architecture, agent detector logic
+changes, multi-node deployments, Trino.
+
+### 10.6 Known risks
+
+- Fluss docker images + Flink 1.20 connector version pinning; arm64 image
+  availability (the PyFlink wheel pain we already know) — de-risked by Phase 0.
+- Local memory budget: +3 containers (~2 GB). Mitigation: single tablet
+  server, minimal MinIO.
+- Fluss tiering coverage of the audit stream may be partial → fallback is the
+  explicit Flink append job in Phase 3.
