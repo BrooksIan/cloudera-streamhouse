@@ -492,3 +492,40 @@ demo script. No new containers.
 
 **Ordering:** strictly after §10 Phases 3–4 — the semantic layer needs the
 Fluss/Iceberg tables to point at.
+
+### 10.8 Project MCP server: the city as tools
+
+**Status:** Proposed (with or after §10 Phases 2–3) · **Source idea:** December 2026
+
+Give the project its own MCP (Model Context Protocol) server so ANY MCP host —
+this coding agent, Claude, Agent Studio agents, a customer's copilot — gets the
+city as governed tools, instead of scraping the console's HTTP API or querying
+Kafka by hand:
+
+- `city_camera_state(camera_id)` — Fluss point lookup, live freshness state
+- `city_dock_state` / `city_transit_state` — same pattern, remaining PK tables
+- `city_corridor_history(segment_id, as_of)` — Iceberg time-travel query
+- `agent_pending_actions()` — open `PENDING_APPROVAL` proposals with evidence
+- `agent_decide(action_id, approve, reason)` — writes the human decision to
+  `agent.control` (the ONLY write tool; every call lands on `agent.audit`)
+- `agent_audit_tail(n)` — recent HITL decisions for the audit story
+
+Design notes:
+
+1. **One sidecar, two consumers.** The Phase 1 point-lookup problem (BFF is
+   TypeScript; Fluss's client is Java) and this MCP server want the same
+   thing: a small Java sidecar in front of Fluss. Build it once as an HTTP
+   lookup service for the BFF, then expose the same handlers as MCP tools
+   (stdio/SSE) — the MCP server is a thin schema layer over the sidecar.
+2. **Governance stays in the data plane.** Read tools are broad and cheap;
+   the single write tool routes through the existing HITL gate, so an external
+   agent can propose or approve nothing that bypasses `agent.audit`. This is
+   the governed-agent-toolkit pattern (scope-enforced tools, typed refusals,
+   audit trail) applied to the streamhouse.
+3. **Demo beat it unlocks:** "ask any MCP-connected agent about camera X" —
+   the model answers from live current state, cites staleness evidence, and
+   the approval it requests is auditable like every other decision. No console
+   required.
+
+**Effort:** ~1 day after Phase 2 (the sidecar exists; MCP framing + tool
+schemas + governance beat are incremental).

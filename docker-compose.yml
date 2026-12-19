@@ -191,5 +191,98 @@ services:
       KAFKA_BROKERS: kafka:9092
       PORT: "8200"
 
+  # ------------------------------------------------------ Fluss (phase 0+)
+  # Current-state tier: PK tables with upserts + point lookups. Only starts
+  # with `--profile fluss`; the Kafka-only stack is unchanged without it.
+  # Cluster shape and remote storage follow the official 1.0 quickstart
+  # (zookeeper + coordinator + tablet; RustFS as the S3-compatible remote).
+  fluss-zookeeper:
+    image: zookeeper:3.9.2
+    profiles: ["fluss"]
+    volumes:
+      - fluss-zk:/data
+
+  fluss-remote:
+    image: rustfs/rustfs:1.0.0-alpha.83
+    profiles: ["fluss"]
+    command: /data
+    environment:
+      RUSTFS_ACCESS_KEY: rustfsadmin
+      RUSTFS_SECRET_KEY: rustfsadmin
+    volumes:
+      - fluss-remote:/data
+
+  fluss-remote-init:
+    image: rustfs/rc:v0.1.36
+    profiles: ["fluss"]
+    depends_on:
+      - fluss-remote
+    entrypoint: /bin/sh -c "until rc alias set fluss-remote http://fluss-remote:9000 rustfsadmin rustfsadmin; do echo 'waiting for remote storage...'; sleep 1; done; rc mb --ignore-existing fluss-remote/fluss; echo 'remote bucket ready'"
+
+  fluss-coordinator:
+    image: apache/fluss:1.0.0
+    profiles: ["fluss"]
+    command: coordinatorServer
+    depends_on:
+      - fluss-zookeeper
+      - fluss-remote-init
+    environment:
+      FLUSS_PROPERTIES: |
+        zookeeper.address: fluss-zookeeper:2181
+        bind.listeners: FLUSS://fluss-coordinator:9123
+        remote.data.dir: s3://fluss/remote-data
+        s3.endpoint: http://fluss-remote:9000
+        s3.access-key: rustfsadmin
+        s3.secret-key: rustfsadmin
+        s3.region: us-east-1
+        s3.path-style-access: true
+        s3.assumed.role.arn: arn:aws:iam::000000000000:role/rustfsadmin
+        s3.assumed.role.sts.endpoint: http://fluss-remote:9000
+
+  fluss-tablet:
+    image: apache/fluss:1.0.0
+    profiles: ["fluss"]
+    command: tabletServer
+    depends_on:
+      - fluss-coordinator
+    environment:
+      FLUSS_PROPERTIES: |
+        zookeeper.address: fluss-zookeeper:2181
+        bind.listeners: FLUSS://fluss-tablet:9123
+        data.dir: /tmp/fluss/data
+        remote.data.dir: s3://fluss/remote-data
+        s3.endpoint: http://fluss-remote:9000
+        s3.access-key: rustfsadmin
+        s3.secret-key: rustfsadmin
+        s3.region: us-east-1
+        s3.path-style-access: true
+        s3.assumed.role.arn: arn:aws:iam::000000000000:role/rustfsadmin
+        s3.assumed.role.sts.endpoint: http://fluss-remote:9000
+
+  # Phase 0 decision gate: PK-table upsert + point lookup through the SAME
+  # Flink 1.20 cluster the current-state job runs on. Runs once, exits.
+  fluss-spike:
+    image: flink:1.20
+    profiles: ["fluss"]
+    depends_on:
+      flink-lib-init:
+        condition: service_completed_successfully
+      flink-jobmanager:
+        condition: service_healthy
+      flink-taskmanager:
+        condition: service_started
+      fluss-coordinator:
+        condition: service_started
+      fluss-tablet:
+        condition: service_started
+    volumes:
+      - flink-lib:/opt/flink/lib
+      - ./fluss:/spike:ro
+    environment:
+      FLINK_PROPERTIES: "rest.address: flink-jobmanager\nrest.port: 8081"
+    command: ["bash", "/spike/spike.sh"]
+
 volumes:
   flink-lib:
+  fluss-zk:
+  fluss-remote:
