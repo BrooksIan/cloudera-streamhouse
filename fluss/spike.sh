@@ -1,11 +1,13 @@
 #!/bin/bash
 # Phase 0 decision gate (docs/design.md section 10.5): does the stock Fluss
 # Flink connector run a PK-table round-trip (upsert + point lookup) on our
-# existing Flink 1.20 cluster?
+# existing Flink 2.3 cluster?
 #
 # SPIKE PASS = the point lookup returns the latest upsert for the key
 # (last-wins semantics confirmed). Anything else = SPIKE FAIL and, per the
 # build plan, the Fluss phase stops here with the failure recorded.
+# spike.sql writes the two CAM-1 upserts as separate INSERTs: Flink 2.3
+# keeps the first row when one VALUES statement repeats a primary key.
 #
 # This container bypasses the image docker-entrypoint, so fold
 # FLINK_PROPERTIES into the config files by hand (same as submit-job.sh).

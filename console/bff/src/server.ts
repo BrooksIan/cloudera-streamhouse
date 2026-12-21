@@ -2,7 +2,8 @@
  * Demo console BFF.
  *
  * Owns everything the UI must not touch directly:
- *  - the Kafka consumer over the Flink-maintained current state (`camera_state`)
+ *  - current state from Kafka compacted topics, or Fluss PK lookups when
+ *    CAMERA_STATE_SOURCE=fluss
  *  - freshness/SLA computation (single source of truth for the SLA strip)
  *  - the TfL image proxy, which enforces attribution (license governance made
  *    visible in the network tab)
@@ -36,6 +37,11 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT ?? 8200);
 const BROKERS = (process.env.KAFKA_BROKERS ?? "localhost:9092").split(",");
 const STATE_TOPIC = "camera_state";
+/** kafka = replay compacted topics; fluss = lookup sidecar over PK tables. */
+const CAMERA_STATE_SOURCE = (process.env.CAMERA_STATE_SOURCE ?? "kafka").toLowerCase();
+const FLUSS_LOOKUP_URL = (process.env.FLUSS_LOOKUP_URL ?? "http://fluss-lookup:8088").replace(/\/$/, "");
+const FLUSS_POLL_MS = Number(process.env.FLUSS_POLL_MS ?? 2000);
+const USE_FLUSS = CAMERA_STATE_SOURCE === "fluss";
 const DISRUPTIONS_TOPIC = "city_disruption_state";
 const WEATHER_TOPIC = "city_weather_state";
 const AIR_TOPIC = "city_air_state";
@@ -135,18 +141,20 @@ async function startConsumer(): Promise<void> {
         groupId: `streamhouse-bff-state-${Date.now().toString(36)}`,
       });
       await consumer.connect();
-      await consumer.subscribe({ topic: STATE_TOPIC, fromBeginning: true });
-      await consumer.subscribe({ topic: AGENT_ACTIONS_TOPIC, fromBeginning: true });
-      await consumer.subscribe({ topic: DISRUPTIONS_TOPIC, fromBeginning: true });
-      await consumer.subscribe({ topic: WEATHER_TOPIC, fromBeginning: true });
-      await consumer.subscribe({ topic: AIR_TOPIC, fromBeginning: true });
-      await consumer.subscribe({ topic: BIKES_TOPIC, fromBeginning: true });
-      await consumer.subscribe({ topic: TRANSIT_TOPIC, fromBeginning: true });
+      if (!USE_FLUSS) {
+        await consumer.subscribe({ topic: STATE_TOPIC, fromBeginning: true });
+        await consumer.subscribe({ topic: AGENT_ACTIONS_TOPIC, fromBeginning: true });
+        await consumer.subscribe({ topic: DISRUPTIONS_TOPIC, fromBeginning: true });
+        await consumer.subscribe({ topic: WEATHER_TOPIC, fromBeginning: true });
+        await consumer.subscribe({ topic: AIR_TOPIC, fromBeginning: true });
+        await consumer.subscribe({ topic: BIKES_TOPIC, fromBeginning: true });
+        await consumer.subscribe({ topic: TRANSIT_TOPIC, fromBeginning: true });
+        await consumer.subscribe({ topic: FLEET_TOPIC, fromBeginning: true });
+        await consumer.subscribe({ topic: INCIDENTS_TOPIC, fromBeginning: true });
+      }
       await consumer.subscribe({ topic: BUS_GPS_TOPIC, fromBeginning: true });
       await consumer.subscribe({ topic: TRAIN_GPS_TOPIC, fromBeginning: true });
       await consumer.subscribe({ topic: RAIL_GEOMETRY_TOPIC, fromBeginning: true });
-      await consumer.subscribe({ topic: FLEET_TOPIC, fromBeginning: true });
-      await consumer.subscribe({ topic: INCIDENTS_TOPIC, fromBeginning: true });
       await consumer.run({
         eachMessage: async ({ topic, message }) => {
           if (!message.value) return;
@@ -277,6 +285,7 @@ async function startConsumer(): Promise<void> {
               }
               return;
             }
+            if (USE_FLUSS) return;
             // The Flink upsert-kafka sink omits the key field from the value
             // (value.fields-include = EXCEPT_KEY); camera_id lives in the key.
             const key = message.key
@@ -289,13 +298,118 @@ async function startConsumer(): Promise<void> {
           }
         },
       });
-      console.log(`[state] consuming camera_state + agent.actions + city domains from ${BROKERS.join(",")}`);
+      console.log(`[state] consuming ${USE_FLUSS ? "live GPS + rail geometry" : "camera_state + agent.actions + city domains"} from ${BROKERS.join(",")}`);
       return;
     } catch (error) {
       console.error(`[state] consumer start failed (attempt ${attempt}): ${String(error).slice(0, 160)}`);
       await new Promise((resolve) => setTimeout(resolve, 5_000));
     }
   }
+}
+
+async function fetchFlussTable<T>(name: string): Promise<T[]> {
+  const response = await fetch(`${FLUSS_LOOKUP_URL}/tables/${name}`, {
+    signal: AbortSignal.timeout(8_000),
+  });
+  if (!response.ok) {
+    throw new Error(`lookup ${name} HTTP ${response.status}`);
+  }
+  const body = (await response.json()) as { rows?: T[] };
+  return body.rows ?? [];
+}
+
+function replaceMap<T>(target: Map<string, T>, rows: T[], keyOf: (row: T) => string | undefined): void {
+  const next = new Map<string, T>();
+  for (const row of rows) {
+    const key = keyOf(row);
+    if (key) next.set(key, row);
+  }
+  target.clear();
+  for (const [key, row] of next) target.set(key, row);
+}
+
+function indexPendingActions(rows: AgentAction[]): void {
+  pendingByEntity.clear();
+  const ordered = [...rows].sort((a, b) => (a.updated_ts < b.updated_ts ? -1 : 1));
+  const next = new Map<string, AgentAction>();
+  for (const raw of ordered) {
+    const action = { ...raw };
+    next.set(action.action_id, action);
+    if (action.status === "PENDING_APPROVAL") {
+      const entityKey = `${action.camera_id}|${action.kind}`;
+      const previousId = pendingByEntity.get(entityKey);
+      if (previousId && previousId !== action.action_id) {
+        const previous = next.get(previousId);
+        if (previous && previous.status === "PENDING_APPROVAL") {
+          previous.superseded_by = action.action_id;
+        }
+      }
+      pendingByEntity.set(entityKey, action.action_id);
+    }
+    const actionAgeMs = Date.now() - Date.parse(action.updated_ts);
+    if (
+      !hitlEnforced &&
+      action.status === "PENDING_APPROVAL" &&
+      !action.superseded_by &&
+      actionAgeMs < 5 * 60_000
+    ) {
+      void publishDecision(action, "APPROVED", AUTO_ACTOR).catch((error) =>
+        console.error(`[hitl] auto-approve failed: ${String(error).slice(0, 120)}`));
+    }
+  }
+  agentActions.clear();
+  const ranked = [...next.values()].sort((a, b) => (a.updated_ts < b.updated_ts ? 1 : -1));
+  let keptResolved = 0;
+  for (const action of ranked) {
+    const livePending = action.status === "PENDING_APPROVAL" && !action.superseded_by;
+    if (livePending || keptResolved < MAX_AGENT_ACTIONS) {
+      agentActions.set(action.action_id, action);
+      if (!livePending) keptResolved += 1;
+    }
+  }
+}
+
+async function refreshFromFluss(): Promise<void> {
+  const [
+    cameraRows, disruptionRows, weatherRows, airRows, dockRows,
+    transitRows, applianceRows, incidentRows, actionRows,
+  ] = await Promise.all([
+    fetchFlussTable<CameraState>("cameras"),
+    fetchFlussTable<CityDisruption>("disruptions"),
+    fetchFlussTable<CityWeather>("weather"),
+    fetchFlussTable<CityAir>("air"),
+    fetchFlussTable<CityBikeDock>("docks"),
+    fetchFlussTable<CityTransitLine>("transit"),
+    fetchFlussTable<CityAppliance>("appliances"),
+    fetchFlussTable<CityIncident>("incidents"),
+    fetchFlussTable<AgentAction>("actions"),
+  ]);
+  replaceMap(cameras, cameraRows, (row) => row.camera_id);
+  replaceMap(cityDisruptions, disruptionRows, (row) => row.disruption_id);
+  replaceMap(cityBikes, dockRows, (row) => row.dock_id);
+  replaceMap(cityTransit, transitRows, (row) => row.line_id);
+  replaceMap(cityAppliances, applianceRows, (row) => row.appliance_id);
+  replaceMap(cityIncidents, incidentRows, (row) => row.incident_id);
+  cityWeather = weatherRows[0] ?? null;
+  cityAir = airRows[0] ?? null;
+  indexPendingActions(actionRows);
+}
+
+async function startFlussPoll(): Promise<void> {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      await refreshFromFluss();
+      console.log(`[state] loaded ${cameras.size} cameras from Fluss lookup`);
+      break;
+    } catch (error) {
+      console.error(`[state] Fluss load failed (attempt ${attempt}): ${String(error).slice(0, 160)}`);
+      await new Promise((resolve) => setTimeout(resolve, 2_000));
+    }
+  }
+  setInterval(() => {
+    void refreshFromFluss().catch((error) =>
+      console.error(`[state] Fluss refresh failed: ${String(error).slice(0, 160)}`));
+  }, FLUSS_POLL_MS);
 }
 
 async function startControlProducer(): Promise<void> {
@@ -370,7 +484,12 @@ const app = express();
 app.use(express.json());
 
 app.get("/api/health", (_req, res) => {
-  res.json({ ok: true, cameras: cameras.size, brokers: BROKERS });
+  res.json({
+    ok: true,
+    cameras: cameras.size,
+    brokers: BROKERS,
+    cameraStateSource: CAMERA_STATE_SOURCE,
+  });
 });
 
 app.get("/api/state", (_req, res) => {
@@ -532,6 +651,11 @@ startConsumer().catch((error) => {
   console.error(`[bff] Kafka consumer failed to start: ${String(error)}`);
   // Keep serving /api/health so failure is diagnosable; snapshots stay empty.
 });
+if (USE_FLUSS) {
+  startFlussPoll().catch((error) => {
+    console.error(`[bff] Fluss poll failed to start: ${String(error)}`);
+  });
+}
 startControlProducer().catch((error) => {
   console.error(`[bff] control producer failed: ${String(error)}`);
 });

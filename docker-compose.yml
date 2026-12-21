@@ -57,7 +57,7 @@ services:
   # A shared /opt/flink/lib volume: an init job copies the stock jars and adds
   # the SQL Kafka connector; jobmanager/taskmanager mount the result.
   flink-lib-init:
-    image: flink:1.20
+    image: flink:2.3.1
     # Named-volume root is root-owned; run as root so the jars land.
     user: "0:0"
     volumes:
@@ -68,14 +68,14 @@ services:
   # PyFlink-enabled Flink image (agent job runs on this cluster). Built once
   # and tagged; jobmanager/taskmanager/agent reference it below.
   flink-python-build:
-    image: streamhouse/flink-python:1.20
+    image: streamhouse/flink-python:2.3
     # PyFlink publishes no arm64 wheels; run the cluster image under emulation.
     platform: linux/amd64
     build: ./agent
     entrypoint: ["true"]
 
   flink-jobmanager:
-    image: streamhouse/flink-python:1.20
+    image: streamhouse/flink-python:2.3
     depends_on:
       flink-lib-init:
         condition: service_completed_successfully
@@ -83,7 +83,8 @@ services:
         condition: service_completed_successfully
     command: jobmanager
     environment:
-      FLINK_PROPERTIES: "jobmanager.rpc.address: flink-jobmanager\nexecution.checkpointing.interval: 10s"
+      FLINK_PROPERTIES: "jobmanager.rpc.address: flink-jobmanager\nexecution.checkpointing.interval: 10s\nclassloader.parent-first-patterns.additional: org.apache.fluss."
+      PYTHONPATH: /usr/local/lib/python3.12/dist-packages
     volumes:
       - flink-lib:/opt/flink/lib
       - ./flink/sql:/sql:ro
@@ -94,7 +95,7 @@ services:
       retries: 20
 
   flink-taskmanager:
-    image: streamhouse/flink-python:1.20
+    image: streamhouse/flink-python:2.3
     depends_on:
       flink-lib-init:
         condition: service_completed_successfully
@@ -104,7 +105,8 @@ services:
         condition: service_healthy
     command: taskmanager
     environment:
-      FLINK_PROPERTIES: "jobmanager.rpc.address: flink-jobmanager\ntaskmanager.numberOfTaskSlots: 2\npython.executable: /usr/bin/python3"
+      FLINK_PROPERTIES: "jobmanager.rpc.address: flink-jobmanager\ntaskmanager.numberOfTaskSlots: 2\npython.executable: /usr/bin/python3\nclassloader.parent-first-patterns.additional: org.apache.fluss."
+      PYTHONPATH: /usr/local/lib/python3.12/dist-packages
       KAFKA_BROKERS: kafka:9092
       FRESHNESS_SLA_MS: "600000"
       RE_EMIT_MS: "1800000"
@@ -114,12 +116,16 @@ services:
       MISTRAL_API_KEY: "${MISTRAL_API_KEY:-}"
       MISTRAL_BASE_URL: "${MISTRAL_BASE_URL:-}"
       TFL_APP_KEY: "${TFL_APP_KEY:-}"
+      FLUSS_SINK: "${FLUSS_SINK:-}"
+      FLUSS_LOOKUP_URL: "${FLUSS_LOOKUP_URL:-http://fluss-lookup:8088}"
+      AGENT_RUNTIME: "${AGENT_RUNTIME:-agents}"
+      REACT_STUB_URL: "${REACT_STUB_URL:-http://react-stub:8090/v1}"
     volumes:
       - flink-lib:/opt/flink/lib
 
   # Submits the SQL job, then exits; the job runs detached on the cluster.
   flink-sql-runner:
-    image: flink:1.20
+    image: streamhouse/flink-python:2.3
     depends_on:
       kafka:
         condition: service_healthy
@@ -137,6 +143,24 @@ services:
       # sql-client submits via the REST API; inside the compose network the
       # JobManager is at flink-jobmanager:8081, not localhost.
       FLINK_PROPERTIES: "rest.address: flink-jobmanager\nrest.port: 8081"
+      # Set FLUSS_SINK=1 with --profile fluss to dual-write camera state.
+      FLUSS_SINK: "${FLUSS_SINK:-}"
+
+  # Keyless ReAct planner: OpenAI-compatible stub that always issues Fluss
+  # lookup tool calls, then drafts a recommendation. Used when MISTRAL_API_KEY
+  # is unset so the Agents runtime still produces a real tool-call trace.
+  react-stub:
+    image: streamhouse/flink-python:2.3
+    platform: linux/amd64
+    profiles: ["fluss"]
+    depends_on:
+      flink-python-build:
+        condition: service_completed_successfully
+    volumes:
+      - ./agent:/agent:ro
+    command: ["python3", "/agent/openai_stub.py"]
+    environment:
+      PORT: "8090"
 
   # ----------------------------------------------------------------- Ingest
   ingest:
@@ -156,7 +180,7 @@ services:
 
   # --------------------------------------------------- Watchdog agent (Flink)
   agent:
-    image: streamhouse/flink-python:1.20
+    image: streamhouse/flink-python:2.3
     depends_on:
       flink-python-build:
         condition: service_completed_successfully
@@ -172,8 +196,15 @@ services:
       - ./flink/submit-agent.sh:/scripts/submit-agent.sh:ro
     environment:
       FLINK_PROPERTIES: "rest.address: flink-jobmanager\nrest.port: 8081\npython.executable: /usr/bin/python3"
+      PYTHONPATH: /usr/local/lib/python3.12/dist-packages:/agent
       FRESHNESS_SLA_MS: "600000"
       RE_EMIT_MS: "1800000"
+      FLUSS_SINK: "${FLUSS_SINK:-}"
+      FLUSS_LOOKUP_URL: "${FLUSS_LOOKUP_URL:-http://fluss-lookup:8088}"
+      AGENT_RUNTIME: "${AGENT_RUNTIME:-agents}"
+      MISTRAL_API_KEY: "${MISTRAL_API_KEY:-}"
+      MISTRAL_BASE_URL: "${MISTRAL_BASE_URL:-}"
+      REACT_STUB_URL: "${REACT_STUB_URL:-http://react-stub:8090/v1}"
     command: ["bash", "/scripts/submit-agent.sh"]
     restart: "no"
 
@@ -190,6 +221,8 @@ services:
     environment:
       KAFKA_BROKERS: kafka:9092
       PORT: "8200"
+      CAMERA_STATE_SOURCE: "${CAMERA_STATE_SOURCE:-kafka}"
+      FLUSS_LOOKUP_URL: "${FLUSS_LOOKUP_URL:-http://fluss-lookup:8088}"
 
   # ------------------------------------------------------ Fluss (phase 0+)
   # Current-state tier: PK tables with upserts + point lookups. Only starts
@@ -198,13 +231,13 @@ services:
   # (zookeeper + coordinator + tablet; RustFS as the S3-compatible remote).
   fluss-zookeeper:
     image: zookeeper:3.9.2
-    profiles: ["fluss"]
+    profiles: ["fluss", "fluss-spike"]
     volumes:
       - fluss-zk:/data
 
   fluss-remote:
     image: rustfs/rustfs:1.0.0-alpha.83
-    profiles: ["fluss"]
+    profiles: ["fluss", "fluss-spike"]
     command: /data
     environment:
       RUSTFS_ACCESS_KEY: rustfsadmin
@@ -214,14 +247,14 @@ services:
 
   fluss-remote-init:
     image: rustfs/rc:v0.1.36
-    profiles: ["fluss"]
+    profiles: ["fluss", "fluss-spike"]
     depends_on:
       - fluss-remote
     entrypoint: /bin/sh -c "until rc alias set fluss-remote http://fluss-remote:9000 rustfsadmin rustfsadmin; do echo 'waiting for remote storage...'; sleep 1; done; rc mb --ignore-existing fluss-remote/fluss; echo 'remote bucket ready'"
 
   fluss-coordinator:
     image: apache/fluss:1.0.0
-    profiles: ["fluss"]
+    profiles: ["fluss", "fluss-spike"]
     command: coordinatorServer
     depends_on:
       - fluss-zookeeper
@@ -241,7 +274,7 @@ services:
 
   fluss-tablet:
     image: apache/fluss:1.0.0
-    profiles: ["fluss"]
+    profiles: ["fluss", "fluss-spike"]
     command: tabletServer
     depends_on:
       - fluss-coordinator
@@ -259,11 +292,26 @@ services:
         s3.assumed.role.arn: arn:aws:iam::000000000000:role/rustfsadmin
         s3.assumed.role.sts.endpoint: http://fluss-remote:9000
 
-  # Phase 0 decision gate: PK-table upsert + point lookup through the SAME
-  # Flink 1.20 cluster the current-state job runs on. Runs once, exits.
-  fluss-spike:
-    image: flink:1.20
+  # Phase 1–2: HTTP lookup/scan over Fluss PK tables for the TypeScript BFF.
+  fluss-lookup:
+    build: ./fluss/lookup
     profiles: ["fluss"]
+    depends_on:
+      - fluss-coordinator
+      - fluss-tablet
+    environment:
+      FLUSS_BOOTSTRAP: fluss-coordinator:9123
+      FLUSS_DATABASE: fluss
+      FLUSS_CAMERA_TABLE: fluss_camera_state
+      PORT: "8088"
+
+  # Phase 0 decision gate: PK-table upsert + point lookup through the SAME
+  # Flink 2.3 cluster the current-state job runs on. Runs once, exits.
+  # Separate profile so `--profile fluss` can run the current-state tier
+  # without the spike competing for the two task slots.
+  fluss-spike:
+    image: flink:2.3.1
+    profiles: ["fluss-spike"]
     depends_on:
       flink-lib-init:
         condition: service_completed_successfully

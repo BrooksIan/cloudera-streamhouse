@@ -10,6 +10,9 @@ approve → act phasing, with an audit event per decision.
 
 I/O is Table API (SQL DDL over the Kafka connector already on the cluster);
 logic is framework-free code in detector.py / executor.py / mistral.py.
+When FLUSS_SINK=1 the camera proposals also run through the Flink Agents
+ReAct runtime, whose tools are Fluss point lookups. AGENT_RUNTIME=framework
+keeps the pre-2.5 wrapper.
 """
 
 import json
@@ -23,6 +26,7 @@ from pyflink.datastream import StreamExecutionEnvironment
 from pyflink.datastream.functions import (
     FlatMapFunction,
     KeyedBroadcastProcessFunction,
+    KeyedCoProcessFunction,
     KeyedProcessFunction,
 )
 from pyflink.datastream.state import (
@@ -41,8 +45,10 @@ import executor
 import fusion
 import journey
 import mistral
+import react_enrich
 
 KAFKA = "kafka:9092"
+FLUSS_SINK = os.environ.get("FLUSS_SINK", "") == "1"
 SLA_MS = float(__import__("os").environ.get("FRESHNESS_SLA_MS", 600_000))
 RE_EMIT_MS = float(__import__("os").environ.get("RE_EMIT_MS", 1_800_000))
 
@@ -419,6 +425,73 @@ AUDIT_ROW = Types.ROW_NAMED(
 )
 
 
+class ReactJoin(KeyedCoProcessFunction):
+    """Join detector proposals with ReAct drafts keyed by action_id.
+
+    process_element1 is the original PENDING_APPROVAL action; element2 is
+    the ReAct result. A processing-time timer emits the detector text if
+    the Agents turn does not return.
+    """
+
+    def open(self, ctx):
+        self.pending = ctx.get_state(
+            ValueStateDescriptor("react_pending", Types.PICKLED_BYTE_ARRAY()))
+        self.draft = ctx.get_state(
+            ValueStateDescriptor("react_draft", Types.PICKLED_BYTE_ARRAY()))
+
+    def _emit(self, action, draft):
+        merged = react_enrich.merge_recommendation(action, draft)
+        return Row8(merged)
+
+    def process_element1(self, action, ctx):
+        self.pending.update(action)
+        draft = self.draft.value()
+        if draft:
+            self.pending.clear()
+            self.draft.clear()
+            yield self._emit(action, draft)
+            return
+        ctx.timer_service().register_processing_time_timer(
+            ctx.timer_service().current_processing_time() + react_enrich.REACT_TIMEOUT_MS)
+
+    def process_element2(self, draft, ctx):
+        action = self.pending.value()
+        if action:
+            self.pending.clear()
+            self.draft.clear()
+            yield self._emit(action, draft)
+            return
+        self.draft.update(draft)
+
+    def on_timer(self, timestamp, ctx):
+        action = self.pending.value()
+        if action:
+            self.pending.clear()
+            self.draft.clear()
+            yield self._emit(action, None)
+
+
+def enrich_camera_actions(env, t_env, actions):
+    """Run camera proposals through Flink Agents ReAct + Fluss lookups."""
+    from flink_agents.api.execution_environment import AgentsExecutionEnvironment
+
+    agents_env = AgentsExecutionEnvironment.get_execution_environment(env=env, t_env=t_env)
+    react_enrich.register_react_resources(agents_env)
+    pickled = actions.map(react_enrich.action_from_row)
+    react_out = (
+        agents_env.from_datastream(
+            input=pickled, key_selector=lambda row: row["action_id"]
+        )
+        .apply(react_enrich.build_react_agent())
+        .to_datastream()
+        .map(react_enrich.normalize_react)
+    )
+    return (pickled
+            .key_by(lambda row: row["action_id"])
+            .connect(react_out.key_by(lambda row: row["action_id"]))
+            .process(ReactJoin(), output_type=ACTION_ROW))
+
+
 def build(env: StreamExecutionEnvironment):
     t_env = StreamTableEnvironment.create(env)
     brokers = KAFKA
@@ -558,6 +631,38 @@ def build(env: StreamExecutionEnvironment):
           'format'='json', 'json.ignore-parse-errors'='true'
         )""")
 
+    if FLUSS_SINK:
+        t_env.execute_sql("""
+            CREATE CATALOG fluss WITH (
+              'type' = 'fluss',
+              'bootstrap.servers' = 'fluss-coordinator:9123'
+            )""")
+        t_env.execute_sql("CREATE DATABASE IF NOT EXISTS fluss.fluss")
+        t_env.execute_sql("""
+            CREATE TABLE IF NOT EXISTS fluss.fluss.fluss_agent_action (
+              action_id STRING,
+              camera_id STRING,
+              common_name STRING,
+              kind STRING,
+              evidence STRING,
+              recommendation STRING,
+              status STRING,
+              updated_ts STRING,
+              PRIMARY KEY (action_id) NOT ENFORCED
+            ) WITH (
+              'bucket.num' = '2'
+            )""")
+        t_env.execute_sql("""
+            CREATE TABLE IF NOT EXISTS fluss.fluss.fluss_corridor_state (
+              appliance_id STRING,
+              verdict STRING,
+              evidence STRING,
+              updated_ts STRING,
+              PRIMARY KEY (appliance_id) NOT ENFORCED
+            ) WITH (
+              'bucket.num' = '1'
+            )""")
+
     # Pipeline A: observations + broadcast city context -> breach detection
     # -> correlated pending actions.
     obs = t_env.sql_query(
@@ -620,6 +725,8 @@ def build(env: StreamExecutionEnvironment):
                .key_by(lambda r: r[0])
                .connect(context.broadcast(context_descriptor))
                .process(BreachDetector(), output_type=ACTION_ROW))
+    if react_enrich.agents_enabled():
+        actions = enrich_camera_actions(env, t_env, actions)
     # ROW_NAMED output types carry their field names; the Table derives them.
     actions_table = t_env.from_data_stream(actions)
 
@@ -681,6 +788,22 @@ def build(env: StreamExecutionEnvironment):
                          t_env.from_data_stream(actions_out))
     statement.add_insert("default_catalog.default_database.agent_audit",
                          t_env.from_data_stream(audit_out))
+    if FLUSS_SINK:
+        decided_table = t_env.from_data_stream(actions_out)
+        statement.add_insert("fluss.fluss.fluss_agent_action", actions_table)
+        statement.add_insert("fluss.fluss.fluss_agent_action", docks_table)
+        statement.add_insert("fluss.fluss.fluss_agent_action", transit_table)
+        statement.add_insert("fluss.fluss.fluss_agent_action", fleet_table)
+        statement.add_insert("fluss.fluss.fluss_agent_action", decided_table)
+        t_env.create_temporary_view("fleet_actions", fleet_table)
+        statement.add_insert(
+            "fluss.fluss.fluss_corridor_state",
+            t_env.sql_query(
+                "SELECT camera_id AS appliance_id, kind AS verdict, "
+                "evidence, updated_ts FROM fleet_actions "
+                "WHERE kind IN ('corridor-blocked', 'corridor-degraded', 'arrival-confirmed')"
+            ),
+        )
     statement.execute()
 
 

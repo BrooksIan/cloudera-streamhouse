@@ -290,6 +290,13 @@ docker compose up -d        # kafka + flink + ingest + console
 open http://localhost:8200  # city current-state board
 ```
 
+Phase 1 Fluss slice:
+
+```
+FLUSS_SINK=1 CAMERA_STATE_SOURCE=fluss docker compose --profile fluss up -d --build
+./tools/e2e-check.sh        # also asserts BFF restart preserves camera state
+```
+
 Components:
 
 | Path | What it is |
@@ -304,7 +311,7 @@ images refresh ~5 min. Freshness SLA default 10 min (`FRESHNESS_SLA_MS`).
 
 ### Phase 3 (implemented): the watchdog agent
 
-`agent/` adds the agent as a stream job on the same Flink cluster (PyFlink 1.20,
+`agent/` adds the agent as a stream job on the same Flink cluster (PyFlink 2.3,
 checkpointed, single StatementSet job with three Kafka sinks):
 
 - **Detector** (keyed by camera): classifies freshness-SLA breaches against the live
@@ -320,10 +327,12 @@ checkpointed, single StatementSet job with three Kafka sinks):
   published to `agent.control` by the BFF, so the human decision is itself an
   auditable stream event.
 
-Framework note: Apache Flink Agents is not yet on PyPI (incubating), so the agent
-logic lives in framework-free modules (`detector.py`, `executor.py`) with 25 unit
-tests, wrapped by a plain PyFlink job — the swap to the flink-agents API when it
-ships is a follow-up, not a rewrite.
+Framework note: Phase 2.5 is implemented. With `FLUSS_SINK=1` the camera
+proposals run through Apache Flink Agents 0.4.0 (`ReActAgent`) whose tools are
+Fluss point lookups. Detector, executor, and the HITL gate stay in the
+framework-free modules; `AGENT_RUNTIME=framework` restores the pre-2.5 wrapper.
+Without `MISTRAL_API_KEY` a local OpenAI-compatible stub still drives the ReAct
+tool loop so the keyless demo produces a real lookup trace.
 
 Phase 2+ (per §6): Iceberg history sink, governed chat agent (pull side), SDX/Ranger/Atlas story.
 
@@ -418,9 +427,10 @@ Kafka-only until each phase flips its switch; every phase ends with
 | Phase | Scope | Effort | Exit criteria |
 |---|-------|--------|---------------|
 | **0 — Spike** | Fluss coordinator + tablet containers; stock connector on our Flink 1.20 arm64 cluster; scratch PK table round-trip | ½ d | upsert + point lookup work on the existing cluster, jobs fit in 2 slots. **Decision gate: if the connector cannot run, stop here and record why** |
-| **1 — Vertical slice** | `fluss_camera_state` end-to-end: current-state job dual-writes (Kafka + Fluss), BFF reads via point lookup behind `CAMERA_STATE_SOURCE=fluss\|kafka` flag | 1 d | e2e PASS; BFF restart preserves camera state; console indistinguishable |
-| **1.5 — Flink 2.x bump** | Upgrade the cluster 1.20 → 2.3 (fall back to 2.2.2): `agent/Dockerfile` base image, connector pins in `init-lib.sh` (Kafka `5.0.0-2.2`, Fluss `fluss-flink-2.2/2.3-1.0.0`), compose image tags, re-run agent unit tests against PyFlink 2.x. Note the interpreter moves with the base image: 3.10 today, 3.12 on Flink 2.x images (stdlib-only agent code makes that a non-event). Its own spike, never mixed with a Fluss phase — an e2e failure must be attributable to exactly one change | ½ d | `fluss/spike.sh` SPIKE PASS on 2.x; e2e PASS; 25 agent tests green. Fl connector availability verified 2026-12-19 (repo1: `fluss-flink-2.2/2.3@1.0.0` exist; Kafka connector `5.0.0-2.2` built for 2.2 — verify on 2.3 before committing to it) |
-| **2 — Full migration** | Remaining PK tables (corridor, appliance, incident, dock, transit, agent_action); BFF swaps all Maps for lookups; delete bounded-store/prune code | 1 d | full corridor-blocked demo loop passes; BFF memory drops; replay bursts cannot OOM |
+| **1 — Vertical slice** | **Implemented.** `fluss_camera_state` end-to-end: current-state job dual-writes (Kafka + Fluss), BFF reads via the lookup sidecar behind `CAMERA_STATE_SOURCE=fluss\|kafka` | 1 d | e2e PASS; BFF restart preserves camera state; console indistinguishable |
+| **1.5 — Flink 2.x bump** | **Implemented.** Cluster upgraded 1.20 → 2.3.1: `agent/Dockerfile` (`flink:2.3.1`, `apache-flink==2.3.1`, Python 3.12), connector pins in `init-lib.sh` (Kafka `5.1.0-2.3`, Fluss `fluss-flink-2.3-1.0.0`), compose image tags. Kafka-only e2e stayed separate from the Fluss spike. Flink 2.3 keeps the first row when one `INSERT ... VALUES` repeats a primary key, so `fluss/spike.sql` writes the two CAM-1 upserts as sequential statements | ½ d | SPIKE PASS on Flink 2.3.1; Kafka-only e2e PASS; 65 agent tests green |
+| **2 — Full migration** | **Implemented.** Remaining PK tables dual-written to Fluss (disruption, weather, air, dock, transit, appliance, incident, agent_action, corridor). BFF reads those tables through the lookup sidecar when `CAMERA_STATE_SOURCE=fluss`; live GPS and rail geometry stay on Kafka. Kafka replay prune remains on the rollback path. Fluss action serving keeps live pending decisions plus the newest `MAX_AGENT_ACTIONS` resolved rows | 1 d | e2e PASS; BFF restart preserves camera/dock/transit/appliance state; corridor loop PASS; BFF memory ~52 MiB |
+| **2.5 — Flink Agents adoption** | **Implemented.** Camera proposals run under Apache Flink Agents 0.4.0: `pip install flink-agents==0.4.0` in the PyFlink image, built-in `ReActAgent`, Fluss `lookup_camera` / `lookup_weather` tools, Mistral via the OpenAI-compatible chat connection. PyFlink jobs register the Agents JARs themselves; the fat dist JAR stays out of `lib` because it shadows Fluss catalog classes. `classloader.parent-first-patterns.additional: org.apache.fluss.` keeps the cluster Fluss connector and the Agents-bundled Fluss classes on one loader. Keyless mode uses `react-stub`. HITL gate unchanged: the terminal act stays a `PENDING_APPROVAL` proposal on `agent.actions`. `AGENT_RUNTIME=framework` keeps the pre-2.5 wrapper | ½ d | agent job runs under the Flink Agents runtime; ReAct trace shows real Fluss lookups as tool calls; 72 tests green; e2e PASS; approval flow unchanged end to end |
 | **3 — Iceberg tier** | MinIO + Iceberg catalog; Fluss tiering → `iceberg_*`; append job for audit if needed; day partitions, 7-day retention | 1 d | time-travel query returns yesterday's corridor verdicts |
 | **4 — Demo surface** | Console History panel (camera/corridor → 24 h of changes); scripted beats: corridor post-mortem, approval audit | ½ d | both beats run from the console without typing SQL |
 
@@ -435,8 +445,9 @@ changes, multi-node deployments, Trino.
 
 ### 10.6 Known risks
 
-- Fluss docker images + Flink 1.20 connector version pinning; arm64 image
-  availability (the PyFlink wheel pain we already know) — de-risked by Phase 0.
+- Fluss docker images + Flink connector version pinning; arm64 image
+  availability (the PyFlink wheel pain we already know) — de-risked by Phase 0
+  and the Phase 1.5 Flink 2.3.1 bump (`fluss-flink-2.3-1.0.0`, Kafka `5.1.0-2.3`).
 - Local memory budget: +3 containers (~2 GB). Mitigation: single tablet
   server, minimal MinIO.
 - Fluss tiering coverage of the audit stream may be partial → fallback is the
@@ -514,10 +525,9 @@ Kafka by hand:
 Design notes:
 
 1. **One sidecar, two consumers.** The Phase 1 point-lookup problem (BFF is
-   TypeScript; Fluss's client is Java) and this MCP server want the same
-   thing: a small Java sidecar in front of Fluss. Build it once as an HTTP
-   lookup service for the BFF, then expose the same handlers as MCP tools
-   (stdio/SSE) — the MCP server is a thin schema layer over the sidecar.
+   TypeScript; Fluss clients are Java/Python) is solved by `fluss/lookup`,
+   a Python HTTP sidecar over the PK table. The MCP server can reuse those
+   same handlers (stdio/SSE) — MCP is a thin schema layer over the sidecar.
 2. **Governance stays in the data plane.** Read tools are broad and cheap;
    the single write tool routes through the existing HITL gate, so an external
    agent can propose or approve nothing that bypasses `agent.audit`. This is

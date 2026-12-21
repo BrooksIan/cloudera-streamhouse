@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# End-to-end verification for the Phase 1 stack.
+# End-to-end verification for the Phase 2 stack.
 # Usage: ./tools/e2e-check.sh [timeout_seconds]
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -80,6 +80,21 @@ pending=[a for a in d["actions"] if a["status"]=="PENDING_APPROVAL"]
 print(pending[0]["action_id"])')
 step "agent raised a breach at the HITL gate ($action_id)"
 
+camera_source_early=$(curl -sf http://localhost:8200/api/health | python3 -c 'import json,sys; print(json.load(sys.stdin).get("cameraStateSource","kafka"))')
+if [ "$camera_source_early" = "fluss" ]; then
+  react_ok=0
+  for _ in $(seq 1 24); do
+    docker compose --profile fluss logs flink-taskmanager >/tmp/streamhouse-tm.log 2>/dev/null || true
+    if grep -q '\[react-tool\] lookup_camera' /tmp/streamhouse-tm.log; then
+      react_ok=1
+      break
+    fi
+    sleep 5
+  done
+  [ "$react_ok" = "1" ] || { echo "FAIL: ReAct trace never showed a Fluss lookup_camera tool call"; exit 1; }
+  step "ReAct trace shows a real Fluss lookup_camera tool call"
+fi
+
 curl -sf -X POST "http://localhost:8200/api/agent-actions/$action_id/decision" \
   -H 'Content-Type: application/json' \
   -d '{"decision":"APPROVED","actor":"e2e-tester"}' | grep -q '"ok":true'
@@ -100,6 +115,80 @@ until [ "$(count_topic agent.audit)" -ge 1 ]; do
   sleep 5
 done
 step "audit trail written to agent.audit ($(count_topic agent.audit) records)"
+
+# --- Phase 1–2 Fluss: BFF restart preserves current state -----------------
+camera_source=$(curl -sf http://localhost:8200/api/health | python3 -c 'import json,sys; print(json.load(sys.stdin).get("cameraStateSource","kafka"))')
+if [ "$camera_source" = "fluss" ]; then
+  lookup_count=$(docker compose --profile fluss exec -T fluss-lookup python3 -c '
+import json,urllib.request
+print(json.load(urllib.request.urlopen("http://127.0.0.1:8088/health", timeout=8))["cameras"])
+')
+  [ "$lookup_count" -ge 700 ] || { echo "FAIL: Fluss lookup has $lookup_count cameras"; exit 1; }
+  step "fluss lookup serving $lookup_count cameras"
+
+  docker compose restart bff >/dev/null
+  until curl -sf http://localhost:8200/api/health | python3 -c 'import json,sys; d=json.load(sys.stdin); exit(0 if d.get("cameraStateSource")=="fluss" and d["cameras"]>=700 else 1)' 2>/dev/null; do
+    [ "$(date +%s)" -gt $(( $(date +%s) + TIMEOUT )) ] && { echo "TIMEOUT waiting for BFF cameras after restart"; exit 1; }
+    sleep 2
+  done
+  step "bff restart preserved camera state from Fluss ($(curl -s http://localhost:8200/api/health | python3 -c 'import json,sys; print(json.load(sys.stdin)["cameras"])') cameras)"
+
+  curl -sf http://localhost:8200/api/state -o /tmp/streamhouse-state-fluss.json
+  python3 - /tmp/streamhouse-state-fluss.json <<'PY'
+import json, sys
+snap = json.load(open(sys.argv[1]))
+assert len(snap.get("bikes") or []) >= 100, f"docks missing after Fluss restart: {len(snap.get('bikes') or [])}"
+assert len(snap.get("transit") or []) >= 1, "transit missing after Fluss restart"
+assert len(snap.get("appliances") or []) >= 1, "appliances missing after Fluss restart"
+print(f"  docks={len(snap['bikes'])} transit={len(snap['transit'])} "
+      f"appliances={len(snap['appliances'])} incidents={len(snap.get('incidents') or [])}")
+PY
+  step "bff restart preserved dock/transit/appliance state from Fluss"
+
+  # --- Phase 2: corridor-blocked demo loop --------------------------------
+  before_corridors=$(curl -s http://localhost:8200/api/agent-events | python3 -c 'import json,sys; print(",".join(a["action_id"] for a in json.load(sys.stdin)["actions"] if a["kind"] in ("corridor-blocked","corridor-degraded")))')
+  curl -sf -X POST http://localhost:8200/api/emergency/incident | grep -q '"ok":true'
+  step "injected emergency incident for corridor verification"
+
+  until curl -sf http://localhost:8200/api/agent-events | BEFORE="$before_corridors" python3 -c '
+import json,sys,os
+before=set(filter(None, os.environ.get("BEFORE","").split(",")))
+d=json.load(sys.stdin)
+hits=[a for a in d["actions"] if a["kind"] in ("corridor-blocked","corridor-degraded") and a["action_id"] not in before]
+exit(0 if hits else 1)' 2>/dev/null; do
+    [ "$(date +%s)" -gt $(( $(date +%s) + TIMEOUT )) ] && { echo "TIMEOUT waiting for corridor action"; exit 1; }
+    sleep 5
+  done
+  corridor_json=$(curl -s http://localhost:8200/api/agent-events | BEFORE="$before_corridors" python3 -c '
+import json,sys,os
+before=set(filter(None, os.environ.get("BEFORE","").split(",")))
+d=json.load(sys.stdin)
+hits=[a for a in d["actions"] if a["kind"] in ("corridor-blocked","corridor-degraded") and a["action_id"] not in before]
+pending=[a for a in hits if a["kind"]=="corridor-blocked" and a["status"]=="PENDING_APPROVAL" and not a.get("superseded_by")]
+a=(pending or hits)[0]
+print(a["action_id"]+" "+a["kind"]+" "+a["status"])')
+  corridor_id=$(echo "$corridor_json" | awk '{print $1}')
+  corridor_kind=$(echo "$corridor_json" | awk '{print $2}')
+  corridor_status=$(echo "$corridor_json" | awk '{print $3}')
+  step "agent raised a corridor verdict ($corridor_id $corridor_kind $corridor_status)"
+
+  if [ "$corridor_status" = "PENDING_APPROVAL" ]; then
+    curl -sf -X POST "http://localhost:8200/api/agent-actions/$corridor_id/decision" \
+      -H 'Content-Type: application/json' \
+      -d '{"decision":"APPROVED","actor":"e2e-tester"}' | grep -q '"ok":true'
+    step "corridor approval published to agent.control"
+
+    until curl -sf http://localhost:8200/api/agent-events | python3 -c "
+import json,sys
+d=json.load(sys.stdin)
+m={a['action_id']:a for a in d['actions']}
+exit(0 if m.get('$corridor_id',{}).get('status')=='EXECUTED' else 1)" 2>/dev/null; do
+      [ "$(date +%s)" -gt $(( $(date +%s) + TIMEOUT )) ] && { echo "TIMEOUT waiting for corridor execution"; exit 1; }
+      sleep 5
+    done
+  fi
+  step "corridor action executed (corridor-blocked demo loop complete)"
+fi
 
 echo ""
 echo "E2E PASS in $(($(date +%s) - start))s"

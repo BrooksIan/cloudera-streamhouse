@@ -3,7 +3,7 @@
 [![Author-Ian%20Brooks](https://img.shields.io/badge/Author-Ian%20Brooks-555555)](https://github.com/BrooksIan)
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](#license)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.x-blue.svg)](console/package.json)
-[![Flink](https://img.shields.io/badge/Flink-1.20-orange.svg)](agent/Dockerfile)
+[![Flink](https://img.shields.io/badge/Flink-2.3-orange.svg)](agent/Dockerfile)
 [![Cloudera Blueprint](https://img.shields.io/badge/Cloudera-Blueprint-f96702.svg)](METADATA.yaml)
 [![Stars](https://img.shields.io/github/stars/BrooksIan/cloudera-streamhouse?logo=github&cacheSeconds=300)](https://github.com/BrooksIan/cloudera-streamhouse/stargazers)
 [![Forks](https://img.shields.io/github/forks/BrooksIan/cloudera-streamhouse?logo=github&cacheSeconds=300)](https://github.com/BrooksIan/cloudera-streamhouse/network/members)
@@ -34,7 +34,7 @@ Streamhouse architectures capture, transport, transform, govern, and serve the *
 ## Key Features
 
 - **Live current state per entity** — newest-wins per camera, dock, bus line and appliance, computed by Flink and served over SSE to a real-time map (no batch refresh).
-- **Agent as a stream job, not a bystander** — the watchdog runs on the same Flink cluster, keyed by entity, checkpointed, with rule-based fallback when no LLM key is present.
+- **Agent as a stream job, not a bystander** — the watchdog runs on the same Flink cluster, keyed by entity, checkpointed. In Fluss mode camera proposals go through Flink Agents 0.4 ReAct with Fluss lookup tools; without a Mistral key a local stub still drives the tool loop.
 - **Human-in-the-loop gate on the stream** — recommendations land on `agent.actions` as `PENDING_APPROVAL`; only human `APPROVED` events on `agent.control` reach the executor; every outcome lands on `agent.audit`.
 - **TypeScript-only console** — React + MapLibre London map with Express BFF (no Streamlit), filter chips on the agent activity feed, camera image proxy with enforced TfL attribution.
 - **Fully local, fully open** — `docker compose up -d` runs Kafka, Flink, ingest, agent and console; a cold-start e2e check verifies the whole path.
@@ -49,6 +49,13 @@ cp .env.example .env          # optional: add TfL/BODS/Mistral keys (demo works 
 docker compose up -d          # kafka + flink + ingest + agent + console
 ./tools/e2e-check.sh          # cold-start verification — should print E2E PASS
 open http://localhost:8200    # city current-state board
+```
+
+Fluss current-state tier (Phase 2) plus Flink Agents (Phase 2.5): dual-write current state to Fluss, serve the console from lookups, and run camera recommendations through a ReAct job whose tools are those lookups. Kafka remains the rollback path (`CAMERA_STATE_SOURCE=kafka`). `AGENT_RUNTIME=framework` keeps the pre-Agents wrapper.
+
+```bash
+FLUSS_SINK=1 CAMERA_STATE_SOURCE=fluss docker compose --profile fluss up -d --build
+./tools/e2e-check.sh
 ```
 
 To exercise the agent loop: watch the **Agent Activity** panel for a `PENDING_APPROVAL` recommendation (e.g. a stale camera), click **Approve** or **Reject**, and see the decision flow through `agent.control` → executor → `agent.audit`.
@@ -69,9 +76,9 @@ flowchart LR
         ING["Poll · enrich · publish"]
     end
     K([Kafka topics<br/>obs · health · agent.*])
-    subgraph Transform["Flink 1.20 cluster"]
+    subgraph Transform["Flink 2.3 cluster"]
         SQL["Flink SQL<br/>latest-wins per entity"]
-        AGENT["PyFlink watchdog agent<br/>detector → HITL gate → executor"]
+        AGENT["Flink Agents watchdog<br/>detector → ReAct lookups → HITL gate → executor"]
     end
     subgraph Serve["console/ — TypeScript"]
         BFF["Express BFF<br/>Kafka consumer · SSE · SLA math"]
@@ -94,7 +101,7 @@ flowchart LR
 | `ingest/` | TypeScript pollers: TfL JamCams (with S3 `Last-Modified` enrichment), BODS bus GPS, docks, disruptions → Kafka topics |
 | Kafka | Observation, health and `agent.actions` / `agent.control` / `agent.audit` topics (compacted for current state) |
 | Flink SQL | Latest observation per entity → current-state topics |
-| PyFlink agent | Freshness-SLA detector, Mistral-backed (or rule-based) recommender, HITL gate, executor — 25 unit tests |
+| Flink Agents watchdog | Freshness-SLA detector, ReAct Fluss lookups, Mistral-backed (or stub/rule) recommender, HITL gate, executor — 72 unit tests |
 | Express BFF + React/MapLibre | Real-time board: map, entity cards, agent activity with approval buttons |
 
 On Cloudera, the same topology maps to Cloudera Flow Management (NiFi) for capture, Streams Messaging for transport, Streaming Analytics for transform, and Iceberg + Impala + SDX for serving and governance — see [docs/design.md §3–5](docs/design.md).
@@ -111,7 +118,7 @@ On Cloudera, the same topology maps to Cloudera Flow Management (NiFi) for captu
 | --- | --- |
 | `ingest/` | TypeScript pollers: TfL JamCams, BODS bus GPS, docks, disruptions → Kafka (unit-tested) |
 | `flink/` | Flink SQL current-state job + submit script |
-| `agent/` | PyFlink watchdog agent: detector, recommender, HITL gate, executor (+ Dockerfile, tests) |
+| `agent/` | Watchdog agent: detector, Flink Agents ReAct tools, HITL gate, executor (+ Dockerfile, tests) |
 | `console/` | TypeScript console: React + MapLibre UI, Express BFF, shared types (+ Dockerfile) |
 | `tools/` | `e2e-check.sh` cold-start verification |
 | `docs/` | Extended design documentation (`design.md` — full architecture, Cloudera mapping, next-phase plan) |
