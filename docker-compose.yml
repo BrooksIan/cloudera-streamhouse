@@ -84,7 +84,7 @@ services:
         condition: service_completed_successfully
     command: jobmanager
     environment:
-      FLINK_PROPERTIES: "jobmanager.rpc.address: flink-jobmanager\nexecution.checkpointing.interval: 10s\njobmanager.memory.process.size: 2048m\nstate.checkpoint-storage: filesystem\nstate.checkpoints.dir: file:///opt/flink/checkpoints\nclassloader.parent-first-patterns.additional: org.apache.fluss."
+      FLINK_PROPERTIES: "jobmanager.rpc.address: flink-jobmanager\nexecution.checkpointing.interval: 10s\njobmanager.memory.process.size: 2048m\nstate.checkpoint-storage: filesystem\nstate.checkpoints.dir: file:///opt/flink/checkpoints\nclassloader.parent-first-patterns.additional: org.apache.fluss.;pemja."
       PYTHONPATH: /usr/local/lib/python3.12/dist-packages
       AWS_ACCESS_KEY_ID: minioadmin
       AWS_SECRET_ACCESS_KEY: minioadmin
@@ -110,7 +110,7 @@ services:
         condition: service_healthy
     command: taskmanager
     environment:
-      FLINK_PROPERTIES: "jobmanager.rpc.address: flink-jobmanager\ntaskmanager.numberOfTaskSlots: 4\ntaskmanager.memory.process.size: 6144m\ntaskmanager.memory.framework.off-heap.size: 256m\ntaskmanager.memory.task.off-heap.size: 512m\nstate.checkpoint-storage: filesystem\nstate.checkpoints.dir: file:///opt/flink/checkpoints\npython.executable: /usr/bin/python3\nclassloader.parent-first-patterns.additional: org.apache.fluss."
+      FLINK_PROPERTIES: "jobmanager.rpc.address: flink-jobmanager\ntaskmanager.numberOfTaskSlots: 4\ntaskmanager.memory.process.size: 6144m\ntaskmanager.memory.framework.off-heap.size: 256m\ntaskmanager.memory.task.off-heap.size: 512m\nstate.checkpoint-storage: filesystem\nstate.checkpoints.dir: file:///opt/flink/checkpoints\npython.executable: /usr/bin/python3\nclassloader.parent-first-patterns.additional: org.apache.fluss.;pemja."
       PYTHONPATH: /usr/local/lib/python3.12/dist-packages
       AWS_ACCESS_KEY_ID: minioadmin
       AWS_SECRET_ACCESS_KEY: minioadmin
