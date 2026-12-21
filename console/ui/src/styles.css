@@ -140,6 +140,12 @@ body {
   background: #0e1319;
 }
 .agent-card .evidence { color: var(--text-dim); }
+.agent-card .governance {
+  margin-top: 4px;
+  font-size: 10px;
+  letter-spacing: 0.04em;
+  color: var(--accent);
+}
 .agent-card .actions { display: flex; gap: 8px; margin-top: 8px; }
 .agent-card button {
   background: var(--accent);

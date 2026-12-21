@@ -276,7 +276,10 @@ assert payload.get("ok") is True, payload
 assert payload.get("freshness") in ("fresh","stale","dead"), payload
 assert payload.get("evidence"), payload
 assert payload.get("ossieModel")=="streamhouse_city", payload
-print("  camera", payload.get("camera_id"), payload.get("freshness"), payload.get("ageMs"))'
+gov=payload.get("governance") or {}
+assert gov.get("allow") is True, payload
+assert gov.get("policy_id")=="city-current-read", payload
+print("  camera", payload.get("camera_id"), payload.get("freshness"), gov.get("policy_id"))'
   curl -sf http://localhost:8092/mcp \
     -H 'Content-Type: application/json' \
     -H 'Accept: application/json, text/event-stream' \

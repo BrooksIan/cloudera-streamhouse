@@ -308,8 +308,10 @@ services:
       HISTORY_QUERY_URL: "${HISTORY_QUERY_URL:-http://iceberg-query:8091}"
       BFF_URL: "http://bff:8200"
       OSSIE_MODEL_PATH: /semantics/city-semantics.ossie.yaml
+      GOVERNANCE_POLICY_PATH: /governance/policies.json
     volumes:
       - ./semantics:/semantics:ro
+      - ./governance:/governance:ro
     healthcheck:
       test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8092/health', timeout=5)"]
       interval: 10s
@@ -354,8 +356,10 @@ services:
       FLUSS_LOOKUP_URL: "${FLUSS_LOOKUP_URL:-http://fluss-lookup:8088}"
       HISTORY_QUERY_URL: "${HISTORY_QUERY_URL:-http://iceberg-query:8091}"
       OSSIE_MODEL_PATH: /semantics/city-semantics.ossie.yaml
+      GOVERNANCE_POLICY_PATH: /governance/policies.json
     volumes:
       - ./semantics:/semantics:ro
+      - ./governance:/governance:ro
 
   # ------------------------------------------------------ Fluss (phase 0+)
   # Current-state tier: PK tables with upserts + point lookups. Only starts

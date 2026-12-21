@@ -32,6 +32,20 @@ class Plan(unittest.TestCase):
         self.assertIn("Ossie", result["answer"])
         self.assertEqual(result["ossieModel"], "streamhouse_city")
 
+    def test_answer_cites_the_allow_policy(self):
+        caller = fake_caller({
+            "ok": True,
+            "camera_id": "JamCams_00001.01403",
+            "common_name": "A10",
+            "freshness": "fresh",
+            "ossieModel": "streamhouse_city",
+            "evidence": "freshness=fresh from Ossie streamhouse_city",
+            "governance": {"allow": True, "effect": "allow", "policy_id": "city-current-read"},
+        })
+        result = planner.ask("What is the freshness of JamCams_00001.01403?", caller=caller)
+        self.assertIn("Policy city-current-read allow", result["answer"])
+        self.assertEqual(result["governance"]["policy_id"], "city-current-read")
+
     def test_replay_question_uses_history_tool(self):
         caller = fake_caller({
             "ok": True,

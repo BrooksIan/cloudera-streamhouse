@@ -1,0 +1,59 @@
+{
+  "version": 1,
+  "policies": [
+    {
+      "id": "city-current-read",
+      "effect": "allow",
+      "operations": ["read"],
+      "resources": [
+        "city_camera_state",
+        "city_dock_state",
+        "city_transit_state",
+        "camera-stale",
+        "camera-dead",
+        "dock-rebalance",
+        "dock-empty",
+        "dock-full",
+        "route-advisory",
+        "infrastructure-fault"
+      ],
+      "tags": ["ossie:streamhouse_city", "atlas:fluss-current"]
+    },
+    {
+      "id": "city-history-read",
+      "effect": "allow",
+      "operations": ["read"],
+      "resources": [
+        "city_corridor_history",
+        "city_camera_replay",
+        "agent_audit_tail",
+        "replay-freshness",
+        "corridor-blocked",
+        "corridor-degraded",
+        "arrival-confirmed"
+      ],
+      "tags": ["ossie:streamhouse_city", "atlas:iceberg-history"]
+    },
+    {
+      "id": "hitl-read",
+      "effect": "allow",
+      "operations": ["read"],
+      "resources": ["agent_pending_actions"],
+      "tags": ["atlas:agent-audit", "ranger:hitl-required"]
+    },
+    {
+      "id": "hitl-decision",
+      "effect": "allow",
+      "operations": ["write"],
+      "resources": ["agent_decide"],
+      "tags": ["atlas:agent-audit", "ranger:hitl-required"]
+    },
+    {
+      "id": "deny-default",
+      "effect": "deny",
+      "operations": ["read", "write"],
+      "resources": ["*"],
+      "tags": ["ranger:default-deny"]
+    }
+  ]
+}

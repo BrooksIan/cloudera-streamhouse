@@ -169,4 +169,10 @@ def ask(question: str, caller: ToolCaller = call_tool) -> dict[str, Any]:
     result = render(tool, payload)
     result["question"] = question
     result["arguments"] = arguments
+    governance = payload.get("governance") or {}
+    if result.get("ok") and governance.get("policy_id"):
+        result["governance"] = governance
+        result["answer"] = (
+            f"{result.get('answer')} Policy {governance['policy_id']} {governance.get('effect')}."
+        )
     return result

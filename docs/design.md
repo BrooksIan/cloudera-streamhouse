@@ -611,3 +611,11 @@ Yesterday's latest row is preferred. If that partition is empty, the earliest ro
 ```bash
 ./tools/ask-city.sh "Replay yesterday's freshness of JamCams_00001.01403"
 ```
+
+### 10.11 Governance stamp
+
+**Status:** Implemented
+
+`governance/policies.json` is the local Ranger policy and Atlas tag set. First match wins, and the last rule is default deny. MCP evaluates the tool name before it runs: reads of current state, Iceberg history, and the HITL queue are allowed; `agent_decide` is the only write. Anything else returns `denied by policy deny-default` and does not call a sidecar.
+
+The console stamps the same decision on every agent card (`ALLOW city-current-read`, `ALLOW city-history-read`, and the Atlas tags). The stamp is computed when the feed is served. It is not a new column on the Fluss action table.

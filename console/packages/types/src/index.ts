@@ -205,6 +205,17 @@ export interface AgentAction {
   /** BFF-side: a newer action for the same camera+kind replaced this one;
    *  decisions should go to the replacement. */
   superseded_by?: string;
+  /** Policy decision for this action kind. Computed when the feed is served. */
+  governance?: GovernanceStamp;
+}
+
+export interface GovernanceStamp {
+  allow: boolean;
+  effect: "allow" | "deny";
+  policy_id: string;
+  tags: string[];
+  resource: string;
+  operation: "read" | "write";
 }
 
 /** Payload of the BFF's /api/agent-events and SSE "agent" frames. */

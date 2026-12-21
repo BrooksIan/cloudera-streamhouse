@@ -15,6 +15,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import express, { type Response } from "express";
 import { Kafka } from "kafkajs";
+import { evaluate } from "./policy.js";
 import type {
   AgentAction,
   CameraState,
@@ -543,11 +544,10 @@ app.get("/api/transit-geometry", (_req, res) => {
 });
 
 function agentEventPayload() {
-  return {
-    actions: [...agentActions.values()].sort((a, b) =>
-      a.updated_ts < b.updated_ts ? 1 : -1),
-    hitlEnforced,
-  };
+  const actions = [...agentActions.values()]
+    .sort((a, b) => (a.updated_ts < b.updated_ts ? 1 : -1))
+    .map((action) => ({ ...action, governance: evaluate(action.kind, "read") }));
+  return { actions, hitlEnforced };
 }
 
 app.get("/api/agent-events", (_req, res) => {

@@ -562,8 +562,31 @@ TOOL_SPECS: list[dict[str, Any]] = [
 ]
 
 
+def _policy():
+    try:
+        return importlib.import_module("policy")
+    except ModuleNotFoundError:
+        sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "governance"))
+        return importlib.import_module("policy")
+
+
 def call_tool(name: str, arguments: dict[str, Any] | None = None) -> dict[str, Any]:
     args = arguments or {}
+    operation = "write" if name == "agent_decide" else "read"
+    stamp = _policy().evaluate(name, operation)
+    if not stamp["allow"]:
+        return {
+            "ok": False,
+            "error": f"denied by policy {stamp['policy_id']}",
+            "governance": stamp,
+        }
+    result = _dispatch(name, args)
+    if isinstance(result, dict):
+        result["governance"] = stamp
+    return result
+
+
+def _dispatch(name: str, args: dict[str, Any]) -> dict[str, Any]:
     if name == "city_camera_state":
         return city_camera_state(str(args.get("camera_id") or ""))
     if name == "city_camera_replay":

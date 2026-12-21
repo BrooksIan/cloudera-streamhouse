@@ -65,9 +65,6 @@ def handle_rpc(message: dict[str, Any]) -> dict[str, Any] | None:
         arguments = (params or {}).get("arguments") or {}
         if not isinstance(arguments, dict):
             return _error(req_id, -32602, "arguments must be an object")
-        known = {spec["name"] for spec in TOOL_SPECS}
-        if name not in known:
-            return _result(req_id, _tool_result({"ok": False, "error": f"unknown tool {name}"}))
         payload = call_tool(name, arguments)
         return _result(req_id, _tool_result(payload))
     if method in ("resources/list", "prompts/list"):

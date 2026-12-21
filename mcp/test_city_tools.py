@@ -191,6 +191,8 @@ class ToolDispatch(unittest.TestCase):
     def test_unknown_tool(self):
         payload = city_tools.call_tool("drop_table", {})
         self.assertFalse(payload["ok"])
+        self.assertEqual(payload["governance"]["policy_id"], "deny-default")
+        self.assertFalse(payload["governance"]["allow"])
 
 
 if __name__ == "__main__":

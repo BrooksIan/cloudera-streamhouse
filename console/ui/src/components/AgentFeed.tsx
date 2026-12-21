@@ -154,6 +154,12 @@ function AgentCard({
         {action.common_name} ⌖
       </button>
       <div className="evidence">{evidenceSummary(action.evidence)}</div>
+      {action.governance && (
+        <div className="governance" title={action.governance.tags.join(" ")}>
+          {action.governance.effect.toUpperCase()} {action.governance.policy_id}
+          {action.governance.tags.length ? ` · ${action.governance.tags.join(" ")}` : ""}
+        </div>
+      )}
       <div className="recommendation">{action.recommendation}</div>
       <div className={`status ${action.status}`}>
         {action.superseded_by ? "SUPERSEDED" : action.status}
