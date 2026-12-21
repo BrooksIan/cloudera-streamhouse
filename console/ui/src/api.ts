@@ -102,6 +102,31 @@ export interface CameraAsk {
   governance?: { effect?: string; policy_id?: string; tags?: string[] };
 }
 
+export interface RoadWatchCamera {
+  camera_id?: string;
+  common_name?: string;
+  freshness?: string;
+  distance_m?: number;
+}
+
+export interface RoadWatchReport {
+  ok?: boolean;
+  error?: string;
+  cause?: string;
+  blind?: { road?: string; severity?: string; comments?: string }[];
+  on_dead_camera?: { road?: string; camera?: RoadWatchCamera }[];
+  dead_clusters?: { road?: string; count?: number; cameras?: RoadWatchCamera[] }[];
+  governance?: { effect?: string; policy_id?: string };
+}
+
+/** Read-only join of closures and cameras. Same MCP tool an external host calls. */
+export async function askRoadWatch(): Promise<RoadWatchReport> {
+  const response = await fetch("/api/road-watch");
+  const body = await response.json().catch(() => ({}));
+  if (!response.ok && !body.error) return { ok: false, error: `HTTP ${response.status}` };
+  return body as RoadWatchReport;
+}
+
 /** Read-only question about one camera. Same MCP tool an external host calls. */
 export async function askCamera(cameraId: string): Promise<CameraAsk> {
   const response = await fetch(`/api/camera-ask/${encodeURIComponent(cameraId)}`);

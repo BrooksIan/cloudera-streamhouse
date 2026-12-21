@@ -54,6 +54,9 @@ def plan(question: str) -> tuple[str, dict[str, Any], float] | dict[str, Any]:
     line_id = _line_id(lowered)
     if line_id:
         return ("city_transit_state", {"line_id": line_id}, 15.0)
+    watch = _watch(lowered)
+    if watch:
+        return watch
     if "corridor" in lowered or "14:05" in text or "blocked" in lowered:
         as_of = AS_OF_RE.search(text)
         args: dict[str, Any] = {}
@@ -73,10 +76,36 @@ def plan(question: str) -> tuple[str, dict[str, Any], float] | dict[str, Any]:
         "error": (
             "Ask about a camera id (JamCams_…), replay yesterday's freshness, "
             "a dock (BikePoints_…), a transit line (bakerloo, bus 214), "
+            "which roads are closed, which cameras breach the SLA, "
+            "which docks are empty, which lines are disrupted, "
             "the corridor at 14:05, pending approvals, the audit tail, "
             "or approve/reject an action id."
         ),
     }
+
+
+def _watch(lowered: str) -> tuple[str, dict[str, Any], float] | None:
+    if any(phrase in lowered for phrase in (
+        "which roads are closed",
+        "roads are closed",
+        "no camera",
+        "dead cameras",
+    )):
+        return ("city_road_watch", {}, 90.0)
+    if any(phrase in lowered for phrase in (
+        "which cameras breach",
+        "breach the sla",
+        "fleet freshness",
+    )):
+        return ("city_fleet_freshness", {}, 90.0)
+    if any(phrase in lowered for phrase in (
+        "which docks are empty",
+        "docks are empty",
+        "which lines are disrupted",
+        "lines are disrupted",
+    )):
+        return ("city_mobility_watch", {}, 90.0)
+    return None
 
 
 def _line_id(lowered: str) -> str | None:
@@ -152,6 +181,67 @@ def render(tool: str, payload: dict[str, Any]) -> dict[str, Any]:
             "answer": f"{name} ({payload.get('line_id')}) is {status}, {disrupted}.{extra}",
             "line_id": payload.get("line_id"),
             "status": status,
+            "payload": payload,
+        }
+    if tool == "city_road_watch":
+        blind = ", ".join(str(row.get("road") or "unnamed") for row in payload.get("blind") or []) or "none"
+        watched = []
+        for row in payload.get("on_dead_camera") or []:
+            camera = row.get("camera") or {}
+            watched.append(
+                f"{row.get('road') or 'unnamed'} ({camera.get('common_name')} {camera.get('freshness')})"
+            )
+        clusters = ", ".join(
+            f"{row.get('road')} ({row.get('count')})" for row in payload.get("dead_clusters") or []
+        ) or "none"
+        cause = f" Weather cause: {payload['cause']}." if payload.get("cause") else ""
+        return {
+            "ok": True,
+            "tool": tool,
+            "answer": (
+                f"Blind roads: {blind}. "
+                f"On a dead camera: {', '.join(watched) or 'none'}. "
+                f"Dead clusters: {clusters}.{cause}"
+            ),
+            "payload": payload,
+        }
+    if tool == "city_fleet_freshness":
+        evidence = str(payload.get("evidence") or "")
+        worst = ", ".join(
+            f"{row.get('common_name')} {row.get('freshness')}" for row in payload.get("worst") or []
+        ) or "none"
+        pct = payload.get("fleet_fresh_pct")
+        share = f"{round(float(pct) * 100)}% fresh" if isinstance(pct, (int, float)) else "no cameras"
+        return {
+            "ok": True,
+            "tool": tool,
+            "answer": (
+                f"{payload.get('sla_breach_count')} of {payload.get('total')} cameras breach "
+                f"the freshness SLA ({share}). Worst: {worst}. {evidence}"
+            ),
+            "sla_breach_count": payload.get("sla_breach_count"),
+            "fleet_fresh_pct": pct,
+            "ossieModel": payload.get("ossieModel"),
+            "evidence": evidence,
+            "citesOssie": "Ossie" in evidence and bool(payload.get("ossieModel")),
+            "payload": payload,
+        }
+    if tool == "city_mobility_watch":
+        empty = ", ".join(
+            f"{row.get('common_name')} ({row.get('bikes')}/{row.get('total_docks')})"
+            for row in payload.get("empty_docks") or []
+        ) or "none"
+        rail = ", ".join(
+            f"{row.get('line_name')} is {row.get('status')}" for row in payload.get("rail") or []
+        ) or "none"
+        return {
+            "ok": True,
+            "tool": tool,
+            "answer": (
+                f"{payload.get('extreme_dock_count')} docks at an extreme. Empty: {empty}. "
+                f"Rail: {rail}. {payload.get('bus_special_count')} bus routes on special service."
+            ),
+            "extreme_dock_count": payload.get("extreme_dock_count"),
             "payload": payload,
         }
     if tool == "city_dock_state":

@@ -593,9 +593,15 @@ schemas + governance beat are incremental).
 A keyless host on `:8093/ask` is the pull side of the hybrid agent model. It
 does not talk to Fluss or Iceberg itself. Each question maps to one MCP tool.
 Camera answers cite freshness and the Ossie SLA. A rail line name, `line <id>`,
-or `bus <route>` calls `city_transit_state`. `approve` / `reject` plus an
-action id calls `agent_decide`, so the write still lands on `agent.control`
-and `agent.audit`.
+or `bus <route>` calls `city_transit_state`. Three read-only scans sit on the
+same lookup sidecar. `city_road_watch` names closures with no camera within
+750 m, closures on a dead or stale camera, and roads with two or more dead
+cameras. `city_fleet_freshness` counts `sla_breach_count` and `fleet_fresh_pct`
+from `streamhouse_city` and names the five oldest cameras. `city_mobility_watch`
+lists empty and full docks, disrupted rail lines, and a short bus-diversion
+count. The console ROAD WATCH button calls `city_road_watch`. `approve` /
+`reject` plus an action id calls `agent_decide`, so the write still lands on
+`agent.control` and `agent.audit`.
 
 ```bash
 ./tools/ask-city.sh "What is the freshness of JamCams_00001.01403?"

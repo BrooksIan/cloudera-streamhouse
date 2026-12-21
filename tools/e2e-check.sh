@@ -344,6 +344,43 @@ print("  transit", d.get("line_id"), d.get("status"))'
     step "Pull agent answered a transit line from Fluss"
   fi
 
+  curl -sf --max-time 90 http://localhost:8093/ask \
+    -H 'Content-Type: application/json' \
+    -d '{"question":"Which roads are closed with no camera?"}' | python3 -c '
+import json,sys
+d=json.load(sys.stdin)
+assert d.get("ok") is True, d
+assert d.get("tool")=="city_road_watch", d
+payload=d.get("payload") or {}
+assert "blind" in payload and "on_dead_camera" in payload and "dead_clusters" in payload, d
+print("  roads", len(payload.get("blind") or []), len(payload.get("on_dead_camera") or []), len(payload.get("dead_clusters") or []))'
+  step "Pull agent named closures with no camera"
+
+  curl -sf --max-time 90 http://localhost:8093/ask \
+    -H 'Content-Type: application/json' \
+    -d '{"question":"Which cameras breach the SLA?"}' | python3 -c '
+import json,sys
+d=json.load(sys.stdin)
+assert d.get("ok") is True, d
+assert d.get("tool")=="city_fleet_freshness", d
+assert d.get("citesOssie") is True, d
+assert isinstance(d.get("sla_breach_count"), int), d
+print("  fleet", d.get("sla_breach_count"), d.get("fleet_fresh_pct"))'
+  step "Pull agent counted fleet freshness against Ossie"
+
+  curl -sf --max-time 90 http://localhost:8093/ask \
+    -H 'Content-Type: application/json' \
+    -d '{"question":"Which lines are disrupted?"}' | python3 -c '
+import json,sys
+d=json.load(sys.stdin)
+assert d.get("ok") is True, d
+assert d.get("tool")=="city_mobility_watch", d
+payload=d.get("payload") or {}
+assert isinstance(payload.get("extreme_dock_count"), int), d
+assert isinstance(payload.get("rail"), list), d
+print("  mobility", payload.get("extreme_dock_count"), len(payload.get("rail") or []))'
+  step "Pull agent listed empty docks and disrupted rail"
+
   curl -sf --max-time 380 http://localhost:8093/ask \
     -H 'Content-Type: application/json' \
     -d "{\"question\":\"Replay yesterday's freshness of $mcp_cam\"}" | python3 -c '

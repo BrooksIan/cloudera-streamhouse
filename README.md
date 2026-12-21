@@ -62,6 +62,8 @@ cam=$(curl -s http://localhost:8200/api/state | python3 -c 'import json,sys; pri
 ./tools/mcp-call.sh city_camera_state "{\"camera_id\":\"$cam\"}"
 ./tools/ask-city.sh "What is the freshness of $cam?"
 ./tools/ask-city.sh "What is the status of the bakerloo line?"
+./tools/ask-city.sh "Which roads are closed with no camera?"
+./tools/ask-city.sh "Which cameras breach the SLA?"
 ./tools/ask-city.sh "Replay yesterday's freshness of $cam"
 ```
 

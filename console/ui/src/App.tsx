@@ -18,7 +18,8 @@ import { TrainDetail } from "./components/TrainDetail";
 import { FreshnessStrip } from "./components/FreshnessStrip";
 import { AgentFeed } from "./components/AgentFeed";
 import { HistoryPanel } from "./components/HistoryPanel";
-import { useConsoleState } from "./api";
+import { RoadWatch } from "./components/RoadWatch";
+import { askRoadWatch, useConsoleState, type RoadWatchReport } from "./api";
 
 /** Max pulsing rings on the map: the N most-stale pending breaches. */
 const MAP_PENDING_CAP = 25;
@@ -40,6 +41,9 @@ export function App() {
   // Static rail route geometry, fetched once — never rides the SSE snapshot.
   const [railLines, setRailLines] = useState<RailLine[]>([]);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [roadWatchOpen, setRoadWatchOpen] = useState(false);
+  const [roadWatchLoading, setRoadWatchLoading] = useState(false);
+  const [roadWatch, setRoadWatch] = useState<RoadWatchReport | null>(null);
   const [semanticsOpen, setSemanticsOpen] = useState(false);
   const [semantics, setSemantics] = useState<OssieSemantics | null>(null);
   useEffect(() => {
@@ -299,6 +303,28 @@ export function App() {
         </button>
         <span className="live">{snapshot ? "● LIVE" : "○ connecting…"}</span>
         <button
+          className={`history-toggle ${roadWatchOpen ? "active" : ""}`}
+          onClick={() => {
+            if (roadWatchOpen) {
+              setRoadWatchOpen(false);
+              return;
+            }
+            setRoadWatchOpen(true);
+            setRoadWatchLoading(true);
+            setRoadWatch(null);
+            void askRoadWatch()
+              .then((report) => setRoadWatch(report))
+              .catch((error: unknown) => setRoadWatch({
+                ok: false,
+                error: String(error).slice(0, 160),
+              }))
+              .finally(() => setRoadWatchLoading(false));
+          }}
+          title="Closures with no camera, closures on a dead camera, and dead-camera clusters"
+        >
+          ROAD WATCH
+        </button>
+        <button
           className={`history-toggle ${historyOpen ? "active" : ""}`}
           onClick={() => setHistoryOpen((open) => !open)}
           title="Iceberg history: corridor post-mortem and approval audit"
@@ -306,6 +332,7 @@ export function App() {
           HISTORY
         </button>
       </header>
+      {roadWatchOpen && <RoadWatch loading={roadWatchLoading} report={roadWatch} />}
       {semanticsOpen && (
         <aside className="semantics-banner">
           <strong>Governed semantics</strong>

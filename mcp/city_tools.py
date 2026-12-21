@@ -35,13 +35,17 @@ HttpGet = Callable[[str, float], dict[str, Any]]
 HttpPost = Callable[[str, dict[str, Any], float], dict[str, Any]]
 
 
-def _replay_module():
-    """Host tests live beside agent/; the MCP image copies replay.py onto /app."""
+def _agent_module(name: str):
+    """Host tests live beside agent/; the MCP image copies those modules onto /app."""
     try:
-        return importlib.import_module("replay")
+        return importlib.import_module(name)
     except ModuleNotFoundError:
         sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "agent"))
-        return importlib.import_module("replay")
+        return importlib.import_module(name)
+
+
+def _replay_module():
+    return _agent_module("replay")
 
 
 def lookup_base() -> str:
@@ -445,6 +449,292 @@ def agent_audit_tail(n: int = 20, getter: HttpGet = http_get) -> dict[str, Any]:
     }
 
 
+SCAN_TIMEOUT_S = 45.0
+WATCH_CAP = 5
+NOTABLE_SEVERITY = {"Moderate", "Severe", "Serious", "High"}
+
+
+def _flag(value: Any) -> bool:
+    if isinstance(value, str):
+        return value.strip().lower() in {"true", "1", "yes"}
+    return bool(value)
+
+
+def _num(value: Any) -> int | None:
+    if isinstance(value, bool) or value is None or value == "":
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _table_rows(
+    name: str,
+    getter: HttpGet,
+    timeout_s: float = SCAN_TIMEOUT_S,
+) -> tuple[list[dict[str, Any]] | None, str | None]:
+    payload = getter(f"{lookup_base()}/tables/{name}", timeout_s)
+    if payload.get("ok") is False or payload.get("status") in (404, 503):
+        return None, str(payload.get("error") or payload.get("detail") or f"{name} scan failed")
+    rows = payload.get("rows")
+    if rows is None and isinstance(payload.get("cameras"), list):
+        rows = payload["cameras"]
+    if not isinstance(rows, list):
+        return None, f"{name} scan returned no rows"
+    return [row for row in rows if isinstance(row, dict)], None
+
+
+def _road_head(name: Any) -> str:
+    return str(name or "").split("/")[0].strip()
+
+
+def _notable(row: dict[str, Any]) -> bool:
+    return (
+        str(row.get("severity") or "") in NOTABLE_SEVERITY
+        or str(row.get("level_of_interest") or "") == "High"
+        or _flag(row.get("has_closures"))
+    )
+
+
+def _camera_brief(camera: dict[str, Any], view: dict[str, Any], distance_m: int | None = None) -> dict[str, Any]:
+    brief = {
+        "camera_id": camera.get("camera_id"),
+        "common_name": camera.get("common_name"),
+        "freshness": view["freshness"],
+        "ageMs": view["ageMs"],
+    }
+    if distance_m is not None:
+        brief["distance_m"] = distance_m
+    return brief
+
+
+def _disruption_brief(row: dict[str, Any], camera: dict[str, Any] | None = None) -> dict[str, Any]:
+    brief = {
+        "disruption_id": row.get("disruption_id"),
+        "road": row.get("road"),
+        "category": row.get("category"),
+        "severity": row.get("severity"),
+        "level_of_interest": row.get("level_of_interest"),
+        "has_closures": _flag(row.get("has_closures")),
+        "comments": str(row.get("comments") or "")[:180],
+    }
+    if camera is not None:
+        brief["camera"] = camera
+    return brief
+
+
+def _cameras_within(
+    disruption: dict[str, Any],
+    cameras: list[dict[str, Any]],
+    radius_m: float,
+) -> list[tuple[int, dict[str, Any]]]:
+    dlat, dlon = disruption.get("lat"), disruption.get("lon")
+    if dlat is None or dlon is None:
+        return []
+    fusion = _agent_module("fusion")
+    hits: list[tuple[int, dict[str, Any]]] = []
+    for camera in cameras:
+        lat, lon = camera.get("lat"), camera.get("lon")
+        if lat is None or lon is None:
+            continue
+        try:
+            distance = fusion.haversine_m(float(lat), float(lon), float(dlat), float(dlon))
+        except (TypeError, ValueError):
+            continue
+        if distance <= radius_m:
+            hits.append((round(distance), camera))
+    hits.sort(key=lambda item: item[0])
+    return hits
+
+
+def city_road_watch(
+    getter: HttpGet = http_get,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """Closures with no camera, closures on a dead camera, and dead-camera clusters."""
+    cameras, camera_error = _table_rows("cameras", getter)
+    disruptions, disruption_error = _table_rows("disruptions", getter)
+    if cameras is None or disruptions is None:
+        return {
+            "ok": False,
+            "error": camera_error or disruption_error or "road watch scan failed",
+            "source": "fluss",
+        }
+    fusion = _agent_module("fusion")
+    radius = fusion.CORRELATION_RADIUS_M
+    views = {id(camera): freshness_for(camera, now) for camera in cameras}
+    blind: list[dict[str, Any]] = []
+    on_dead: list[dict[str, Any]] = []
+    for disruption in disruptions:
+        if not _flag(disruption.get("active")):
+            continue
+        if disruption.get("lat") is None or disruption.get("lon") is None:
+            continue
+        nearby = _cameras_within(disruption, cameras, radius)
+        breached = [
+            (distance, camera)
+            for distance, camera in nearby
+            if views[id(camera)]["freshness"] in ("dead", "stale")
+        ]
+        if not nearby:
+            blind.append(_disruption_brief(disruption))
+        elif breached:
+            distance, camera = breached[0]
+            on_dead.append(_disruption_brief(
+                disruption,
+                _camera_brief(camera, views[id(camera)], distance),
+            ))
+
+    def rank(row: dict[str, Any]) -> tuple[int, str]:
+        return (0 if _notable(row) else 1, str(row.get("road") or ""))
+
+    blind.sort(key=rank)
+    on_dead.sort(key=rank)
+    clusters: dict[str, dict[str, Any]] = {}
+    for camera in cameras:
+        view = views[id(camera)]
+        if view["freshness"] != "dead":
+            continue
+        head = _road_head(camera.get("common_name"))
+        if not head:
+            continue
+        key = head.casefold()
+        bucket = clusters.setdefault(key, {"road": head, "count": 0, "cameras": []})
+        bucket["count"] += 1
+        if len(bucket["cameras"]) < WATCH_CAP:
+            bucket["cameras"].append(_camera_brief(camera, view))
+    dead_clusters = [bucket for bucket in clusters.values() if bucket["count"] >= 2]
+    dead_clusters.sort(key=lambda bucket: (-bucket["count"], bucket["road"]))
+    weather_rows, _weather_error = _table_rows("weather", getter)
+    air_rows, _air_error = _table_rows("air", getter)
+    cause = fusion.adverse_weather(weather_rows[0] if weather_rows else None)
+    payload: dict[str, Any] = {
+        "ok": True,
+        "source": "fluss",
+        "radius_m": radius,
+        "blind": blind[:WATCH_CAP],
+        "on_dead_camera": on_dead[:WATCH_CAP],
+        "dead_clusters": dead_clusters[:WATCH_CAP],
+        "blind_count": len(blind),
+        "on_dead_camera_count": len(on_dead),
+        "dead_cluster_count": len(dead_clusters),
+    }
+    if cause:
+        payload["cause"] = cause
+        if air_rows:
+            payload["air_band"] = air_rows[0].get("forecast_band")
+    return payload
+
+
+def city_fleet_freshness(
+    getter: HttpGet = http_get,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """Fleet counts against the Ossie freshness SLA, plus the oldest cameras."""
+    cameras, error = _table_rows("cameras", getter)
+    if cameras is None:
+        return {"ok": False, "error": error or "camera scan failed", "source": "fluss"}
+    scored = []
+    for camera in cameras:
+        view = freshness_for(camera, now)
+        scored.append((camera, view))
+    total = len(scored)
+    fresh = sum(1 for _camera, view in scored if view["freshness"] == "fresh")
+    stale = sum(1 for _camera, view in scored if view["freshness"] == "stale")
+    dead = sum(1 for _camera, view in scored if view["freshness"] == "dead")
+    sla = ossie_sla()
+    worst = sorted(scored, key=lambda item: (item[1]["ageMs"] is None, -(item[1]["ageMs"] or 0)))
+    return {
+        "ok": True,
+        "source": "fluss",
+        "total": total,
+        "fresh": fresh,
+        "stale": stale,
+        "dead": dead,
+        "sla_breach_count": stale + dead,
+        "fleet_fresh_pct": round(fresh / total, 4) if total else None,
+        "freshnessSlaMs": sla["freshnessSlaMs"],
+        "staleFactor": sla["staleFactor"],
+        "ossieModel": sla["ossieModel"],
+        "evidence": (
+            f"sla_breach_count={stale + dead} fleet_fresh_pct="
+            f"{(round(fresh / total, 4) if total else 0)} "
+            f"SLA fresh≤{int(sla['freshnessSlaMs'])}ms from Ossie {sla['ossieModel']}"
+        ),
+        "worst": [_camera_brief(camera, view) for camera, view in worst[:WATCH_CAP]],
+    }
+
+
+def city_mobility_watch(getter: HttpGet = http_get) -> dict[str, Any]:
+    """Empty and full docks, disrupted rail, and a short bus-diversion summary."""
+    docks, dock_error = _table_rows("docks", getter)
+    transit, transit_error = _table_rows("transit", getter)
+    if docks is None or transit is None:
+        return {
+            "ok": False,
+            "error": dock_error or transit_error or "mobility scan failed",
+            "source": "fluss",
+        }
+    empty = []
+    full = []
+    for dock in docks:
+        bikes = _num(dock.get("bikes"))
+        spaces = _num(dock.get("empty_docks"))
+        if bikes == 0:
+            empty.append(dock)
+        elif spaces == 0 and bikes is not None:
+            full.append(dock)
+    empty.sort(key=lambda dock: -(_num(dock.get("total_docks")) or 0))
+    full.sort(key=lambda dock: -(_num(dock.get("bikes")) or 0))
+
+    def dock_brief(dock: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "dock_id": dock.get("dock_id"),
+            "common_name": dock.get("common_name"),
+            "bikes": _num(dock.get("bikes")),
+            "empty_docks": _num(dock.get("empty_docks")),
+            "total_docks": _num(dock.get("total_docks")),
+        }
+
+    rail = []
+    bus_reasons: dict[str, int] = {}
+    bus_count = 0
+    for line in transit:
+        disrupted = _flag(line.get("disrupted")) or (
+            str(line.get("status") or "") not in {"", "Good Service"}
+        )
+        if not disrupted:
+            continue
+        if str(line.get("mode") or "") == "bus":
+            bus_count += 1
+            head = str(line.get("reason") or "").strip().replace("\n", " ")[:90]
+            if head:
+                bus_reasons[head] = bus_reasons.get(head, 0) + 1
+            continue
+        rail.append({
+            "line_id": line.get("line_id"),
+            "line_name": line.get("line_name") or line.get("line_id"),
+            "mode": line.get("mode"),
+            "status": line.get("status"),
+            "reason": str(line.get("reason") or "")[:180],
+        })
+    bus_heads = [
+        {"reason": reason, "count": count}
+        for reason, count in sorted(bus_reasons.items(), key=lambda item: (-item[1], item[0]))[:3]
+    ]
+    return {
+        "ok": True,
+        "source": "fluss",
+        "extreme_dock_count": len(empty) + len(full),
+        "empty_docks": [dock_brief(dock) for dock in empty[:WATCH_CAP]],
+        "full_docks": [dock_brief(dock) for dock in full[:WATCH_CAP]],
+        "rail": rail,
+        "bus_special_count": bus_count,
+        "bus_reasons": bus_heads,
+    }
+
+
 TOOL_SPECS: list[dict[str, Any]] = [
     {
         "name": "city_camera_state",
@@ -501,6 +791,31 @@ TOOL_SPECS: list[dict[str, Any]] = [
             },
             "required": ["line_id"],
         },
+    },
+    {
+        "name": "city_road_watch",
+        "description": (
+            "Scan current disruptions and cameras. Returns closures with no "
+            "camera within 750 m, closures on a dead or stale camera, and "
+            "roads where two or more cameras are dead."
+        ),
+        "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "city_fleet_freshness",
+        "description": (
+            "Count cameras against the Ossie freshness SLA and name the oldest "
+            "cameras. Read-only."
+        ),
+        "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "city_mobility_watch",
+        "description": (
+            "Scan docks and transit. Returns empty and full docks, disrupted "
+            "rail lines, and a short count of bus special services."
+        ),
+        "inputSchema": {"type": "object", "properties": {}},
     },
     {
         "name": "city_corridor_history",
@@ -595,6 +910,12 @@ def _dispatch(name: str, args: dict[str, Any]) -> dict[str, Any]:
         return city_dock_state(str(args.get("dock_id") or ""))
     if name == "city_transit_state":
         return city_transit_state(str(args.get("line_id") or ""))
+    if name == "city_road_watch":
+        return city_road_watch()
+    if name == "city_fleet_freshness":
+        return city_fleet_freshness()
+    if name == "city_mobility_watch":
+        return city_mobility_watch()
     if name == "city_corridor_history":
         return city_corridor_history(
             str(args.get("segment_id") or ""),

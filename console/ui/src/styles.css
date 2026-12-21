@@ -48,6 +48,7 @@ body {
   color: var(--text);
 }
 .semantics-banner p { margin: 6px 0 0; color: var(--text-dim); }
+.road-watch { width: 100%; }
 .semantics-metrics { font-size: 11px; }
 .header .live { color: var(--fresh); }
 

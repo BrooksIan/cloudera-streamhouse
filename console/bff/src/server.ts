@@ -573,6 +573,40 @@ app.get("/api/camera-ask/:id", async (req, res) => {
   }
 });
 
+/** Read-only road watch. Proxies MCP city_road_watch so the board can state
+ *  closures with no camera, closures on a dead camera, and dead-camera clusters.
+ *  It does not approve or inject anything. */
+app.get("/api/road-watch", async (_req, res) => {
+  if (!MCP_URL) {
+    return res.status(503).json({ error: "MCP city tools are not enabled" });
+  }
+  try {
+    const upstream = await fetch(MCP_URL, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json, text/event-stream",
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: { name: "city_road_watch", arguments: {} },
+      }),
+      signal: AbortSignal.timeout(90_000),
+    });
+    const reply = await upstream.json() as {
+      result?: { content?: { text?: string }[] };
+    };
+    const text = reply.result?.content?.[0]?.text;
+    if (!text) return res.status(502).json({ error: "MCP returned no tool result" });
+    const payload = JSON.parse(text) as { ok?: boolean };
+    res.status(payload.ok === false ? 422 : 200).json(payload);
+  } catch (error) {
+    res.status(502).json({ error: `road watch failed: ${String(error).slice(0, 160)}` });
+  }
+});
+
 app.get("/api/state", (_req, res) => {
   res.json(snapshot());
 });

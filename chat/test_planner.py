@@ -94,6 +94,48 @@ class Plan(unittest.TestCase):
         self.assertEqual(caller.seen[1]["line_id"], "214")
         self.assertIn("Good Service", result["answer"])
 
+    def test_road_fleet_and_mobility_questions(self):
+        caller = fake_caller({
+            "ok": True,
+            "blind": [{"road": "Westbury Avenue"}],
+            "on_dead_camera": [{
+                "road": "Putney High Street",
+                "camera": {"common_name": "Putney High St/Lwr Richmond Rd", "freshness": "dead"},
+            }],
+            "dead_clusters": [{"road": "Commercial Rd", "count": 4}],
+        })
+        result = planner.ask("Which roads are closed with no camera?", caller=caller)
+        self.assertEqual(caller.seen[0], "city_road_watch")
+        self.assertIn("Westbury Avenue", result["answer"])
+        self.assertIn("Commercial Rd", result["answer"])
+
+        caller = fake_caller({
+            "ok": True,
+            "total": 889,
+            "sla_breach_count": 120,
+            "fleet_fresh_pct": 0.865,
+            "ossieModel": "streamhouse_city",
+            "evidence": "SLA fresh≤600000ms from Ossie streamhouse_city",
+            "worst": [{"common_name": "Burdett Rd", "freshness": "dead"}],
+        })
+        result = planner.ask("Which cameras breach the SLA right now?", caller=caller)
+        self.assertEqual(caller.seen[0], "city_fleet_freshness")
+        self.assertTrue(result["citesOssie"])
+        self.assertIn("120", result["answer"])
+
+        caller = fake_caller({
+            "ok": True,
+            "extreme_dock_count": 40,
+            "empty_docks": [{"common_name": "Waterloo Station 2", "bikes": 0, "total_docks": 55}],
+            "rail": [{"line_name": "Central", "status": "Minor Delays"}],
+            "bus_special_count": 95,
+        })
+        result = planner.ask("Which docks are empty?", caller=caller)
+        self.assertEqual(caller.seen[0], "city_mobility_watch")
+        self.assertIn("Waterloo Station 2", result["answer"])
+        result = planner.ask("Which lines are disrupted?", caller=caller)
+        self.assertEqual(caller.seen[0], "city_mobility_watch")
+
     def test_corridor_question(self):
         caller = fake_caller({
             "ok": True,

@@ -174,6 +174,127 @@ class HistoryAndHitl(unittest.TestCase):
         self.assertEqual(payload["count"], 3)
 
 
+class CityWatch(unittest.TestCase):
+    def test_road_watch_joins_blind_dead_and_clusters(self):
+        def getter(url, timeout_s=8.0):
+            if url.endswith("/tables/cameras"):
+                return {"ok": True, "rows": [
+                    {"camera_id": "JamCams_putney", "common_name": "Putney High St/Lwr Richmond Rd",
+                     "available": False, "lat": 51.5000, "lon": -0.1000,
+                     "capture_ts": NOW.isoformat()},
+                    {"camera_id": "JamCams_cr1", "common_name": "Commercial Rd/Dean Cross St",
+                     "available": False, "lat": 51.1000, "lon": -0.1000,
+                     "capture_ts": NOW.isoformat()},
+                    {"camera_id": "JamCams_cr2", "common_name": "Commercial Rd/Westport St",
+                     "available": False, "lat": 51.1010, "lon": -0.1000,
+                     "capture_ts": NOW.isoformat()},
+                    {"camera_id": "JamCams_fresh", "common_name": "Lee High Rd/Belmont Hill",
+                     "available": True, "lat": 51.3000, "lon": -0.1000,
+                     "capture_ts": NOW.isoformat()},
+                ]}
+            if url.endswith("/tables/disruptions"):
+                return {"ok": True, "rows": [
+                    {"disruption_id": "westbury", "road": "Westbury Avenue", "active": True,
+                     "severity": "Moderate", "level_of_interest": "High", "lat": 51.5500, "lon": -0.1000,
+                     "comments": "Road is closed due to Thames Water works."},
+                    {"disruption_id": "putney", "road": "Putney High Street", "active": True,
+                     "severity": "Moderate", "lat": 51.5020, "lon": -0.1000,
+                     "comments": "Lane restrictions."},
+                    {"disruption_id": "lee", "road": "Lee High Road", "active": True,
+                     "severity": "Moderate", "lat": 51.3005, "lon": -0.1000},
+                    {"disruption_id": "nocoords", "road": "Mystery Road", "active": True,
+                     "severity": "Severe"},
+                    {"disruption_id": "inactive", "road": "Closed Yesterday", "active": False,
+                     "severity": "Severe", "lat": 53.0, "lon": -0.1},
+                ]}
+            if url.endswith("/tables/weather"):
+                return {"ok": True, "rows": [{"precipitation_mm": 0, "wind_kph": 15}]}
+            if url.endswith("/tables/air"):
+                return {"ok": True, "rows": [{"forecast_band": "Low"}]}
+            return {"ok": False, "error": url}
+
+        report = city_tools.city_road_watch(getter=getter, now=NOW)
+        self.assertTrue(report["ok"])
+        self.assertEqual([row["disruption_id"] for row in report["blind"]], ["westbury"])
+        self.assertEqual(report["on_dead_camera"][0]["disruption_id"], "putney")
+        self.assertEqual(report["on_dead_camera"][0]["camera"]["freshness"], "dead")
+        self.assertNotIn("lee", [row["disruption_id"] for row in report["on_dead_camera"]])
+        self.assertEqual(report["dead_clusters"][0]["road"], "Commercial Rd")
+        self.assertEqual(report["dead_clusters"][0]["count"], 2)
+        self.assertNotIn("cause", report)
+
+    def test_heavy_rain_is_attached_as_a_cause(self):
+        def getter(url, timeout_s=8.0):
+            if url.endswith("/tables/cameras"):
+                return {"ok": True, "rows": []}
+            if url.endswith("/tables/disruptions"):
+                return {"ok": True, "rows": []}
+            if url.endswith("/tables/weather"):
+                return {"ok": True, "rows": [{"precipitation_mm": 2.0, "wind_kph": 10}]}
+            if url.endswith("/tables/air"):
+                return {"ok": True, "rows": [{"forecast_band": "High"}]}
+            return {"ok": False, "error": url}
+
+        report = city_tools.city_road_watch(getter=getter, now=NOW)
+        self.assertEqual(report["cause"], "heavy rain")
+        self.assertEqual(report["air_band"], "High")
+
+    def test_fleet_counts_follow_the_ossie_sla(self):
+        def getter(url, timeout_s=8.0):
+            return {"ok": True, "rows": [
+                {"camera_id": "JamCams_fresh", "common_name": "Fresh Rd", "available": True,
+                 "capture_ts": (NOW - timedelta(minutes=2)).isoformat()},
+                {"camera_id": "JamCams_stale", "common_name": "Stale Rd", "available": True,
+                 "capture_ts": (NOW - timedelta(minutes=12)).isoformat()},
+                {"camera_id": "JamCams_dead", "common_name": "Dead Rd", "available": False,
+                 "capture_ts": (NOW - timedelta(minutes=1)).isoformat()},
+            ]}
+
+        with mock.patch.dict(os.environ, {"FRESHNESS_SLA_MS": "600000"}, clear=False):
+            report = city_tools.city_fleet_freshness(getter=getter, now=NOW)
+        self.assertEqual(report["total"], 3)
+        self.assertEqual(report["fresh"], 1)
+        self.assertEqual(report["stale"], 1)
+        self.assertEqual(report["dead"], 1)
+        self.assertEqual(report["sla_breach_count"], 2)
+        self.assertEqual(report["fleet_fresh_pct"], 0.3333)
+        self.assertEqual(report["ossieModel"], "streamhouse_city")
+        self.assertIn("Ossie", report["evidence"])
+        self.assertEqual(report["worst"][0]["camera_id"], "JamCams_stale")
+
+    def test_mobility_watch_lists_extremes_and_rail(self):
+        def getter(url, timeout_s=8.0):
+            if url.endswith("/tables/docks"):
+                return {"ok": True, "rows": [
+                    {"dock_id": "BikePoints_361", "common_name": "Waterloo Station 2",
+                     "bikes": 0, "empty_docks": 55, "total_docks": 55},
+                    {"dock_id": "BikePoints_494", "common_name": "South Quay East",
+                     "bikes": 34, "empty_docks": 0, "total_docks": 34},
+                    {"dock_id": "BikePoints_1", "common_name": "Quiet Dock",
+                     "bikes": 4, "empty_docks": 6, "total_docks": 10},
+                ]}
+            if url.endswith("/tables/transit"):
+                return {"ok": True, "rows": [
+                    {"line_id": "central", "line_name": "Central", "mode": "tube",
+                     "status": "Minor Delays", "disrupted": True,
+                     "reason": "Central Line: Minor delays due to train cancellations."},
+                    {"line_id": "bakerloo", "line_name": "Bakerloo", "mode": "tube",
+                     "status": "Good Service", "disrupted": False},
+                    {"line_id": "123", "line_name": "123", "mode": "bus",
+                     "status": "Special Service", "disrupted": True,
+                     "reason": "WESTBURY AVENUE, N22: routes on diversion"},
+                ]}
+            return {"ok": False, "error": url}
+
+        report = city_tools.city_mobility_watch(getter=getter)
+        self.assertEqual(report["extreme_dock_count"], 2)
+        self.assertEqual(report["empty_docks"][0]["dock_id"], "BikePoints_361")
+        self.assertEqual(report["full_docks"][0]["bikes"], 34)
+        self.assertEqual(report["rail"][0]["line_id"], "central")
+        self.assertEqual(report["bus_special_count"], 1)
+        self.assertIn("WESTBURY", report["bus_reasons"][0]["reason"])
+
+
 class ToolDispatch(unittest.TestCase):
     def test_listed_tools_match_design(self):
         names = [spec["name"] for spec in city_tools.TOOL_SPECS]
@@ -182,6 +303,9 @@ class ToolDispatch(unittest.TestCase):
             "city_camera_replay",
             "city_dock_state",
             "city_transit_state",
+            "city_road_watch",
+            "city_fleet_freshness",
+            "city_mobility_watch",
             "city_corridor_history",
             "agent_pending_actions",
             "agent_decide",
