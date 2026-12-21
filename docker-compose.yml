@@ -316,6 +316,27 @@ services:
       timeout: 5s
       retries: 8
 
+  # Pull agent: keyless questions over the MCP city tools. Writes still go
+  # through agent_decide and the HITL gate.
+  chat:
+    build:
+      context: .
+      dockerfile: chat/Dockerfile
+    profiles: ["fluss"]
+    ports:
+      - "8093:8093"
+    depends_on:
+      mcp:
+        condition: service_started
+    environment:
+      PORT: "8093"
+      MCP_URL: "http://mcp:8092/mcp"
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8093/health', timeout=5)"]
+      interval: 10s
+      timeout: 5s
+      retries: 8
+
   # ---------------------------------------------------------------- Console
   bff:
     build: ./console

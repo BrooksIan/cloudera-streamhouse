@@ -585,3 +585,17 @@ ask any MCP-connected agent about camera X.
 
 **Effort:** ~1 day after Phase 2 (the sidecar exists; MCP framing + tool
 schemas + governance beat are incremental).
+
+### 10.9 Pull / chat agent
+
+**Status:** Implemented
+
+A keyless host on `:8093/ask` is the pull side of the hybrid agent model. It
+does not talk to Fluss or Iceberg itself. Each question maps to one MCP tool.
+Camera answers cite freshness and the Ossie SLA. `approve` / `reject` plus an
+action id calls `agent_decide`, so the write still lands on `agent.control`
+and `agent.audit`.
+
+```bash
+./tools/ask-city.sh "What is the freshness of JamCams_00001.01403?"
+```

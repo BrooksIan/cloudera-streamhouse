@@ -51,7 +51,7 @@ docker compose up -d          # kafka + flink + ingest + agent + console
 open http://localhost:8200    # city current-state board
 ```
 
-Fluss current-state tier (Phase 2), Flink Agents (Phase 2.5), Iceberg history (Phase 3), the console History panel (Phase 4), the Apache Ossie semantic layer, and the project MCP server: dual-write current state to Fluss, serve the console from lookups, run camera recommendations through a ReAct job whose tools are those lookups, append observations / corridor verdicts / HITL audit into Iceberg on MinIO, govern freshness SLA plus agent `ai_context` in `semantics/city-semantics.ossie.yaml`, and expose the city as MCP tools on `:8092/mcp`. Kafka remains the rollback path (`CAMERA_STATE_SOURCE=kafka`). `AGENT_RUNTIME=framework` keeps the pre-Agents wrapper. Iceberg consumes history; the live console still reads Fluss. Open **HISTORY** on the board to run the corridor post-mortem and approval-audit beats from Flink SQL. Click the **SLA** clock to show the governed Ossie definition the agent and console share. Any MCP host can call `city_camera_state` and cite the same SLA; `agent_decide` still goes through the HITL gate.
+Fluss current-state tier (Phase 2), Flink Agents (Phase 2.5), Iceberg history (Phase 3), the console History panel (Phase 4), the Apache Ossie semantic layer, and the project MCP server: dual-write current state to Fluss, serve the console from lookups, run camera recommendations through a ReAct job whose tools are those lookups, append observations / corridor verdicts / HITL audit into Iceberg on MinIO, govern freshness SLA plus agent `ai_context` in `semantics/city-semantics.ossie.yaml`, and expose the city as MCP tools on `:8092/mcp`. Kafka remains the rollback path (`CAMERA_STATE_SOURCE=kafka`). `AGENT_RUNTIME=framework` keeps the pre-Agents wrapper. Iceberg consumes history; the live console still reads Fluss. Open **HISTORY** on the board to run the corridor post-mortem and approval-audit beats from Flink SQL. Click the **SLA** clock to show the governed Ossie definition the agent and console share. Any MCP host can call `city_camera_state` and cite the same SLA; `agent_decide` still goes through the HITL gate. The pull agent on `:8093/ask` is a keyless host over those same tools.
 
 ```bash
 FLUSS_SINK=1 CAMERA_STATE_SOURCE=fluss docker compose --profile fluss up -d --build
@@ -60,6 +60,7 @@ FLUSS_SINK=1 CAMERA_STATE_SOURCE=fluss docker compose --profile fluss up -d --bu
 ./tools/validate-ossie.sh       # Apache Ossie spec validator
 cam=$(curl -s http://localhost:8200/api/state | python3 -c 'import json,sys; print(json.load(sys.stdin)["cameras"][0]["camera_id"])')
 ./tools/mcp-call.sh city_camera_state "{\"camera_id\":\"$cam\"}"
+./tools/ask-city.sh "What is the freshness of $cam?"
 ```
 
 To exercise the agent loop: watch the **Agent Activity** panel for a `PENDING_APPROVAL` recommendation (e.g. a stale camera), click **Approve** or **Reject**, and see the decision flow through `agent.control` → executor → `agent.audit`. Then open **HISTORY** and run **Corridor post-mortem** (`Why was the corridor blocked at 14:05?`) and **Approval audit** (`Show every action the officer approved this week`). Click the **SLA** clock for the Ossie governance beat: the freshness threshold is the versioned `streamhouse_city` model, shared with the agent drafting prompt. For the MCP beat, point any MCP host at `http://localhost:8092/mcp` (or run `python mcp/server.py --stdio`) and ask about a camera: the tool returns live Fluss state plus Ossie freshness evidence. Approvals from that host still land on `agent.audit`.
@@ -107,6 +108,7 @@ flowchart LR
 | Flink SQL | Latest observation per entity → current-state topics |
 | Flink Agents watchdog | Freshness-SLA detector, ReAct Fluss lookups, Mistral-backed (or stub/rule) recommender, HITL gate, executor — 79 unit tests |
 | MCP city tools | Streamable HTTP on `:8092/mcp`: camera/dock/transit lookups, corridor history, pending actions, HITL decide, audit tail |
+| Pull agent | Keyless chat on `:8093/ask` over those MCP tools; camera answers cite the Ossie SLA |
 | Express BFF + React/MapLibre | Real-time board: map, entity cards, agent activity with approval buttons |
 
 On Cloudera, the same topology maps to Cloudera Flow Management (NiFi) for capture, Streams Messaging for transport, Streaming Analytics for transform, and Iceberg + Impala + SDX for serving and governance — see [docs/design.md §3–5](docs/design.md).
@@ -126,9 +128,10 @@ On Cloudera, the same topology maps to Cloudera Flow Management (NiFi) for captu
 | `iceberg/query/` | Flink SQL history sidecar for the console History panel |
 | `semantics/` | Apache Ossie city model: governed SLA, metrics, and agent `ai_context` |
 | `mcp/` | City MCP server: Fluss/Iceberg reads, HITL `agent_decide` write |
+| `chat/` | Keyless pull agent over the MCP city tools |
 | `agent/` | Watchdog agent: detector, Flink Agents ReAct tools, HITL gate, executor (+ Dockerfile, tests) |
 | `console/` | TypeScript console: React + MapLibre UI, Express BFF, shared types (+ Dockerfile) |
-| `tools/` | `e2e-check.sh` cold-start verification, `iceberg-timetravel.sh`, `validate-ossie.sh`, and `mcp-call.sh` |
+| `tools/` | `e2e-check.sh`, `iceberg-timetravel.sh`, `validate-ossie.sh`, `mcp-call.sh`, and `ask-city.sh` |
 | `docs/` | Extended design documentation (`design.md` — full architecture, Cloudera mapping, next-phase plan) |
 | `assets/` | Diagrams and screenshots |
 | `docker-compose.yml` | Full local stack: Kafka, Flink, ingest, agent, console |

@@ -302,6 +302,26 @@ assert payload.get("ok") is True, payload
 assert payload.get("count",0) >= 1, payload
 print("  audit", payload.get("count"))'
   step "MCP city tools: camera freshness, corridor 14:05, audit tail"
+
+  until curl -sf http://localhost:8093/health | python3 -c '
+import json,sys
+d=json.load(sys.stdin)
+exit(0 if d.get("ok") and d.get("role")=="pull-agent" else 1)' 2>/dev/null; do
+    timed_out && { echo "TIMEOUT waiting for pull agent"; exit 1; }
+    sleep 3
+  done
+  curl -sf http://localhost:8093/ask \
+    -H 'Content-Type: application/json' \
+    -d "{\"question\":\"What is the freshness of $mcp_cam?\"}" | python3 -c '
+import json,sys
+d=json.load(sys.stdin)
+assert d.get("ok") is True, d
+assert d.get("tool")=="city_camera_state", d
+assert d.get("citesOssie") is True, d
+assert d.get("freshness") in ("fresh","stale","dead"), d
+assert "Ossie" in (d.get("answer") or ""), d
+print("  pull", d.get("camera_id"), d.get("freshness"))'
+  step "Pull agent answered a camera question from MCP and cited Ossie"
 fi
 
 echo ""
