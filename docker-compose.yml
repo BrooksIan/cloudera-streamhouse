@@ -249,6 +249,40 @@ services:
       AWS_REGION: us-east-1
     restart: "no"
 
+  # Phase 4: Flink SQL over Iceberg for the console History panel.
+  iceberg-query:
+    image: streamhouse/flink-python:2.3
+    platform: linux/amd64
+    profiles: ["fluss"]
+    depends_on:
+      flink-python-build:
+        condition: service_completed_successfully
+      flink-lib-init:
+        condition: service_completed_successfully
+      flink-jobmanager:
+        condition: service_healthy
+      iceberg-catalog:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+      flink-iceberg-runner:
+        condition: service_completed_successfully
+    volumes:
+      - flink-lib:/opt/flink/lib
+      - ./iceberg/query:/query:ro
+    command: ["python3", "/query/server.py"]
+    environment:
+      FLINK_PROPERTIES: "rest.address: flink-jobmanager\nrest.port: 8081"
+      AWS_ACCESS_KEY_ID: minioadmin
+      AWS_SECRET_ACCESS_KEY: minioadmin
+      AWS_REGION: us-east-1
+      PORT: "8091"
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8091/health', timeout=5)"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
   # ---------------------------------------------------------------- Console
   bff:
     build: ./console
@@ -264,6 +298,7 @@ services:
       PORT: "8200"
       CAMERA_STATE_SOURCE: "${CAMERA_STATE_SOURCE:-kafka}"
       FLUSS_LOOKUP_URL: "${FLUSS_LOOKUP_URL:-http://fluss-lookup:8088}"
+      HISTORY_QUERY_URL: "${HISTORY_QUERY_URL:-http://iceberg-query:8091}"
 
   # ------------------------------------------------------ Fluss (phase 0+)
   # Current-state tier: PK tables with upserts + point lookups. Only starts

@@ -23,7 +23,10 @@ from fastapi import FastAPI, HTTPException
 BOOTSTRAP = os.environ.get("FLUSS_BOOTSTRAP", "fluss-coordinator:9123")
 DATABASE = os.environ.get("FLUSS_DATABASE", "fluss")
 PORT = int(os.environ.get("PORT", "8088"))
-SCAN_LIMIT = int(os.environ.get("FLUSS_SCAN_LIMIT", "10000"))
+# Per-bucket scan cap. The agent-action PK table grows past 10k keys on a
+# long-running demo; a low cap drops corridor / dock / route rows and the
+# console HITL feed never sees them.
+SCAN_LIMIT = int(os.environ.get("FLUSS_SCAN_LIMIT", "100000"))
 
 # Public scan names → (Fluss table, primary-key column).
 TABLES: dict[str, tuple[str, str]] = {
@@ -119,10 +122,14 @@ async def scan_table(name: str) -> list[dict[str, Any]]:
     for bucket_id in range(info.num_buckets):
         bucket = fluss.TableBucket(info.table_id, bucket_id)
         scanner = table.new_scan().limit(SCAN_LIMIT).create_bucket_batch_scanner(bucket)
-        batch = await scanner.next_batch()
-        for row in _batch_rows(batch):
-            if row.get(pk):
-                rows.append(_row_json(row))
+        while True:
+            batch = await scanner.next_batch()
+            chunk = _batch_rows(batch)
+            if not chunk:
+                break
+            for row in chunk:
+                if row.get(pk):
+                    rows.append(_row_json(row))
     return rows
 
 

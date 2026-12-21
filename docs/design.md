@@ -296,6 +296,7 @@ Phase 1 Fluss slice:
 FLUSS_SINK=1 CAMERA_STATE_SOURCE=fluss docker compose --profile fluss up -d --build
 ./tools/e2e-check.sh        # also asserts BFF restart preserves camera state
 ./tools/iceberg-timetravel.sh   # Phase 3: yesterday's corridor verdicts
+# Phase 4: open http://localhost:8200 → HISTORY → Corridor post-mortem / Approval audit
 ```
 
 Components:
@@ -342,13 +343,21 @@ SQL append job. Kafka observations, corridor verdicts, and HITL audit rows land
 in day-partitioned Iceberg tables on the warehouse. `tools/iceberg-timetravel.sh`
 queries yesterday's corridor verdicts. The live console still reads Fluss.
 
-Phase 4 (per §10.5): console History panel, governed chat agent (pull side), SDX/Ranger/Atlas story.
+### Phase 4 (implemented): console History panel
+
+`--profile fluss` also starts `iceberg-query`, a Flink SQL sidecar on the same
+cluster. The BFF proxies `/api/history/*` to that sidecar. The console History
+panel runs the two scripted beats without typing SQL: corridor post-mortem
+("Why was the corridor blocked at 14:05?") and approval audit ("Show every
+action the officer approved this week"). Camera and corridor 24 h queries use
+the same path. Iceberg still consumes history; the live board still reads Fluss.
+No Trino sidecar in this cut.
 
 ---
 
 ## 10. Next phase: Fluss current-state tier + Iceberg history tier
 
-**Status:** Phases 0–3 implemented · Phase 4 proposed · **Owner:** Ian Brooks · **Created:** December 2026
+**Status:** Phases 0–4 implemented · **Owner:** Ian Brooks · **Created:** December 2026
 
 ### 10.1 Motivation
 
@@ -413,9 +422,10 @@ iceberg_agent_audit          -- the immutable HITL trail, partitioned by day
   state tables, so a Fluss outage cannot take down the ingest path.
 - **New containers** — fluss-coordinator, fluss-tablet-server, MinIO (~+2 GB
   RAM local budget; single tablet server).
-- **Console** — new History panel: "this camera's state at 14:32" / "corridor
-  verdicts, last 24 h" via Flink SQL over Iceberg. No new query engine in the
-  first cut (Trino sidecar is a follow-up if needed).
+- **Console** — History panel: "this camera's state" / "corridor verdicts,
+  last 24 h" via Flink SQL over Iceberg, plus the corridor post-mortem and
+  approval-audit beats. No new query engine in the first cut (Trino sidecar
+  is a follow-up if needed).
 
 ### 10.4 Demo beats this unlocks
 
@@ -440,7 +450,7 @@ Kafka-only until each phase flips its switch; every phase ends with
 | **2 — Full migration** | **Implemented.** Remaining PK tables dual-written to Fluss (disruption, weather, air, dock, transit, appliance, incident, agent_action, corridor). BFF reads those tables through the lookup sidecar when `CAMERA_STATE_SOURCE=fluss`; live GPS and rail geometry stay on Kafka. Kafka replay prune remains on the rollback path. Fluss action serving keeps live pending decisions plus the newest `MAX_AGENT_ACTIONS` resolved rows | 1 d | e2e PASS; BFF restart preserves camera/dock/transit/appliance state; corridor loop PASS; BFF memory ~52 MiB |
 | **2.5 — Flink Agents adoption** | **Implemented.** Camera proposals run under Apache Flink Agents 0.4.0: `pip install flink-agents==0.4.0` in the PyFlink image, built-in `ReActAgent`, Fluss `lookup_camera` / `lookup_weather` tools, Mistral via the OpenAI-compatible chat connection. PyFlink jobs register the Agents JARs themselves; the fat dist JAR stays out of `lib` because it shadows Fluss catalog classes. `classloader.parent-first-patterns.additional: org.apache.fluss.` keeps the cluster Fluss connector and the Agents-bundled Fluss classes on one loader. Keyless mode uses `react-stub`. HITL gate unchanged: the terminal act stays a `PENDING_APPROVAL` proposal on `agent.actions`. `AGENT_RUNTIME=framework` keeps the pre-2.5 wrapper | ½ d | agent job runs under the Flink Agents runtime; ReAct trace shows real Fluss lookups as tool calls; 72 tests green; e2e PASS; approval flow unchanged end to end |
 | **3 — Iceberg tier** | **Implemented.** MinIO-compatible warehouse (`pgsty/minio`, official `minio/minio` images are unpublished) + JDBC catalog; Flink SQL append job lands `iceberg_camera_observations`, `iceberg_corridor_history`, and `iceberg_agent_audit` from Kafka. Fluss 1.0 lake tiering stays unused: it is pinned to Iceberg 1.10.1, needs `table.datalake.enabled` on the current-state PK tables, and would not produce the append-history tables in §10.2. Day partitions, 7-day snapshot retention. A just-started demo seeds yesterday's corridor verdicts so the time-travel exit can run on day one. Iceberg consumes, never serves | 1 d | time-travel query returns yesterday's corridor verdicts |
-| **4 — Demo surface** | Console History panel (camera/corridor → 24 h of changes); scripted beats: corridor post-mortem, approval audit | ½ d | both beats run from the console without typing SQL |
+| **4 — Demo surface** | **Implemented.** Console History panel (camera/corridor → 24 h of changes); scripted beats: corridor post-mortem, approval audit. Flink SQL sidecar `iceberg-query` serves the beats; BFF proxies `/api/history/*`. Live console still reads Fluss. No Trino in this cut | ½ d | both beats run from the console without typing SQL |
 
 **Total:** ~4½ days, 6 commits.
 

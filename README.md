@@ -51,7 +51,7 @@ docker compose up -d          # kafka + flink + ingest + agent + console
 open http://localhost:8200    # city current-state board
 ```
 
-Fluss current-state tier (Phase 2), Flink Agents (Phase 2.5), and Iceberg history (Phase 3): dual-write current state to Fluss, serve the console from lookups, run camera recommendations through a ReAct job whose tools are those lookups, and append observations / corridor verdicts / HITL audit into Iceberg on MinIO. Kafka remains the rollback path (`CAMERA_STATE_SOURCE=kafka`). `AGENT_RUNTIME=framework` keeps the pre-Agents wrapper. Iceberg consumes history and never serves the live console.
+Fluss current-state tier (Phase 2), Flink Agents (Phase 2.5), Iceberg history (Phase 3), and the console History panel (Phase 4): dual-write current state to Fluss, serve the console from lookups, run camera recommendations through a ReAct job whose tools are those lookups, and append observations / corridor verdicts / HITL audit into Iceberg on MinIO. Kafka remains the rollback path (`CAMERA_STATE_SOURCE=kafka`). `AGENT_RUNTIME=framework` keeps the pre-Agents wrapper. Iceberg consumes history; the live console still reads Fluss. Open **HISTORY** on the board to run the corridor post-mortem and approval-audit beats from Flink SQL.
 
 ```bash
 FLUSS_SINK=1 CAMERA_STATE_SOURCE=fluss docker compose --profile fluss up -d --build
@@ -59,7 +59,7 @@ FLUSS_SINK=1 CAMERA_STATE_SOURCE=fluss docker compose --profile fluss up -d --bu
 ./tools/iceberg-timetravel.sh   # yesterday's corridor verdicts from Iceberg
 ```
 
-To exercise the agent loop: watch the **Agent Activity** panel for a `PENDING_APPROVAL` recommendation (e.g. a stale camera), click **Approve** or **Reject**, and see the decision flow through `agent.control` → executor → `agent.audit`.
+To exercise the agent loop: watch the **Agent Activity** panel for a `PENDING_APPROVAL` recommendation (e.g. a stale camera), click **Approve** or **Reject**, and see the decision flow through `agent.control` → executor → `agent.audit`. Then open **HISTORY** and run **Corridor post-mortem** (`Why was the corridor blocked at 14:05?`) and **Approval audit** (`Show every action the officer approved this week`).
 
 ## Architecture / Software Components
 
@@ -119,6 +119,7 @@ On Cloudera, the same topology maps to Cloudera Flow Management (NiFi) for captu
 | --- | --- |
 | `ingest/` | TypeScript pollers: TfL JamCams, BODS bus GPS, docks, disruptions → Kafka (unit-tested) |
 | `flink/` | Flink SQL current-state job, Iceberg history append, submit scripts |
+| `iceberg/query/` | Flink SQL history sidecar for the console History panel |
 | `agent/` | Watchdog agent: detector, Flink Agents ReAct tools, HITL gate, executor (+ Dockerfile, tests) |
 | `console/` | TypeScript console: React + MapLibre UI, Express BFF, shared types (+ Dockerfile) |
 | `tools/` | `e2e-check.sh` cold-start verification and `iceberg-timetravel.sh` |
@@ -146,7 +147,7 @@ On Cloudera, the same topology maps to Cloudera Flow Management (NiFi) for captu
 
 ## Documentation
 
-- [`docs/design.md`](docs/design.md) — full design: Streamhouse definition distilled, gap analysis, Cloudera pillar mapping, reference architecture, Flink-Agents framing, demo program, run guide, and the next-phase plan (Apache Fluss current-state tier + Iceberg history tier + Apache Ossie semantic layer).
+- [`docs/design.md`](docs/design.md) — full design: Streamhouse definition distilled, gap analysis, Cloudera pillar mapping, reference architecture, Flink-Agents framing, demo program, run guide, and the next-phase plan (Apache Ossie semantic layer after the Fluss + Iceberg + History panel stack).
 - Data sources: [TfL JamCams](https://www.tfl.gov.uk/info-for/open-data-users/), [BODS](https://data.bus-data.dft.gov.uk/), [TfL Open Data licence](https://tfl.gov.uk/corporate/terms-and-conditions/open-data-policy) — console displays *Contains TfL Open Data (JamCams)* attribution.
 
 ## License

@@ -13,7 +13,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import express from "express";
+import express, { type Response } from "express";
 import { Kafka } from "kafkajs";
 import type {
   AgentAction,
@@ -40,6 +40,7 @@ const STATE_TOPIC = "camera_state";
 /** kafka = replay compacted topics; fluss = lookup sidecar over PK tables. */
 const CAMERA_STATE_SOURCE = (process.env.CAMERA_STATE_SOURCE ?? "kafka").toLowerCase();
 const FLUSS_LOOKUP_URL = (process.env.FLUSS_LOOKUP_URL ?? "http://fluss-lookup:8088").replace(/\/$/, "");
+const HISTORY_QUERY_URL = (process.env.HISTORY_QUERY_URL ?? "").replace(/\/$/, "");
 const FLUSS_POLL_MS = Number(process.env.FLUSS_POLL_MS ?? 2000);
 const USE_FLUSS = CAMERA_STATE_SOURCE === "fluss";
 const DISRUPTIONS_TOPIC = "city_disruption_state";
@@ -360,11 +361,18 @@ function indexPendingActions(rows: AgentAction[]): void {
   agentActions.clear();
   const ranked = [...next.values()].sort((a, b) => (a.updated_ts < b.updated_ts ? 1 : -1));
   let keptResolved = 0;
+  const alwaysKeep = new Set([
+    "corridor-blocked",
+    "corridor-degraded",
+    "arrival-confirmed",
+    "dock-rebalance",
+    "route-advisory",
+  ]);
   for (const action of ranked) {
     const livePending = action.status === "PENDING_APPROVAL" && !action.superseded_by;
-    if (livePending || keptResolved < MAX_AGENT_ACTIONS) {
+    if (livePending || alwaysKeep.has(action.kind) || keptResolved < MAX_AGENT_ACTIONS) {
       agentActions.set(action.action_id, action);
-      if (!livePending) keptResolved += 1;
+      if (!livePending && !alwaysKeep.has(action.kind)) keptResolved += 1;
     }
   }
 }
@@ -489,7 +497,37 @@ app.get("/api/health", (_req, res) => {
     cameras: cameras.size,
     brokers: BROKERS,
     cameraStateSource: CAMERA_STATE_SOURCE,
+    historyQuery: HISTORY_QUERY_URL ? "iceberg" : "off",
   });
+});
+
+async function proxyHistory(path: string, res: Response): Promise<void> {
+  if (!HISTORY_QUERY_URL) {
+    res.status(503).json({ error: "Iceberg history tier is not enabled" });
+    return;
+  }
+  try {
+    const upstream = await fetch(`${HISTORY_QUERY_URL}${path}`, {
+      signal: AbortSignal.timeout(90_000),
+    });
+    const body = await upstream.json().catch(() => ({ error: `history HTTP ${upstream.status}` }));
+    res.status(upstream.status).json(body);
+  } catch (error) {
+    res.status(502).json({ error: `history query failed: ${String(error).slice(0, 160)}` });
+  }
+}
+
+app.get("/api/history/corridor", (_req, res) => {
+  void proxyHistory("/corridor", res);
+});
+app.get("/api/history/corridor/postmortem", (_req, res) => {
+  void proxyHistory("/corridor/postmortem", res);
+});
+app.get("/api/history/audit", (_req, res) => {
+  void proxyHistory("/audit", res);
+});
+app.get("/api/history/camera/:id", (req, res) => {
+  void proxyHistory(`/camera/${encodeURIComponent(req.params.id)}`, res);
 });
 
 app.get("/api/state", (_req, res) => {

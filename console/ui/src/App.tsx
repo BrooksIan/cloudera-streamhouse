@@ -16,6 +16,7 @@ import { EmergencyDetail } from "./components/EmergencyDetail";
 import { TrainDetail } from "./components/TrainDetail";
 import { FreshnessStrip } from "./components/FreshnessStrip";
 import { AgentFeed } from "./components/AgentFeed";
+import { HistoryPanel } from "./components/HistoryPanel";
 import { useConsoleState } from "./api";
 
 /** Max pulsing rings on the map: the N most-stale pending breaches. */
@@ -37,6 +38,7 @@ export function App() {
   >(null);
   // Static rail route geometry, fetched once — never rides the SSE snapshot.
   const [railLines, setRailLines] = useState<RailLine[]>([]);
+  const [historyOpen, setHistoryOpen] = useState(false);
   useEffect(() => {
     let cancelled = false;
     fetch("/api/transit-geometry")
@@ -276,6 +278,13 @@ export function App() {
           SLA: fresh ≤ {snapshot ? Math.round(snapshot.freshnessSlaMs / 60_000) : 10} min
         </span>
         <span className="live">{snapshot ? "● LIVE" : "○ connecting…"}</span>
+        <button
+          className={`history-toggle ${historyOpen ? "active" : ""}`}
+          onClick={() => setHistoryOpen((open) => !open)}
+          title="Iceberg history: corridor post-mortem and approval audit"
+        >
+          HISTORY
+        </button>
       </header>
       <div className="main">
         <div className="map-panel">
@@ -352,6 +361,12 @@ export function App() {
               onClose={() => setSelectedTrain(null)}
             />
           </aside>
+        )}
+        {historyOpen && (
+          <HistoryPanel
+            cameraId={selected}
+            onClose={() => setHistoryOpen(false)}
+          />
         )}
         <aside className="feed">
           <AgentFeed

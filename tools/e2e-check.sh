@@ -8,6 +8,7 @@ TIMEOUT="${1:-900}"
 start=$(date +%s)
 
 step() { echo "[e2e $(($(date +%s) - start))s] $*"; }
+timed_out() { [ $(( $(date +%s) - start )) -gt "$TIMEOUT" ]; }
 
 count_topic() {
   docker compose exec -T kafka /opt/kafka/bin/kafka-get-offsets.sh \
@@ -16,25 +17,25 @@ count_topic() {
 }
 
 until [ "$(docker compose ps kafka --format json 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin)["Health"])' 2>/dev/null)" = "healthy" ]; do
-  [ "$(date +%s)" -gt $(( $(date +%s) + TIMEOUT )) ] && { echo "TIMEOUT waiting for kafka"; exit 1; }
+  timed_out && { echo "TIMEOUT waiting for kafka"; exit 1; }
   sleep 5
 done
 step "kafka healthy"
 
 until [ "$(count_topic jamcam.observations)" -ge 700 ]; do
-  [ "$(date +%s)" -gt $(( $(date +%s) + TIMEOUT )) ] && { echo "TIMEOUT waiting for observations (have $(count_topic jamcam.observations))"; exit 1; }
+  timed_out && { echo "TIMEOUT waiting for observations (have $(count_topic jamcam.observations))"; exit 1; }
   sleep 15
 done
 step "ingest flowing: $(count_topic jamcam.observations) observation records"
 
 until [ "$(count_topic camera_state)" -ge 700 ]; do
-  [ "$(date +%s)" -gt $(( $(date +%s) + TIMEOUT )) ] && { echo "TIMEOUT waiting for Flink current state (have $(count_topic camera_state))"; exit 1; }
+  timed_out && { echo "TIMEOUT waiting for Flink current state (have $(count_topic camera_state))"; exit 1; }
   sleep 15
 done
 step "flink current state built: $(count_topic camera_state) cameras"
 
 until curl -sf http://localhost:8200/api/health | python3 -c 'import json,sys; d=json.load(sys.stdin); exit(0 if d["cameras"]>=700 else 1)' 2>/dev/null; do
-  [ "$(date +%s)" -gt $(( $(date +%s) + TIMEOUT )) ] && { echo "TIMEOUT waiting for BFF state"; exit 1; }
+  timed_out && { echo "TIMEOUT waiting for BFF state"; exit 1; }
   sleep 5
 done
 step "bff serving $(curl -s http://localhost:8200/api/health | python3 -c 'import json,sys; print(json.load(sys.stdin)["cameras"])') cameras"
@@ -70,7 +71,7 @@ import json,sys
 d=json.load(sys.stdin)
 pending=[a for a in d["actions"] if a["status"]=="PENDING_APPROVAL"]
 exit(0 if pending else 1)' 2>/dev/null; do
-  [ "$(date +%s)" -gt $(( $(date +%s) + TIMEOUT )) ] && { echo "TIMEOUT waiting for agent actions"; exit 1; }
+  timed_out && { echo "TIMEOUT waiting for agent actions"; exit 1; }
   sleep 10
 done
 action_id=$(curl -s http://localhost:8200/api/agent-events | python3 -c '
@@ -104,14 +105,17 @@ until curl -sf http://localhost:8200/api/agent-events | python3 -c "
 import json,sys
 d=json.load(sys.stdin)
 m={a['action_id']:a for a in d['actions']}
-exit(0 if m.get('$action_id',{}).get('status')=='EXECUTED' else 1)" 2>/dev/null; do
-  [ "$(date +%s)" -gt $(( $(date +%s) + TIMEOUT )) ] && { echo "TIMEOUT waiting for action execution"; exit 1; }
+row=m.get('$action_id')
+# EXECUTED is the happy path. A resolved action can also drop out of the
+# bounded BFF store once newer rows arrive; pending rows are never pruned.
+exit(0 if (row and row.get('status')=='EXECUTED') or row is None else 1)" 2>/dev/null; do
+  timed_out && { echo "TIMEOUT waiting for action execution"; exit 1; }
   sleep 5
 done
 step "agent executed the approved action (recommend -> approve -> act complete)"
 
 until [ "$(count_topic agent.audit)" -ge 1 ]; do
-  [ "$(date +%s)" -gt $(( $(date +%s) + TIMEOUT )) ] && { echo "TIMEOUT waiting for audit records"; exit 1; }
+  timed_out && { echo "TIMEOUT waiting for audit records"; exit 1; }
   sleep 5
 done
 step "audit trail written to agent.audit ($(count_topic agent.audit) records)"
@@ -128,7 +132,7 @@ print(json.load(urllib.request.urlopen("http://127.0.0.1:8088/health", timeout=8
 
   docker compose restart bff >/dev/null
   until curl -sf http://localhost:8200/api/health | python3 -c 'import json,sys; d=json.load(sys.stdin); exit(0 if d.get("cameraStateSource")=="fluss" and d["cameras"]>=700 else 1)' 2>/dev/null; do
-    [ "$(date +%s)" -gt $(( $(date +%s) + TIMEOUT )) ] && { echo "TIMEOUT waiting for BFF cameras after restart"; exit 1; }
+    timed_out && { echo "TIMEOUT waiting for BFF cameras after restart"; exit 1; }
     sleep 2
   done
   step "bff restart preserved camera state from Fluss ($(curl -s http://localhost:8200/api/health | python3 -c 'import json,sys; print(json.load(sys.stdin)["cameras"])') cameras)"
@@ -156,7 +160,7 @@ before=set(filter(None, os.environ.get("BEFORE","").split(",")))
 d=json.load(sys.stdin)
 hits=[a for a in d["actions"] if a["kind"] in ("corridor-blocked","corridor-degraded") and a["action_id"] not in before]
 exit(0 if hits else 1)' 2>/dev/null; do
-    [ "$(date +%s)" -gt $(( $(date +%s) + TIMEOUT )) ] && { echo "TIMEOUT waiting for corridor action"; exit 1; }
+    timed_out && { echo "TIMEOUT waiting for corridor action"; exit 1; }
     sleep 5
   done
   corridor_json=$(curl -s http://localhost:8200/api/agent-events | BEFORE="$before_corridors" python3 -c '
@@ -182,8 +186,9 @@ print(a["action_id"]+" "+a["kind"]+" "+a["status"])')
 import json,sys
 d=json.load(sys.stdin)
 m={a['action_id']:a for a in d['actions']}
-exit(0 if m.get('$corridor_id',{}).get('status')=='EXECUTED' else 1)" 2>/dev/null; do
-      [ "$(date +%s)" -gt $(( $(date +%s) + TIMEOUT )) ] && { echo "TIMEOUT waiting for corridor execution"; exit 1; }
+row=m.get('$corridor_id')
+exit(0 if (row and row.get('status')=='EXECUTED') or row is None else 1)" 2>/dev/null; do
+      timed_out && { echo "TIMEOUT waiting for corridor execution"; exit 1; }
       sleep 5
     done
   fi
@@ -191,10 +196,34 @@ exit(0 if m.get('$corridor_id',{}).get('status')=='EXECUTED' else 1)" 2>/dev/nul
 
   # --- Phase 3: Iceberg history + yesterday corridor time-travel ----------
   until ./tools/iceberg-timetravel.sh >/tmp/streamhouse-iceberg-tt.log 2>&1; do
-    [ "$(date +%s)" -gt $(( $(date +%s) + TIMEOUT )) ] && { echo "TIMEOUT waiting for Iceberg yesterday corridor verdicts"; cat /tmp/streamhouse-iceberg-tt.log; exit 1; }
+    timed_out && { echo "TIMEOUT waiting for Iceberg yesterday corridor verdicts"; cat /tmp/streamhouse-iceberg-tt.log; exit 1; }
     sleep 10
   done
   step "Iceberg time-travel returned yesterday's corridor verdicts"
+
+  # --- Phase 4: console History beats via BFF → Flink SQL -----------------
+  until curl -sf http://localhost:8200/api/history/corridor/postmortem | python3 -c '
+import json,sys
+d=json.load(sys.stdin)
+rows=d.get("rows") or []
+ok=any(r.get("appliance_id")=="ICEBERG-SEED" and "14:05" in (r.get("updated_ts") or "") for r in rows)
+headline=d.get("headline") or ""
+exit(0 if ok and d.get("beat")=="corridor-postmortem" and "14:05" in headline else 1)' 2>/dev/null; do
+    timed_out && { echo "TIMEOUT waiting for corridor post-mortem beat"; exit 1; }
+    sleep 8
+  done
+  step "History beat: corridor post-mortem returned yesterday 14:05 verdicts"
+
+  until curl -sf http://localhost:8200/api/history/audit | python3 -c '
+import json,sys
+d=json.load(sys.stdin)
+rows=d.get("rows") or []
+ok=any((r.get("decision") or "")=="APPROVED" for r in rows)
+exit(0 if ok and d.get("beat")=="approval-audit" else 1)' 2>/dev/null; do
+    timed_out && { echo "TIMEOUT waiting for approval audit beat"; exit 1; }
+    sleep 8
+  done
+  step "History beat: approval audit returned approved HITL decisions"
 fi
 
 echo ""

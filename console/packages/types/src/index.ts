@@ -213,3 +213,17 @@ export interface AgentEventsFrame {
   /** True while every arriving action holds at PENDING_APPROVAL for a human. */
   hitlEnforced: boolean;
 }
+
+/** One Iceberg history row as returned by Flink SQL through the BFF. */
+export type HistoryRow = Record<string, string>;
+
+/** History panel beat: corridor post-mortem or approval audit. */
+export interface HistoryBeat {
+  beat?: string;
+  question?: string;
+  headline?: string;
+  camera_id?: string;
+  yesterday?: string;
+  rows: HistoryRow[];
+  error?: string;
+}
