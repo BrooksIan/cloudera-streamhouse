@@ -4,7 +4,7 @@
  * Owns everything the UI must not touch directly:
  *  - current state from Kafka compacted topics, or Fluss PK lookups when
  *    CAMERA_STATE_SOURCE=fluss
- *  - freshness/SLA computation (single source of truth for the SLA strip)
+ *  - freshness/SLA computation from the Ossie model (SLA strip + /api/semantics)
  *  - the TfL image proxy, which enforces attribution (license governance made
  *    visible in the network tab)
  *  - SSE push of state snapshots
@@ -32,6 +32,7 @@ import type {
   RailLine,
   StateSnapshot,
 } from "@streamhouse/types";
+import { loadOssieSummary } from "./ossie.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT ?? 8200);
@@ -60,8 +61,9 @@ const BUS_GPS_TTL_MS = 3 * 60_000;
 const AGENT_ACTIONS_TOPIC = "agent.actions";
 const AGENT_CONTROL_TOPIC = "agent.control";
 /** Freshness SLA: a camera is "fresh" while its capture is younger than this. */
-const FRESHNESS_SLA_MS = Number(process.env.FRESHNESS_SLA_MS ?? 10 * 60_000);
-const STALE_FACTOR = 2;
+const OSSIE = loadOssieSummary();
+const FRESHNESS_SLA_MS = OSSIE.freshnessSlaMs;
+const STALE_FACTOR = OSSIE.staleFactor;
 
 const cameras = new Map<string, CameraState>();
 const agentActions = new Map<string, AgentAction>();
@@ -681,8 +683,14 @@ app.get("/api/about", (_req, res) => {
   res.json({
     version: existsSync(versionFile) ? readFileSync(versionFile, "utf8").trim() : "dev",
     freshnessSlaMs: FRESHNESS_SLA_MS,
+    ossieModel: OSSIE.name ?? null,
+    ossieVersion: OSSIE.version ?? null,
     attribution: "Contains TfL Open Data (JamCams), licensed under the TfL Open Data Licence",
   });
+});
+
+app.get("/api/semantics", (_req, res) => {
+  res.json(OSSIE);
 });
 
 startConsumer().catch((error) => {

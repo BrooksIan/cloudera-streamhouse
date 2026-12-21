@@ -227,3 +227,18 @@ export interface HistoryBeat {
   rows: HistoryRow[];
   error?: string;
 }
+
+/** Governed Ossie semantic model summary served by the BFF. */
+export interface OssieSemantics {
+  loaded: boolean;
+  path: string | null;
+  name?: string;
+  version?: string;
+  modelVersion?: string;
+  description?: string;
+  instructions?: string;
+  freshnessSlaMs: number;
+  staleFactor: number;
+  datasets: string[];
+  metrics: string[];
+}

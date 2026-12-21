@@ -54,6 +54,24 @@ print(f"  fleet={stats['total']} fresh={stats['fresh']} stale={stats['stale']} "
 PY
 step "SLA strip math consistent"
 
+curl -sf http://localhost:8200/api/about | python3 -c '
+import json,sys
+d=json.load(sys.stdin)
+assert d.get("freshnessSlaMs")==600000, d
+assert d.get("ossieModel")=="streamhouse_city", d
+print("  ossie", d.get("ossieModel"), "sla", d.get("freshnessSlaMs"))'
+curl -sf http://localhost:8200/api/semantics | python3 -c '
+import json,sys
+d=json.load(sys.stdin)
+assert d.get("loaded") is True, d
+assert d.get("name")=="streamhouse_city", d
+assert d.get("freshnessSlaMs")==600000, d
+metrics=d.get("metrics") or []
+assert len(metrics)>=5, metrics
+assert "sla_breach_count" in metrics and "fleet_fresh_pct" in metrics, metrics
+print("  metrics", len(metrics), "datasets", len(d.get("datasets") or []))'
+step "Ossie governance beat: SLA and metrics loaded from city-semantics.ossie.yaml"
+
 # SSE delivers a snapshot frame
 sse_frame=$(curl -sfN --max-time 10 http://localhost:8200/api/events 2>/dev/null | head -c 200 || true)
 echo "$sse_frame" | grep -q "event: snapshot"
@@ -85,7 +103,8 @@ camera_source_early=$(curl -sf http://localhost:8200/api/health | python3 -c 'im
 if [ "$camera_source_early" = "fluss" ]; then
   react_ok=0
   for _ in $(seq 1 24); do
-    docker compose --profile fluss logs flink-taskmanager >/tmp/streamhouse-tm.log 2>/dev/null || true
+    # Full TM logs can truncate before later ReAct traces; tail the live window.
+    docker compose --profile fluss logs --tail 4000 flink-taskmanager >/tmp/streamhouse-tm.log 2>/dev/null || true
     if grep -q '\[react-tool\] lookup_camera' /tmp/streamhouse-tm.log; then
       react_ok=1
       break

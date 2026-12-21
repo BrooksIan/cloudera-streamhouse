@@ -297,6 +297,8 @@ FLUSS_SINK=1 CAMERA_STATE_SOURCE=fluss docker compose --profile fluss up -d --bu
 ./tools/e2e-check.sh        # also asserts BFF restart preserves camera state
 ./tools/iceberg-timetravel.sh   # Phase 3: yesterday's corridor verdicts
 # Phase 4: open http://localhost:8200 → HISTORY → Corridor post-mortem / Approval audit
+# Ossie: click the SLA clock → governed streamhouse_city definition
+./tools/validate-ossie.sh
 ```
 
 Components:
@@ -309,7 +311,8 @@ Components:
 | `tools/e2e-check.sh` | Cold-start verification: broker health, ingest flow, Flink current state, BFF fleet stats + SLA math, SSE, image proxy. |
 
 Data notes (verified live 2026-12-16): 889 cameras, ~764 available, all geo-coded,
-images refresh ~5 min. Freshness SLA default 10 min (`FRESHNESS_SLA_MS`).
+images refresh ~5 min. Freshness SLA default 10 min, governed in
+`semantics/city-semantics.ossie.yaml` (`FRESHNESS_SLA_MS` remains an override).
 
 ### Phase 3 (implemented): the watchdog agent
 
@@ -353,11 +356,21 @@ action the officer approved this week"). Camera and corridor 24 h queries use
 the same path. Iceberg still consumes history; the live board still reads Fluss.
 No Trino sidecar in this cut.
 
+### Ossie (implemented): governed semantic layer
+
+`semantics/city-semantics.ossie.yaml` is the Apache Ossie 0.3.0.dev0 model over
+the Fluss current-state tables and Iceberg history tables. It declares the
+freshness SLA, corridor verdicts, and HITL audit metrics once. The agent
+detector, Mistral/ReAct drafting prompts, and console SLA strip all read that
+file. `./tools/validate-ossie.sh` runs the spec validator. Click the SLA clock
+on the board for the governance beat: the agent does not invent what *stale*
+means. No new containers.
+
 ---
 
 ## 10. Next phase: Fluss current-state tier + Iceberg history tier
 
-**Status:** Phases 0–4 implemented · **Owner:** Ian Brooks · **Created:** December 2026
+**Status:** Phases 0–4 and Ossie implemented · **Owner:** Ian Brooks · **Created:** December 2026
 
 ### 10.1 Motivation
 
@@ -451,6 +464,7 @@ Kafka-only until each phase flips its switch; every phase ends with
 | **2.5 — Flink Agents adoption** | **Implemented.** Camera proposals run under Apache Flink Agents 0.4.0: `pip install flink-agents==0.4.0` in the PyFlink image, built-in `ReActAgent`, Fluss `lookup_camera` / `lookup_weather` tools, Mistral via the OpenAI-compatible chat connection. PyFlink jobs register the Agents JARs themselves; the fat dist JAR stays out of `lib` because it shadows Fluss catalog classes. `classloader.parent-first-patterns.additional: org.apache.fluss.` keeps the cluster Fluss connector and the Agents-bundled Fluss classes on one loader. Keyless mode uses `react-stub`. HITL gate unchanged: the terminal act stays a `PENDING_APPROVAL` proposal on `agent.actions`. `AGENT_RUNTIME=framework` keeps the pre-2.5 wrapper | ½ d | agent job runs under the Flink Agents runtime; ReAct trace shows real Fluss lookups as tool calls; 72 tests green; e2e PASS; approval flow unchanged end to end |
 | **3 — Iceberg tier** | **Implemented.** MinIO-compatible warehouse (`pgsty/minio`, official `minio/minio` images are unpublished) + JDBC catalog; Flink SQL append job lands `iceberg_camera_observations`, `iceberg_corridor_history`, and `iceberg_agent_audit` from Kafka. Fluss 1.0 lake tiering stays unused: it is pinned to Iceberg 1.10.1, needs `table.datalake.enabled` on the current-state PK tables, and would not produce the append-history tables in §10.2. Day partitions, 7-day snapshot retention. A just-started demo seeds yesterday's corridor verdicts so the time-travel exit can run on day one. Iceberg consumes, never serves | 1 d | time-travel query returns yesterday's corridor verdicts |
 | **4 — Demo surface** | **Implemented.** Console History panel (camera/corridor → 24 h of changes); scripted beats: corridor post-mortem, approval audit. Flink SQL sidecar `iceberg-query` serves the beats; BFF proxies `/api/history/*`. Live console still reads Fluss. No Trino in this cut | ½ d | both beats run from the console without typing SQL |
+| **Ossie — semantic layer** | **Implemented.** `semantics/city-semantics.ossie.yaml` over the Fluss and Iceberg tables; spec validator; `ai_context` loaded into Mistral/ReAct drafting; SLA strip and detector share the governed 10-minute threshold. No new containers | ½ d | validator PASS; `/api/semantics` serves the model; SLA clock opens the governance beat |
 
 **Total:** ~4½ days, 6 commits.
 
@@ -474,9 +488,9 @@ changes, multi-node deployments, Trino.
   explicit Flink append job in Phase 3. Phase 3 uses that append job for all
   three history tables.
 
-### 10.7 Follow-up: Apache Ossie semantic layer
+### 10.7 Apache Ossie semantic layer
 
-**Status:** Proposed (after Phase 4) · **Source:** https://ossie.apache.org/ —
+**Status:** Implemented · **Source:** https://ossie.apache.org/ —
 formerly Open Semantic Interchange, Apache Incubator since July 2026.
 
 Ossie is a vendor-neutral **specification** (declarative YAML, not runtime
@@ -486,9 +500,10 @@ Its premise: agents hallucinate when they guess at business logic, so
 definitions should be governed, versioned, and shared rather than buried in
 application code.
 
-In this project the agent's semantics are implicit today — "what counts as
-stale" lives in `detector.py` and an env var. Once the Fluss/Iceberg tables of
-§10 exist, an Ossie model points at them:
+The agent's semantics used to be implicit — "what counts as stale" lived in
+`detector.py` and an env var. The Fluss/Iceberg tables of §10 now have an Ossie
+model that points at them. The sketch below is the original proposal; the
+landed model uses the actual table columns and portable `DATEDIFF` expressions:
 
 ```yaml
 datasets:
@@ -518,10 +533,12 @@ What that buys:
    here is the governed, versioned, auditable definition, shared with the BI
    layer."
 
-**Effort:** ~half a day. Author `city-semantics.ossie.yaml` over the §10
-tables (5–6 core metrics), validate with the spec's compliance tests, load the
-`ai_context` into the Mistral drafting prompt, add the governance beat to the
-demo script. No new containers.
+**Landed:** `semantics/city-semantics.ossie.yaml` over the §10 tables (seven
+metrics), validated with the spec validator (`./tools/validate-ossie.sh`),
+`ai_context` loaded into the Mistral/ReAct drafting prompt, SLA read by the
+agent and console from the same file, governance beat on the SLA clock. No new
+containers. Query-engine compliance tests in the Ossie repo apply to engines,
+not to this model document.
 
 **Ordering:** strictly after §10 Phases 3–4 — the semantic layer needs the
 Fluss/Iceberg tables to point at.

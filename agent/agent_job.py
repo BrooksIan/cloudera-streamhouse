@@ -45,11 +45,12 @@ import executor
 import fusion
 import journey
 import mistral
+import ossie
 import react_enrich
 
 KAFKA = "kafka:9092"
 FLUSS_SINK = os.environ.get("FLUSS_SINK", "") == "1"
-SLA_MS = float(__import__("os").environ.get("FRESHNESS_SLA_MS", 600_000))
+SLA_MS = ossie.freshness_sla_ms()
 RE_EMIT_MS = float(__import__("os").environ.get("RE_EMIT_MS", 1_800_000))
 
 ACTION_ROW = Types.ROW_NAMED(

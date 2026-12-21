@@ -13,6 +13,8 @@ import json
 import os
 from typing import Any
 
+import ossie
+
 try:
     from pydantic import BaseModel
 except ImportError:  # host unit tests stay stdlib-only
@@ -132,12 +134,14 @@ def build_react_agent():
         messages=[
             ChatMessage.of(
                 MessageRole.SYSTEM,
-                "You are a city traffic-operations agent. Call lookup_camera "
-                "with the camera_id before recommending. Copy action_id into "
-                "the answer. Reply with JSON only: "
-                '{"action_id":"...","recommendation":"..."}. '
-                "Keep the recommendation under 30 words and leave the HITL "
-                "gate in place.",
+                ossie.drafting_system_prompt(
+                    "You are a city traffic-operations agent. Call lookup_camera "
+                    "with the camera_id before recommending. Copy action_id into "
+                    "the answer. Reply with JSON only: "
+                    '{"action_id":"...","recommendation":"..."}. '
+                    "Keep the recommendation under 30 words and leave the HITL "
+                    "gate in place."
+                ),
             ),
             ChatMessage.of(
                 MessageRole.USER,

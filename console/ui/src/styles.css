@@ -33,6 +33,22 @@ body {
 }
 .header h1 { font-size: 14px; margin: 0; font-weight: 600; letter-spacing: 0.08em; }
 .header .sla-clock { color: var(--text-dim); }
+.header .semantics-toggle {
+  font: inherit;
+  background: none;
+  border: none;
+  cursor: pointer;
+  padding: 0;
+}
+.header .semantics-toggle.active { color: var(--accent); }
+.semantics-banner {
+  padding: 8px 16px 10px;
+  background: #0e1319;
+  border-bottom: 1px solid var(--panel-edge);
+  color: var(--text);
+}
+.semantics-banner p { margin: 6px 0 0; color: var(--text-dim); }
+.semantics-metrics { font-size: 11px; }
 .header .live { color: var(--fresh); }
 
 .main { flex: 1; display: flex; min-height: 0; overflow-x: auto; }

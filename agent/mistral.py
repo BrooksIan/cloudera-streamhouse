@@ -9,8 +9,15 @@ import json
 import os
 import urllib.request
 
+import ossie
+
 DEFAULT_BASE = "https://api.mistral.cloudera-applied-ai.com"
 MODEL = "mistral-small-latest"
+SYSTEM_PROMPT = (
+    "You are a city traffic-operations agent. Given a camera health event, "
+    "draft ONE concise recommended action for a control-room operator "
+    "(max 30 words). Respond ONLY with JSON: {\"recommendation\": \"...\"}"
+)
 
 
 def draft_with_mistral(kind: str, evidence: dict, timeout_s: float = 8.0) -> str | None:
@@ -21,10 +28,7 @@ def draft_with_mistral(kind: str, evidence: dict, timeout_s: float = 8.0) -> str
     body = json.dumps({
         "model": MODEL,
         "messages": [
-            {"role": "system", "content": (
-                "You are a city traffic-operations agent. Given a camera health event, "
-                "draft ONE concise recommended action for a control-room operator "
-                "(max 30 words). Respond ONLY with JSON: {\"recommendation\": \"...\"}")},
+            {"role": "system", "content": ossie.drafting_system_prompt(SYSTEM_PROMPT)},
             {"role": "user", "content": json.dumps({"kind": kind, "evidence": evidence})},
         ],
         "temperature": 0.2,

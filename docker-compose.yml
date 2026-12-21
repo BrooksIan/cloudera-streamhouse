@@ -116,8 +116,8 @@ services:
       AWS_SECRET_ACCESS_KEY: minioadmin
       AWS_REGION: us-east-1
       KAFKA_BROKERS: kafka:9092
-      FRESHNESS_SLA_MS: "600000"
       RE_EMIT_MS: "1800000"
+      OSSIE_MODEL_PATH: /semantics/city-semantics.ossie.yaml
       # PyFlink worker processes (where the detectors actually run) inherit
       # THIS container's env — not the submitter's. Without these the Mistral
       # drafting silently degrades to detector templates.
@@ -131,6 +131,7 @@ services:
     volumes:
       - flink-lib:/opt/flink/lib
       - flink-checkpoints:/opt/flink/checkpoints
+      - ./semantics:/semantics:ro
 
   # Submits the SQL job, then exits; the job runs detached on the cluster.
   flink-sql-runner:
@@ -167,6 +168,7 @@ services:
         condition: service_completed_successfully
     volumes:
       - ./agent:/agent:ro
+      - ./semantics:/semantics:ro
     command: ["python3", "/agent/openai_stub.py"]
     environment:
       PORT: "8090"
@@ -202,11 +204,12 @@ services:
     volumes:
       - flink-lib:/opt/flink/lib
       - ./agent:/agent:ro
+      - ./semantics:/semantics:ro
       - ./flink/submit-agent.sh:/scripts/submit-agent.sh:ro
     environment:
       FLINK_PROPERTIES: "rest.address: flink-jobmanager\nrest.port: 8081\npython.executable: /usr/bin/python3"
       PYTHONPATH: /usr/local/lib/python3.12/dist-packages:/agent
-      FRESHNESS_SLA_MS: "600000"
+      OSSIE_MODEL_PATH: /semantics/city-semantics.ossie.yaml
       RE_EMIT_MS: "1800000"
       FLUSS_SINK: "${FLUSS_SINK:-}"
       FLUSS_LOOKUP_URL: "${FLUSS_LOOKUP_URL:-http://fluss-lookup:8088}"
@@ -299,6 +302,9 @@ services:
       CAMERA_STATE_SOURCE: "${CAMERA_STATE_SOURCE:-kafka}"
       FLUSS_LOOKUP_URL: "${FLUSS_LOOKUP_URL:-http://fluss-lookup:8088}"
       HISTORY_QUERY_URL: "${HISTORY_QUERY_URL:-http://iceberg-query:8091}"
+      OSSIE_MODEL_PATH: /semantics/city-semantics.ossie.yaml
+    volumes:
+      - ./semantics:/semantics:ro
 
   # ------------------------------------------------------ Fluss (phase 0+)
   # Current-state tier: PK tables with upserts + point lookups. Only starts

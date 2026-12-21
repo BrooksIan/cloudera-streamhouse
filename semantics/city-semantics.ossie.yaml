@@ -1,0 +1,296 @@
+# yaml-language-server: $schema=./ossie-schema.json
+# Streamhouse city semantics — Apache Ossie 0.3.0.dev0
+# One governed definition of freshness SLA, corridor verdicts, and HITL audit.
+
+version: "0.3.0.dev0"
+name: streamhouse_city
+description: Smart-city current state and Iceberg history for the Streamhouse demo
+ai_context:
+  instructions: >
+    Use this model for London traffic-operations questions. A camera is fresh
+    while its capture age is at most freshness_sla_ms (600000 ms, 10 minutes).
+    A camera is stale when it is available and older than that SLA. A camera
+    is dead when it is unavailable or older than twice the SLA. Do not invent
+    a different stale threshold. Corridor verdicts and HITL approvals are
+    append-only Iceberg history; live serving stays on the Fluss PK tables.
+    Every consequential agent action stays PENDING_APPROVAL until a human
+    decides.
+  synonyms:
+    - city current state
+    - jamcam freshness
+    - streamhouse
+  examples:
+    - Which cameras breach the freshness SLA right now?
+    - Why was the corridor blocked at 14:05?
+    - Show every action the officer approved this week
+
+datasets:
+  - name: camera_state
+    source: fluss.fluss.fluss_camera_state
+    primary_key: [camera_id]
+    description: Newest JamCam observation per camera
+    ai_context:
+      instructions: Live freshness state of TfL traffic cameras; use for corridor checks
+      synonyms:
+        - jamcams
+        - traffic cameras
+    fields:
+      - name: camera_id
+        expression:
+          sql: camera_id
+        datatype: String
+      - name: common_name
+        expression:
+          sql: common_name
+        datatype: String
+      - name: available
+        expression:
+          sql: available
+        datatype: Boolean
+      - name: capture_ts
+        expression:
+          sql: capture_ts
+        datatype: DateTimeTz
+        dimension:
+          is_time: true
+      - name: ingested_at
+        expression:
+          sql: ingested_at
+        datatype: DateTimeTz
+        dimension:
+          is_time: true
+      - name: staleness_ms
+        expression:
+          sql: DATEDIFF(second, capture_ts, CURRENT_TIMESTAMP) * 1000
+        datatype: Integer
+        description: Capture age in milliseconds at query time
+        ai_context:
+          synonyms:
+            - capture age
+            - staleness
+      - name: freshness_sla_breach
+        expression:
+          sql: available = FALSE OR DATEDIFF(second, capture_ts, CURRENT_TIMESTAMP) * 1000 > 600000
+        datatype: Boolean
+        description: True when the camera is unavailable or older than the 10-minute freshness SLA
+        ai_context:
+          instructions: This is the governed SLA breach definition shared with the console strip and the agent detector
+          synonyms:
+            - stale
+            - sla breach
+    metrics:
+      - name: camera_count
+        expression:
+          sql: COUNT(camera_id)
+        datatype: Integer
+      - name: sla_breach_count
+        expression:
+          sql: SUM(CASE WHEN freshness_sla_breach THEN 1 ELSE 0 END)
+        datatype: Integer
+        description: Cameras that fail the governed freshness SLA
+        extended_metadata:
+          desired_direction: lower_is_better
+
+  - name: dock_state
+    source: fluss.fluss.fluss_dock_state
+    primary_key: [dock_id]
+    description: Cycle-hire dock current state
+    fields:
+      - name: dock_id
+        expression:
+          sql: dock_id
+        datatype: String
+      - name: bikes
+        expression:
+          sql: bikes
+        datatype: Integer
+      - name: empty_docks
+        expression:
+          sql: empty_docks
+        datatype: Integer
+      - name: total_docks
+        expression:
+          sql: total_docks
+        datatype: Integer
+    metrics:
+      - name: extreme_dock_count
+        expression:
+          sql: SUM(CASE WHEN bikes = 0 OR empty_docks = 0 THEN 1 ELSE 0 END)
+        datatype: Integer
+        description: Docks with no bikes or no free docks
+
+  - name: corridor_state
+    source: fluss.fluss.fluss_corridor_state
+    primary_key: [appliance_id]
+    description: Latest corridor verdict per appliance
+    fields:
+      - name: appliance_id
+        expression:
+          sql: appliance_id
+        datatype: String
+      - name: verdict
+        expression:
+          sql: verdict
+        datatype: String
+      - name: updated_ts
+        expression:
+          sql: updated_ts
+        datatype: String
+
+  - name: agent_action
+    source: fluss.fluss.fluss_agent_action
+    primary_key: [action_id]
+    description: Current HITL action per action_id
+    fields:
+      - name: action_id
+        expression:
+          sql: action_id
+        datatype: String
+      - name: camera_id
+        expression:
+          sql: camera_id
+        datatype: String
+      - name: kind
+        expression:
+          sql: kind
+        datatype: String
+      - name: status
+        expression:
+          sql: status
+        datatype: String
+    metrics:
+      - name: pending_approval_count
+        expression:
+          sql: SUM(CASE WHEN status = 'PENDING_APPROVAL' THEN 1 ELSE 0 END)
+        datatype: Integer
+        description: Actions waiting at the HITL gate
+
+  - name: corridor_history
+    source: iceberg.history.iceberg_corridor_history
+    description: Append-only corridor verdict history
+    fields:
+      - name: appliance_id
+        expression:
+          sql: appliance_id
+        datatype: String
+      - name: verdict
+        expression:
+          sql: verdict
+        datatype: String
+      - name: updated_ts
+        expression:
+          sql: updated_ts
+        datatype: String
+      - name: dt
+        expression:
+          sql: dt
+        datatype: String
+        dimension:
+          is_time: true
+    metrics:
+      - name: corridor_blocked_count
+        expression:
+          sql: SUM(CASE WHEN verdict = 'corridor-blocked' THEN 1 ELSE 0 END)
+        datatype: Integer
+
+  - name: agent_audit
+    source: iceberg.history.iceberg_agent_audit
+    description: Immutable HITL decision trail
+    fields:
+      - name: action_id
+        expression:
+          sql: action_id
+        datatype: String
+      - name: camera_id
+        expression:
+          sql: camera_id
+        datatype: String
+      - name: decision
+        expression:
+          sql: decision
+        datatype: String
+      - name: actor
+        expression:
+          sql: actor
+        datatype: String
+      - name: updated_ts
+        expression:
+          sql: updated_ts
+        datatype: String
+      - name: dt
+        expression:
+          sql: dt
+        datatype: String
+        dimension:
+          is_time: true
+    metrics:
+      - name: approved_decision_count
+        expression:
+          sql: SUM(CASE WHEN decision = 'APPROVED' THEN 1 ELSE 0 END)
+        datatype: Integer
+        description: HITL approvals recorded in Iceberg
+
+  - name: camera_observations
+    source: iceberg.history.iceberg_camera_observations
+    description: Append-only JamCam observation history
+    fields:
+      - name: camera_id
+        expression:
+          sql: camera_id
+        datatype: String
+      - name: available
+        expression:
+          sql: available
+        datatype: Boolean
+      - name: capture_ts
+        expression:
+          sql: capture_ts
+        datatype: DateTimeTz
+        dimension:
+          is_time: true
+      - name: dt
+        expression:
+          sql: dt
+        datatype: String
+        dimension:
+          is_time: true
+
+relationships:
+  - name: action_to_camera
+    from: agent_action
+    to: camera_state
+    from_columns: [camera_id]
+    to_columns: [camera_id]
+    cardinality: ManyToOne
+  - name: observation_to_camera
+    from: camera_observations
+    to: camera_state
+    from_columns: [camera_id]
+    to_columns: [camera_id]
+    cardinality: ManyToOne
+  - name: audit_to_camera
+    from: agent_audit
+    to: camera_state
+    from_columns: [camera_id]
+    to_columns: [camera_id]
+    cardinality: ManyToOne
+
+metrics:
+  - name: fleet_fresh_pct
+    expression:
+      sql: AVG(CASE WHEN camera_state.freshness_sla_breach THEN 0.0 ELSE 1.0 END)
+    datatype: Float
+    description: Share of cameras inside the governed freshness SLA
+    ai_context:
+      synonyms:
+        - fleet fresh percent
+        - sla compliance
+    extended_metadata:
+      desired_direction: higher_is_better
+
+nonportable_extensions:
+  - vendor_name: STREAMHOUSE
+    data:
+      freshness_sla_ms: 600000
+      stale_factor: 2
+      model_version: "2026-12-21"

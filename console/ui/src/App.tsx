@@ -6,6 +6,7 @@ import type {
   CityBus,
   CityTrain,
   RailLine,
+  OssieSemantics,
   StateSnapshot,
 } from "@streamhouse/types";
 import { MapPanel } from "./components/MapPanel";
@@ -39,6 +40,20 @@ export function App() {
   // Static rail route geometry, fetched once — never rides the SSE snapshot.
   const [railLines, setRailLines] = useState<RailLine[]>([]);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [semanticsOpen, setSemanticsOpen] = useState(false);
+  const [semantics, setSemantics] = useState<OssieSemantics | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    fetch("/api/semantics")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data: OssieSemantics | null) => {
+        if (!cancelled && data) setSemantics(data);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, []);
   useEffect(() => {
     let cancelled = false;
     fetch("/api/transit-geometry")
@@ -274,9 +289,14 @@ export function App() {
         >
           TRAINS {snapshot ? snapshot.trains.length : "…"}
         </span>
-        <span className="sla-clock">
+        <button
+          className={`sla-clock semantics-toggle ${semanticsOpen ? "active" : ""}`}
+          onClick={() => setSemanticsOpen((open) => !open)}
+          title={semantics?.instructions ?? "Governed freshness SLA from the Ossie semantic model"}
+        >
           SLA: fresh ≤ {snapshot ? Math.round(snapshot.freshnessSlaMs / 60_000) : 10} min
-        </span>
+          {semantics?.name ? ` · Ossie ${semantics.name}` : ""}
+        </button>
         <span className="live">{snapshot ? "● LIVE" : "○ connecting…"}</span>
         <button
           className={`history-toggle ${historyOpen ? "active" : ""}`}
@@ -286,6 +306,22 @@ export function App() {
           HISTORY
         </button>
       </header>
+      {semanticsOpen && (
+        <aside className="semantics-banner">
+          <strong>Governed semantics</strong>
+          {" · "}
+          {semantics?.loaded
+            ? `${semantics.name} ${semantics.version ?? ""} · model ${semantics.modelVersion ?? "unversioned"}`
+            : "Ossie model not loaded; SLA falls back to the process default"}
+          <p>
+            {semantics?.instructions ??
+              "The agent and console share one freshness SLA definition."}
+          </p>
+          {semantics?.metrics?.length ? (
+            <p className="semantics-metrics">Metrics: {semantics.metrics.join(" · ")}</p>
+          ) : null}
+        </aside>
+      )}
       <div className="main">
         <div className="map-panel">
           <MapPanel
