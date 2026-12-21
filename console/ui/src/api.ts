@@ -93,6 +93,23 @@ export async function injectIncident(): Promise<{ ok: boolean; error?: string }>
   return { ok: false, error: body.error ?? `HTTP ${response.status}` };
 }
 
+export interface CameraAsk {
+  ok?: boolean;
+  error?: string;
+  freshness?: string;
+  evidence?: string;
+  ossieModel?: string;
+  governance?: { effect?: string; policy_id?: string; tags?: string[] };
+}
+
+/** Read-only question about one camera. Same MCP tool an external host calls. */
+export async function askCamera(cameraId: string): Promise<CameraAsk> {
+  const response = await fetch(`/api/camera-ask/${encodeURIComponent(cameraId)}`);
+  const body = await response.json().catch(() => ({}));
+  if (!response.ok && !body.error) return { ok: false, error: `HTTP ${response.status}` };
+  return body as CameraAsk;
+}
+
 /** Flip the HITL enforcement gate. When off, arriving actions auto-execute. */
 export async function setHitl(enforced: boolean): Promise<{ ok: boolean; error?: string }> {
   const response = await fetch("/api/hitl", {

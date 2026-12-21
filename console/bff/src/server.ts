@@ -43,6 +43,8 @@ const STATE_TOPIC = "camera_state";
 const CAMERA_STATE_SOURCE = (process.env.CAMERA_STATE_SOURCE ?? "kafka").toLowerCase();
 const FLUSS_LOOKUP_URL = (process.env.FLUSS_LOOKUP_URL ?? "http://fluss-lookup:8088").replace(/\/$/, "");
 const HISTORY_QUERY_URL = (process.env.HISTORY_QUERY_URL ?? "").replace(/\/$/, "");
+const MCP_URL = (process.env.MCP_URL ?? "").replace(/\/$/, "");
+const CAMERA_ID_RE = /^JamCams_[A-Za-z0-9._-]+$/;
 const FLUSS_POLL_MS = Number(process.env.FLUSS_POLL_MS ?? 2000);
 const USE_FLUSS = CAMERA_STATE_SOURCE === "fluss";
 const DISRUPTIONS_TOPIC = "city_disruption_state";
@@ -531,6 +533,44 @@ app.get("/api/history/audit", (_req, res) => {
 });
 app.get("/api/history/camera/:id", (req, res) => {
   void proxyHistory(`/camera/${encodeURIComponent(req.params.id)}`, res);
+});
+
+/** Read-only camera question. Proxies the MCP city_camera_state tool so the
+ *  detail panel shows the same freshness, Ossie citation, and policy stamp
+ *  an MCP host sees. It does not approve or inject anything. */
+app.get("/api/camera-ask/:id", async (req, res) => {
+  const cameraId = req.params.id;
+  if (!CAMERA_ID_RE.test(cameraId)) {
+    return res.status(400).json({ error: "invalid camera_id" });
+  }
+  if (!MCP_URL) {
+    return res.status(503).json({ error: "MCP city tools are not enabled" });
+  }
+  try {
+    const upstream = await fetch(MCP_URL, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json, text/event-stream",
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: { name: "city_camera_state", arguments: { camera_id: cameraId } },
+      }),
+      signal: AbortSignal.timeout(20_000),
+    });
+    const reply = await upstream.json() as {
+      result?: { content?: { text?: string }[] };
+    };
+    const text = reply.result?.content?.[0]?.text;
+    if (!text) return res.status(502).json({ error: "MCP returned no tool result" });
+    const payload = JSON.parse(text) as { ok?: boolean };
+    res.status(payload.ok === false ? 422 : 200).json(payload);
+  } catch (error) {
+    res.status(502).json({ error: `camera ask failed: ${String(error).slice(0, 160)}` });
+  }
 });
 
 app.get("/api/state", (_req, res) => {

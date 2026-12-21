@@ -619,3 +619,9 @@ Yesterday's latest row is preferred. If that partition is empty, the earliest ro
 `governance/policies.json` is the local Ranger policy and Atlas tag set. First match wins, and the last rule is default deny. MCP evaluates the tool name before it runs: reads of current state, Iceberg history, and the HITL queue are allowed; `agent_decide` is the only write. Anything else returns `denied by policy deny-default` and does not call a sidecar.
 
 The console stamps the same decision on every agent card (`ALLOW city-current-read`, `ALLOW city-history-read`, and the Atlas tags). The stamp is computed when the feed is served. It is not a new column on the Fluss action table.
+
+### 10.12 Camera ask on the console
+
+**Status:** Implemented
+
+The camera detail panel has one read-only button, **Ask about this camera**. The BFF calls MCP `city_camera_state` and shows freshness, the Ossie citation, and the governance stamp. There is no free-text box and no path that triggers the Flink agent or writes `agent.control`. Compose points the BFF at `http://mcp:8092/mcp`. If that service is down, the button reports the failure and the rest of the console keeps serving.

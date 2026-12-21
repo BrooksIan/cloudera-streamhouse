@@ -112,6 +112,7 @@ flowchart LR
 | Pull agent | Keyless chat on `:8093/ask` over those MCP tools; camera answers cite the Ossie SLA |
 | Camera replay | One Iceberg observation, classified by the agent detector, lands as a `replay-freshness` proposal |
 | Governance stamp | `governance/policies.json`: MCP default-deny, and the same allow/tag on each agent card |
+| Camera ask | Detail panel button calls MCP `city_camera_state` and shows freshness, Ossie, and the policy stamp |
 | Express BFF + React/MapLibre | Real-time board: map, entity cards, agent activity with approval buttons |
 
 On Cloudera, the same topology maps to Cloudera Flow Management (NiFi) for capture, Streams Messaging for transport, Streaming Analytics for transform, and Iceberg + Impala + SDX for serving and governance — see [docs/design.md §3–5](docs/design.md).

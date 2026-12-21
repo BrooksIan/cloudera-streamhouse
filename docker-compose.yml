@@ -355,6 +355,7 @@ services:
       CAMERA_STATE_SOURCE: "${CAMERA_STATE_SOURCE:-kafka}"
       FLUSS_LOOKUP_URL: "${FLUSS_LOOKUP_URL:-http://fluss-lookup:8088}"
       HISTORY_QUERY_URL: "${HISTORY_QUERY_URL:-http://iceberg-query:8091}"
+      MCP_URL: "${MCP_URL:-http://mcp:8092/mcp}"
       OSSIE_MODEL_PATH: /semantics/city-semantics.ossie.yaml
       GOVERNANCE_POLICY_PATH: /governance/policies.json
     volumes:
