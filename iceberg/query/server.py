@@ -26,6 +26,7 @@ PORT = int(os.environ.get("PORT", "8091"))
 SQL_CLIENT = os.environ.get("FLINK_SQL_CLIENT", "/opt/flink/bin/sql-client.sh")
 QUERY_TIMEOUT_S = int(os.environ.get("HISTORY_QUERY_TIMEOUT_S", "90"))
 CAMERA_ID_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+DAY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
 
 CATALOG_SQL = """
@@ -170,18 +171,25 @@ def audit_rows() -> dict[str, object]:
     }
 
 
-def camera_rows(camera_id: str) -> dict[str, object]:
+def camera_rows(camera_id: str, day: str = "") -> dict[str, object]:
     start = utc_day(-1)
+    if day:
+        where = f"camera_id = '{camera_id}' AND dt = '{day}'"
+        headline = f"observations for {camera_id} on {day}"
+    else:
+        where = f"camera_id = '{camera_id}' AND dt >= '{start}'"
+        headline = f"observations for {camera_id} since {start}"
     rows = run_sql(
         "SELECT camera_id, common_name, available, capture_ts, ingested_at, dt "
         "FROM iceberg.history.iceberg_camera_observations "
-        f"WHERE camera_id = '{camera_id}' AND dt >= '{start}' "
+        f"WHERE {where} "
         "ORDER BY ingested_at DESC "
         "LIMIT 80"
     )
     return {
         "camera_id": camera_id,
-        "headline": f"{len(rows)} observations for {camera_id} since {start}",
+        "day": day or None,
+        "headline": f"{len(rows)} {headline}",
         "rows": rows[:80],
     }
 
@@ -221,7 +229,11 @@ class Handler(BaseHTTPRequestHandler):
                 if not CAMERA_ID_RE.match(camera_id):
                     self._send(400, {"error": "invalid camera_id"})
                     return
-                self._send(200, camera_rows(camera_id))
+                day = parse_qs(parsed.query).get("day", [""])[0]
+                if day and not DAY_RE.match(day):
+                    self._send(400, {"error": "invalid day"})
+                    return
+                self._send(200, camera_rows(camera_id, day))
                 return
             self._send(404, {"error": "not found"})
         except subprocess.TimeoutExpired:

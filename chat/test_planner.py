@@ -32,6 +32,27 @@ class Plan(unittest.TestCase):
         self.assertIn("Ossie", result["answer"])
         self.assertEqual(result["ossieModel"], "streamhouse_city")
 
+    def test_replay_question_uses_history_tool(self):
+        caller = fake_caller({
+            "ok": True,
+            "camera_id": "JamCams_00001.01403",
+            "freshness": "stale",
+            "replay_day": "2026-12-20",
+            "ossieModel": "streamhouse_city",
+            "evidence": "freshness=stale SLA fresh≤600000ms from Ossie streamhouse_city",
+            "write_path": "iceberg camera observations → detector → agent.actions + fluss_agent_action",
+            "action": {"action_id": "replay-abc123", "status": "PENDING_APPROVAL"},
+        })
+        result = planner.ask(
+            "Replay yesterday's freshness of JamCams_00001.01403",
+            caller=caller,
+        )
+        self.assertEqual(caller.seen[0], "city_camera_replay")
+        self.assertEqual(caller.seen[2], 360.0)
+        self.assertTrue(result["citesOssie"])
+        self.assertEqual(result["action_id"], "replay-abc123")
+        self.assertIn("agent.actions", result["write_path"])
+
     def test_corridor_question(self):
         caller = fake_caller({
             "ok": True,

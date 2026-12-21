@@ -599,3 +599,15 @@ and `agent.audit`.
 ```bash
 ./tools/ask-city.sh "What is the freshness of JamCams_00001.01403?"
 ```
+
+### 10.10 Replay yesterday's camera freshness
+
+**Status:** Implemented
+
+One Iceberg observation is classified with the same detector the Flink agent uses (`staleness = ingested_at − capture_ts` against the Ossie SLA) and published as a single `replay-freshness` proposal. The proposal is written to `agent.actions` and upserted into `fluss_agent_action`. It is not written back onto `jamcam.observations`, so the live camera PK row stays on the current capture.
+
+Yesterday's latest row is preferred. If that partition is empty, the earliest row in the history window is used. The pull agent asks for it:
+
+```bash
+./tools/ask-city.sh "Replay yesterday's freshness of JamCams_00001.01403"
+```

@@ -322,6 +322,20 @@ assert d.get("freshness") in ("fresh","stale","dead"), d
 assert "Ossie" in (d.get("answer") or ""), d
 print("  pull", d.get("camera_id"), d.get("freshness"))'
   step "Pull agent answered a camera question from MCP and cited Ossie"
+
+  curl -sf --max-time 380 http://localhost:8093/ask \
+    -H 'Content-Type: application/json' \
+    -d "{\"question\":\"Replay yesterday's freshness of $mcp_cam\"}" | python3 -c '
+import json,sys
+d=json.load(sys.stdin)
+assert d.get("ok") is True, d
+assert d.get("tool")=="city_camera_replay", d
+assert d.get("citesOssie") is True, d
+assert d.get("freshness") in ("fresh","stale","dead"), d
+assert str(d.get("action_id") or "").startswith("replay-"), d
+assert "agent.actions" in (d.get("write_path") or ""), d
+print("  replay", d.get("camera_id"), d.get("replay_day"), d.get("freshness"), d.get("action_id"))'
+  step "Replay classified an Iceberg observation and published one proposal"
 fi
 
 echo ""

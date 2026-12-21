@@ -61,6 +61,7 @@ FLUSS_SINK=1 CAMERA_STATE_SOURCE=fluss docker compose --profile fluss up -d --bu
 cam=$(curl -s http://localhost:8200/api/state | python3 -c 'import json,sys; print(json.load(sys.stdin)["cameras"][0]["camera_id"])')
 ./tools/mcp-call.sh city_camera_state "{\"camera_id\":\"$cam\"}"
 ./tools/ask-city.sh "What is the freshness of $cam?"
+./tools/ask-city.sh "Replay yesterday's freshness of $cam"
 ```
 
 To exercise the agent loop: watch the **Agent Activity** panel for a `PENDING_APPROVAL` recommendation (e.g. a stale camera), click **Approve** or **Reject**, and see the decision flow through `agent.control` → executor → `agent.audit`. Then open **HISTORY** and run **Corridor post-mortem** (`Why was the corridor blocked at 14:05?`) and **Approval audit** (`Show every action the officer approved this week`). Click the **SLA** clock for the Ossie governance beat: the freshness threshold is the versioned `streamhouse_city` model, shared with the agent drafting prompt. For the MCP beat, point any MCP host at `http://localhost:8092/mcp` (or run `python mcp/server.py --stdio`) and ask about a camera: the tool returns live Fluss state plus Ossie freshness evidence. Approvals from that host still land on `agent.audit`.
@@ -109,6 +110,7 @@ flowchart LR
 | Flink Agents watchdog | Freshness-SLA detector, ReAct Fluss lookups, Mistral-backed (or stub/rule) recommender, HITL gate, executor — 79 unit tests |
 | MCP city tools | Streamable HTTP on `:8092/mcp`: camera/dock/transit lookups, corridor history, pending actions, HITL decide, audit tail |
 | Pull agent | Keyless chat on `:8093/ask` over those MCP tools; camera answers cite the Ossie SLA |
+| Camera replay | One Iceberg observation, classified by the agent detector, lands as a `replay-freshness` proposal |
 | Express BFF + React/MapLibre | Real-time board: map, entity cards, agent activity with approval buttons |
 
 On Cloudera, the same topology maps to Cloudera Flow Management (NiFi) for capture, Streams Messaging for transport, Streaming Analytics for transform, and Iceberg + Impala + SDX for serving and governance — see [docs/design.md §3–5](docs/design.md).

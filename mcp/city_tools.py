@@ -8,12 +8,14 @@ agent.control and the executor lands the outcome on agent.audit.
 
 from __future__ import annotations
 
+import importlib
 import json
 import os
 import re
+import sys
 import urllib.error
 import urllib.request
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable
 
@@ -31,6 +33,15 @@ MODEL_NAME_RE = re.compile(r"^name:\s*(\S+)", re.M)
 
 HttpGet = Callable[[str, float], dict[str, Any]]
 HttpPost = Callable[[str, dict[str, Any], float], dict[str, Any]]
+
+
+def _replay_module():
+    """Host tests live beside agent/; the MCP image copies replay.py onto /app."""
+    try:
+        return importlib.import_module("replay")
+    except ModuleNotFoundError:
+        sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "agent"))
+        return importlib.import_module("replay")
 
 
 def lookup_base() -> str:
@@ -233,6 +244,57 @@ def _point_lookup(
     return out
 
 
+def city_camera_replay(
+    camera_id: str,
+    getter: HttpGet = http_get,
+    poster: HttpPost = http_post,
+    publish: bool = True,
+) -> dict[str, Any]:
+    """Classify one historical Iceberg observation and publish one proposal.
+
+    The proposal lands on agent.actions and the Fluss action table. It does
+    not rewrite jamcam.observations or the live camera PK row.
+    """
+    checked = _require_id(camera_id, CAMERA_ID_RE, "camera_id")
+    if isinstance(checked, dict):
+        return checked
+    yesterday = (datetime.now(timezone.utc) - timedelta(days=1)).strftime("%Y-%m-%d")
+    history = getter(f"{history_base()}/camera/{checked}?day={yesterday}", 180.0)
+    if history.get("ok") is False and history.get("error"):
+        return {"ok": False, "camera_id": checked, "error": history.get("error"), "source": "iceberg"}
+    rows = list(history.get("rows") or [])
+    if not rows:
+        history = getter(f"{history_base()}/camera/{checked}", 180.0)
+        if history.get("ok") is False and history.get("error"):
+            return {"ok": False, "camera_id": checked, "error": history.get("error"), "source": "iceberg"}
+        rows = list(history.get("rows") or [])
+    sla = ossie_sla()
+    built = _replay_module().replay_action(
+        rows,
+        float(sla["freshnessSlaMs"]),
+        str(sla["ossieModel"]),
+    )
+    if not built.get("ok"):
+        built["camera_id"] = checked
+        return built
+    built["camera_id"] = checked
+    if not publish:
+        return built
+    posted = poster(f"{bff_base()}/api/agent-actions/replay", {"action": built["action"]}, 15.0)
+    if posted.get("ok") is False or posted.get("error"):
+        return {
+            "ok": False,
+            "camera_id": checked,
+            "error": posted.get("error") or "replay publish failed",
+            "status": posted.get("status"),
+            "action": built["action"],
+            "write_path": built["write_path"],
+        }
+    built["published"] = True
+    built["action_id"] = built["action"]["action_id"]
+    return built
+
+
 def city_dock_state(dock_id: str, getter: HttpGet = http_get) -> dict[str, Any]:
     return _point_lookup("docks", dock_id, "dock_id", getter)
 
@@ -402,6 +464,23 @@ TOOL_SPECS: list[dict[str, Any]] = [
         },
     },
     {
+        "name": "city_camera_replay",
+        "description": (
+            "Replay one camera's Iceberg history through the freshness detector. "
+            "Publishes a single replay-freshness proposal. Does not change live camera state."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "camera_id": {
+                    "type": "string",
+                    "description": "JamCam identifier, for example JamCams_00001.00001",
+                }
+            },
+            "required": ["camera_id"],
+        },
+    },
+    {
         "name": "city_dock_state",
         "description": "Look up one cycle-hire dock from the Fluss dock PK table.",
         "inputSchema": {
@@ -487,6 +566,8 @@ def call_tool(name: str, arguments: dict[str, Any] | None = None) -> dict[str, A
     args = arguments or {}
     if name == "city_camera_state":
         return city_camera_state(str(args.get("camera_id") or ""))
+    if name == "city_camera_replay":
+        return city_camera_replay(str(args.get("camera_id") or ""))
     if name == "city_dock_state":
         return city_dock_state(str(args.get("dock_id") or ""))
     if name == "city_transit_state":

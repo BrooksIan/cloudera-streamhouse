@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 from datetime import date, datetime
 from typing import Any
 
@@ -27,6 +28,13 @@ PORT = int(os.environ.get("PORT", "8088"))
 # long-running demo; a low cap drops corridor / dock / route rows and the
 # console HITL feed never sees them.
 SCAN_LIMIT = int(os.environ.get("FLUSS_SCAN_LIMIT", "100000"))
+REPLAY_KIND = "replay-freshness"
+REPLAY_ID_RE = re.compile(r"^replay-[a-f0-9]{12}$")
+CAMERA_ID_RE = re.compile(r"^JamCams_[A-Za-z0-9._-]+$")
+ACTION_FIELDS = (
+    "action_id", "camera_id", "common_name", "kind",
+    "evidence", "recommendation", "status", "updated_ts",
+)
 
 # Public scan names → (Fluss table, primary-key column).
 TABLES: dict[str, tuple[str, str]] = {
@@ -201,6 +209,41 @@ async def list_table(name: str) -> dict[str, Any]:
     except Exception as error:  # noqa: BLE001
         raise HTTPException(status_code=503, detail=str(error)[:200]) from error
     return {"rows": rows, "count": len(rows), "table": name}
+
+
+def _replay_row(body: dict[str, Any]) -> dict[str, str]:
+    """Only the Iceberg freshness replay may write, and only one proposal."""
+    if body.get("kind") != REPLAY_KIND or body.get("status") != "PENDING_APPROVAL":
+        raise HTTPException(status_code=400, detail="only replay-freshness proposals are writable")
+    action_id = str(body.get("action_id") or "")
+    camera_id = str(body.get("camera_id") or "")
+    if not REPLAY_ID_RE.match(action_id) or not CAMERA_ID_RE.match(camera_id):
+        raise HTTPException(status_code=400, detail="invalid replay action id")
+    row = {field: str(body.get(field) or "") for field in ACTION_FIELDS}
+    row["action_id"] = action_id
+    row["camera_id"] = camera_id
+    row["kind"] = REPLAY_KIND
+    row["status"] = "PENDING_APPROVAL"
+    if not row["evidence"] or not row["updated_ts"]:
+        raise HTTPException(status_code=400, detail="replay proposal needs evidence and updated_ts")
+    return row
+
+
+@app.post("/tables/actions")
+async def upsert_replay_action(body: dict[str, Any]) -> dict[str, Any]:
+    row = _replay_row(body)
+    try:
+        table, _lookuper, _pk = await _ensure_table("actions")
+        writer = table.new_upsert().create_writer()
+        writer.upsert(row)
+        flushed = writer.flush()
+        if asyncio.iscoroutine(flushed):
+            await flushed
+    except HTTPException:
+        raise
+    except Exception as error:  # noqa: BLE001
+        raise HTTPException(status_code=503, detail=str(error)[:200]) from error
+    return {"ok": True, "action_id": row["action_id"], "table": "actions"}
 
 
 @app.get("/tables/{name}/{row_id}")

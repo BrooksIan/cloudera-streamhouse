@@ -56,6 +56,41 @@ class Lookups(unittest.TestCase):
         row = city_tools.city_camera_state("no spaces allowed")
         self.assertFalse(row["ok"])
 
+    def test_replay_publishes_one_historical_proposal(self):
+        yesterday = (datetime.now(timezone.utc) - timedelta(days=1)).strftime("%Y-%m-%d")
+        seen = {}
+
+        def getter(url, timeout_s=8.0):
+            self.assertIn("/camera/JamCams_00001.01403", url)
+            self.assertIn(f"day={yesterday}", url)
+            return {
+                "ok": True,
+                "rows": [{
+                    "camera_id": "JamCams_00001.01403",
+                    "common_name": "A10",
+                    "available": "true",
+                    "capture_ts": f"{yesterday} 13:00:00",
+                    "ingested_at": f"{yesterday} 14:10:00",
+                    "dt": yesterday,
+                }],
+            }
+
+        def poster(url, body, timeout_s=8.0):
+            seen["url"] = url
+            seen["body"] = body
+            return {"ok": True}
+
+        row = city_tools.city_camera_replay(
+            "JamCams_00001.01403", getter=getter, poster=poster,
+        )
+        self.assertTrue(row["ok"])
+        self.assertEqual(row["freshness"], "stale")
+        self.assertEqual(row["replay_day"], yesterday)
+        self.assertIn("Ossie", row["evidence"])
+        self.assertTrue(seen["url"].endswith("/api/agent-actions/replay"))
+        self.assertEqual(seen["body"]["action"]["kind"], "replay-freshness")
+        self.assertNotIn("jamcam.observations", row["write_path"])
+
     def test_dock_and_transit_point_lookups(self):
         def getter(url, timeout_s=8.0):
             if "/tables/docks/BikePoints_1" in url:
@@ -144,6 +179,7 @@ class ToolDispatch(unittest.TestCase):
         names = [spec["name"] for spec in city_tools.TOOL_SPECS]
         self.assertEqual(names, [
             "city_camera_state",
+            "city_camera_replay",
             "city_dock_state",
             "city_transit_state",
             "city_corridor_history",

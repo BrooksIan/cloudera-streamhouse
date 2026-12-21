@@ -13,7 +13,7 @@ from mcp_client import call_tool
 
 CAMERA_RE = re.compile(r"JamCams_[A-Za-z0-9._-]+")
 DOCK_RE = re.compile(r"BikePoints_[A-Za-z0-9._-]+")
-ACTION_RE = re.compile(r"\b((?:act|dock|route|corridor)-[A-Za-z0-9]+)\b")
+ACTION_RE = re.compile(r"\b((?:act|dock|route|corridor|replay)-[A-Za-z0-9]+)\b")
 AS_OF_RE = re.compile(r"\b\d{1,2}:\d{2}\b")
 
 ToolCaller = Callable[[str, dict[str, Any], float], dict[str, Any]]
@@ -33,6 +33,8 @@ def plan(question: str) -> tuple[str, dict[str, Any], float] | dict[str, Any]:
             15.0,
         )
     camera = CAMERA_RE.search(text)
+    if camera and ("replay" in lowered or "yesterday" in lowered):
+        return ("city_camera_replay", {"camera_id": camera.group(0)}, 360.0)
     if camera:
         return ("city_camera_state", {"camera_id": camera.group(0)}, 15.0)
     dock = DOCK_RE.search(text)
@@ -55,9 +57,9 @@ def plan(question: str) -> tuple[str, dict[str, Any], float] | dict[str, Any]:
     return {
         "ok": False,
         "error": (
-            "Ask about a camera id (JamCams_…), a dock (BikePoints_…), "
-            "the corridor at 14:05, pending approvals, the audit tail, "
-            "or approve/reject an action id."
+            "Ask about a camera id (JamCams_…), replay yesterday's freshness, "
+            "a dock (BikePoints_…), the corridor at 14:05, pending approvals, "
+            "the audit tail, or approve/reject an action id."
         ),
     }
 
@@ -85,6 +87,28 @@ def render(tool: str, payload: dict[str, Any]) -> dict[str, Any]:
             "ossieModel": payload.get("ossieModel"),
             "evidence": evidence,
             "citesOssie": "Ossie" in evidence and bool(payload.get("ossieModel")),
+            "payload": payload,
+        }
+    if tool == "city_camera_replay":
+        evidence = str(payload.get("evidence") or "")
+        action = payload.get("action") or {}
+        answer = (
+            f"Replayed {payload.get('camera_id')} for {payload.get('replay_day')}: "
+            f"{payload.get('freshness')}. {evidence} "
+            f"Proposal {action.get('action_id')} is {action.get('status')}."
+        )
+        return {
+            "ok": True,
+            "tool": tool,
+            "answer": answer,
+            "camera_id": payload.get("camera_id"),
+            "freshness": payload.get("freshness"),
+            "replay_day": payload.get("replay_day"),
+            "action_id": action.get("action_id"),
+            "ossieModel": payload.get("ossieModel"),
+            "evidence": evidence,
+            "citesOssie": "Ossie" in evidence and bool(payload.get("ossieModel")),
+            "write_path": payload.get("write_path"),
             "payload": payload,
         }
     if tool == "city_dock_state":

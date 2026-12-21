@@ -594,6 +594,67 @@ app.put("/api/hitl", (req, res) => {
  * which the Flink agent's executor pipeline consumes. Approval, rejection and
  * actor identity are auditable stream events, not UI state.
  */
+const REPLAY_ID_RE = /^replay-[a-f0-9]{12}$/;
+const REPLAY_CAMERA_RE = /^JamCams_[A-Za-z0-9._-]+$/;
+
+/**
+ * One historical freshness proposal. The detector already classified the
+ * Iceberg row. This publishes that proposal onto agent.actions and, in the
+ * Fluss profile, upserts the action PK table. It does not approve anything
+ * and it does not touch live camera state.
+ */
+app.post("/api/agent-actions/replay", async (req, res) => {
+  const action = (req.body?.action ?? {}) as AgentAction;
+  if (action.kind !== "replay-freshness" || action.status !== "PENDING_APPROVAL") {
+    return res.status(400).json({ error: "only replay-freshness proposals are accepted" });
+  }
+  if (!REPLAY_ID_RE.test(action.action_id) || !REPLAY_CAMERA_RE.test(action.camera_id)) {
+    return res.status(400).json({ error: "invalid replay action" });
+  }
+  if (!action.evidence || !action.updated_ts) {
+    return res.status(400).json({ error: "replay proposal needs evidence and updated_ts" });
+  }
+  if (!controlProducer) return res.status(503).json({ error: "control producer not ready" });
+  try {
+    if (USE_FLUSS) {
+      const lookup = await fetch(`${FLUSS_LOOKUP_URL}/tables/actions`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(action),
+      });
+      if (!lookup.ok) {
+        const detail = await lookup.text();
+        return res.status(502).json({ error: `fluss upsert failed: ${detail.slice(0, 160)}` });
+      }
+    }
+    await controlProducer.send({
+      topic: AGENT_ACTIONS_TOPIC,
+      messages: [{ key: action.action_id, value: JSON.stringify(action) }],
+    });
+    const existing = agentActions.get(action.action_id);
+    if (!existing || existing.updated_ts <= action.updated_ts) {
+      agentActions.set(action.action_id, action);
+      const entityKey = `${action.camera_id}|${action.kind}`;
+      const previousId = pendingByEntity.get(entityKey);
+      if (previousId && previousId !== action.action_id) {
+        const previous = agentActions.get(previousId);
+        if (previous && previous.status === "PENDING_APPROVAL") {
+          previous.superseded_by = action.action_id;
+        }
+      }
+      pendingByEntity.set(entityKey, action.action_id);
+      pruneAgentActions();
+    }
+    res.json({
+      ok: true,
+      action_id: action.action_id,
+      write_path: "iceberg camera observations → detector → agent.actions + fluss_agent_action",
+    });
+  } catch (error) {
+    res.status(502).json({ error: `replay publish failed: ${String(error).slice(0, 160)}` });
+  }
+});
+
 app.post("/api/agent-actions/:id/decision", async (req, res) => {
   const action = agentActions.get(req.params.id);
   if (!action) return res.status(404).json({ error: "unknown action" });
