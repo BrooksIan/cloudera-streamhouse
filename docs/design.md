@@ -370,7 +370,7 @@ means. No new containers.
 
 ## 10. Next phase: Fluss current-state tier + Iceberg history tier
 
-**Status:** Phases 0–4 and Ossie implemented · **Owner:** Ian Brooks · **Created:** December 2026
+**Status:** Phases 0–4, Ossie, and MCP implemented · **Owner:** Ian Brooks · **Created:** December 2026
 
 ### 10.1 Motivation
 
@@ -545,7 +545,7 @@ Fluss/Iceberg tables to point at.
 
 ### 10.8 Project MCP server: the city as tools
 
-**Status:** Proposed (with or after §10 Phases 2–3) · **Source idea:** December 2026
+**Status:** Implemented · **Source idea:** December 2026
 
 Give the project its own MCP (Model Context Protocol) server so ANY MCP host —
 this coding agent, Claude, Agent Studio agents, a customer's copilot — gets the
@@ -575,6 +575,13 @@ Design notes:
    the model answers from live current state, cites staleness evidence, and
    the approval it requests is auditable like every other decision. No console
    required.
+
+**Landed:** `mcp/` Streamable HTTP server on `:8092/mcp` (stdio via
+`python server.py --stdio`). Tools call `fluss/lookup` and `iceberg/query`.
+`agent_decide` posts to the BFF HITL gate, which publishes `agent.control`;
+the executor still writes `agent.audit`. `--profile fluss` starts the sidecar.
+`./tools/mcp-call.sh city_camera_state '{"camera_id":"..."}'` is the demo beat:
+ask any MCP-connected agent about camera X.
 
 **Effort:** ~1 day after Phase 2 (the sidecar exists; MCP framing + tool
 schemas + governance beat are incremental).

@@ -243,6 +243,65 @@ exit(0 if ok and d.get("beat")=="approval-audit" else 1)' 2>/dev/null; do
     sleep 8
   done
   step "History beat: approval audit returned approved HITL decisions"
+
+  # --- MCP city tools: any host can read live state; decide stays on HITL --
+  until curl -sf http://localhost:8092/health | python3 -c '
+import json,sys
+d=json.load(sys.stdin)
+exit(0 if d.get("ok") and d.get("server")=="streamhouse-city" else 1)' 2>/dev/null; do
+    timed_out && { echo "TIMEOUT waiting for MCP server"; exit 1; }
+    sleep 3
+  done
+  curl -sf http://localhost:8092/mcp \
+    -H 'Content-Type: application/json' \
+    -H 'Accept: application/json, text/event-stream' \
+    -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' | python3 -c '
+import json,sys
+d=json.load(sys.stdin)
+names=[t["name"] for t in d["result"]["tools"]]
+need=["city_camera_state","city_dock_state","city_transit_state","city_corridor_history","agent_pending_actions","agent_decide","agent_audit_tail"]
+missing=[n for n in need if n not in names]
+assert not missing, missing
+print("  tools", ",".join(names))'
+  mcp_cam=$(curl -s http://localhost:8200/api/state | python3 -c 'import json,sys; print(json.load(sys.stdin)["cameras"][0]["camera_id"])')
+  curl -sf http://localhost:8092/mcp \
+    -H 'Content-Type: application/json' \
+    -H 'Accept: application/json, text/event-stream' \
+    -d "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"city_camera_state\",\"arguments\":{\"camera_id\":\"$mcp_cam\"}}}" \
+    | python3 -c '
+import json,sys
+d=json.load(sys.stdin)
+payload=json.loads(d["result"]["content"][0]["text"])
+assert payload.get("ok") is True, payload
+assert payload.get("freshness") in ("fresh","stale","dead"), payload
+assert payload.get("evidence"), payload
+assert payload.get("ossieModel")=="streamhouse_city", payload
+print("  camera", payload.get("camera_id"), payload.get("freshness"), payload.get("ageMs"))'
+  curl -sf http://localhost:8092/mcp \
+    -H 'Content-Type: application/json' \
+    -H 'Accept: application/json, text/event-stream' \
+    -d '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"city_corridor_history","arguments":{"as_of":"14:05"}}}' \
+    | python3 -c '
+import json,sys
+d=json.load(sys.stdin)
+payload=json.loads(d["result"]["content"][0]["text"])
+assert payload.get("ok") is True, payload
+rows=payload.get("rows") or []
+ok=any(r.get("appliance_id")=="ICEBERG-SEED" and "14:05" in (r.get("updated_ts") or "") for r in rows)
+assert ok, payload
+print("  corridor", payload.get("headline"))'
+  curl -sf http://localhost:8092/mcp \
+    -H 'Content-Type: application/json' \
+    -H 'Accept: application/json, text/event-stream' \
+    -d '{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"agent_audit_tail","arguments":{"n":5}}}' \
+    | python3 -c '
+import json,sys
+d=json.load(sys.stdin)
+payload=json.loads(d["result"]["content"][0]["text"])
+assert payload.get("ok") is True, payload
+assert payload.get("count",0) >= 1, payload
+print("  audit", payload.get("count"))'
+  step "MCP city tools: camera freshness, corridor 14:05, audit tail"
 fi
 
 echo ""

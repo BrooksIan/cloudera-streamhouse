@@ -286,6 +286,36 @@ services:
       timeout: 5s
       retries: 12
 
+  # Phase MCP: city tools over the lookup + history sidecars. The only write
+  # is agent_decide, which posts to the BFF HITL gate (agent.control → audit).
+  mcp:
+    build:
+      context: .
+      dockerfile: mcp/Dockerfile
+    profiles: ["fluss"]
+    ports:
+      - "8092:8092"
+    depends_on:
+      fluss-lookup:
+        condition: service_started
+      iceberg-query:
+        condition: service_healthy
+      bff:
+        condition: service_started
+    environment:
+      PORT: "8092"
+      FLUSS_LOOKUP_URL: "${FLUSS_LOOKUP_URL:-http://fluss-lookup:8088}"
+      HISTORY_QUERY_URL: "${HISTORY_QUERY_URL:-http://iceberg-query:8091}"
+      BFF_URL: "http://bff:8200"
+      OSSIE_MODEL_PATH: /semantics/city-semantics.ossie.yaml
+    volumes:
+      - ./semantics:/semantics:ro
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8092/health', timeout=5)"]
+      interval: 10s
+      timeout: 5s
+      retries: 8
+
   # ---------------------------------------------------------------- Console
   bff:
     build: ./console

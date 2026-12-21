@@ -1,0 +1,511 @@
+"""City MCP tools over the existing Streamhouse sidecars.
+
+Stdlib HTTP so host unit tests need no extra packages. Reads go to the Fluss
+lookup sidecar and the Iceberg history sidecar. The only write is
+agent_decide, which posts to the BFF HITL gate; that gate publishes
+agent.control and the executor lands the outcome on agent.audit.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import urllib.error
+import urllib.request
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Callable
+
+DEFAULT_LOOKUP = "http://fluss-lookup:8088"
+DEFAULT_HISTORY = "http://iceberg-query:8091"
+DEFAULT_BFF = "http://bff:8200"
+DEFAULT_SLA_MS = 600_000.0
+DEFAULT_STALE_FACTOR = 2.0
+MODEL_NAME = "city-semantics.ossie.yaml"
+CAMERA_ID_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+ROW_ID_RE = re.compile(r"^[A-Za-z0-9._:-]+$")
+SLA_RE = re.compile(r"freshness_sla_ms:\s*([0-9.]+)")
+STALE_RE = re.compile(r"stale_factor:\s*([0-9.]+)")
+MODEL_NAME_RE = re.compile(r"^name:\s*(\S+)", re.M)
+
+HttpGet = Callable[[str, float], dict[str, Any]]
+HttpPost = Callable[[str, dict[str, Any], float], dict[str, Any]]
+
+
+def lookup_base() -> str:
+    return (os.environ.get("FLUSS_LOOKUP_URL") or DEFAULT_LOOKUP).rstrip("/")
+
+
+def history_base() -> str:
+    return (os.environ.get("HISTORY_QUERY_URL") or DEFAULT_HISTORY).rstrip("/")
+
+
+def bff_base() -> str:
+    return (os.environ.get("BFF_URL") or DEFAULT_BFF).rstrip("/")
+
+
+def _model_path() -> Path | None:
+    env = (os.environ.get("OSSIE_MODEL_PATH") or "").strip()
+    here = Path(__file__).resolve().parent
+    candidates = []
+    if env:
+        candidates.append(Path(env))
+    candidates.extend([
+        Path("/semantics") / MODEL_NAME,
+        here.parent / "semantics" / MODEL_NAME,
+        Path.cwd() / "semantics" / MODEL_NAME,
+    ])
+    for path in candidates:
+        if path.is_file():
+            return path
+    return None
+
+
+def ossie_sla() -> dict[str, Any]:
+    env_sla = (os.environ.get("FRESHNESS_SLA_MS") or "").strip()
+    sla = float(env_sla) if env_sla else DEFAULT_SLA_MS
+    stale = DEFAULT_STALE_FACTOR
+    name = "streamhouse_city"
+    path = _model_path()
+    if path is not None:
+        text = path.read_text(encoding="utf-8")
+        if not env_sla:
+            match = SLA_RE.search(text)
+            if match:
+                sla = float(match.group(1))
+        match = STALE_RE.search(text)
+        if match:
+            stale = float(match.group(1))
+        match = MODEL_NAME_RE.search(text)
+        if match:
+            name = match.group(1)
+    return {"freshnessSlaMs": sla, "staleFactor": stale, "ossieModel": name}
+
+
+def _decode(raw: bytes) -> dict[str, Any]:
+    payload = json.loads(raw.decode("utf-8"))
+    if isinstance(payload, dict):
+        return payload
+    return {"ok": True, "value": payload}
+
+
+def http_get(url: str, timeout_s: float = 8.0) -> dict[str, Any]:
+    request = urllib.request.Request(url, headers={"Accept": "application/json"})
+    try:
+        with urllib.request.urlopen(request, timeout=timeout_s) as response:
+            payload = _decode(response.read())
+    except urllib.error.HTTPError as error:
+        body = error.read().decode("utf-8", "replace")[:300]
+        try:
+            parsed = json.loads(body)
+            if isinstance(parsed, dict):
+                parsed.setdefault("ok", False)
+                parsed.setdefault("status", error.code)
+                return parsed
+        except json.JSONDecodeError:
+            pass
+        return {"ok": False, "status": error.code, "error": body, "url": url}
+    except Exception as error:  # noqa: BLE001 — tool failures become model-visible evidence
+        return {"ok": False, "error": str(error)[:200], "url": url}
+    payload.setdefault("ok", True)
+    return payload
+
+
+def http_post(url: str, body: dict[str, Any], timeout_s: float = 8.0) -> dict[str, Any]:
+    data = json.dumps(body).encode("utf-8")
+    request = urllib.request.Request(
+        url,
+        data=data,
+        headers={"Accept": "application/json", "Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=timeout_s) as response:
+            payload = _decode(response.read())
+    except urllib.error.HTTPError as error:
+        raw = error.read().decode("utf-8", "replace")[:300]
+        try:
+            parsed = json.loads(raw)
+            if isinstance(parsed, dict):
+                parsed.setdefault("ok", False)
+                parsed.setdefault("status", error.code)
+                return parsed
+        except json.JSONDecodeError:
+            pass
+        return {"ok": False, "status": error.code, "error": raw, "url": url}
+    except Exception as error:  # noqa: BLE001
+        return {"ok": False, "error": str(error)[:200], "url": url}
+    payload.setdefault("ok", True)
+    return payload
+
+
+def _parse_ts(value: Any) -> datetime | None:
+    if not value:
+        return None
+    text = str(value).replace("Z", "+00:00")
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed
+
+
+def freshness_for(camera: dict[str, Any], now: datetime | None = None) -> dict[str, Any]:
+    sla = ossie_sla()
+    clock = now or datetime.now(timezone.utc)
+    capture = _parse_ts(camera.get("capture_ts"))
+    age_ms = None if capture is None else max(0, int((clock - capture).total_seconds() * 1000))
+    available = bool(camera.get("available"))
+    if not available or age_ms is None or age_ms > sla["freshnessSlaMs"] * sla["staleFactor"]:
+        freshness = "dead"
+    elif age_ms > sla["freshnessSlaMs"]:
+        freshness = "stale"
+    else:
+        freshness = "fresh"
+    evidence = (
+        f"{camera.get('camera_id')} capture_ts={camera.get('capture_ts')} "
+        f"ageMs={age_ms} freshness={freshness} "
+        f"SLA fresh≤{int(sla['freshnessSlaMs'])}ms from Ossie {sla['ossieModel']}"
+    )
+    return {
+        "ageMs": age_ms,
+        "freshness": freshness,
+        "freshnessSlaMs": sla["freshnessSlaMs"],
+        "staleFactor": sla["staleFactor"],
+        "ossieModel": sla["ossieModel"],
+        "evidence": evidence,
+    }
+
+
+def _require_id(value: str, pattern: re.Pattern[str], label: str) -> str | dict[str, Any]:
+    text = (value or "").strip()
+    if not text or not pattern.match(text):
+        return {"ok": False, "error": f"invalid {label}"}
+    return text
+
+
+def city_camera_state(
+    camera_id: str,
+    getter: HttpGet = http_get,
+) -> dict[str, Any]:
+    checked = _require_id(camera_id, CAMERA_ID_RE, "camera_id")
+    if isinstance(checked, dict):
+        return checked
+    row = getter(f"{lookup_base()}/tables/cameras/{checked}", 8.0)
+    if not row.get("ok", True) or row.get("error") or row.get("status") in (404, 503):
+        return {
+            "ok": False,
+            "camera_id": checked,
+            "error": row.get("error") or row.get("detail") or "camera lookup failed",
+            "status": row.get("status"),
+        }
+    view = dict(row)
+    view.update(freshness_for(row))
+    view["ok"] = True
+    view["source"] = "fluss"
+    return view
+
+
+def _point_lookup(
+    table: str,
+    row_id: str,
+    label: str,
+    getter: HttpGet,
+) -> dict[str, Any]:
+    checked = _require_id(row_id, ROW_ID_RE, label)
+    if isinstance(checked, dict):
+        return checked
+    row = getter(f"{lookup_base()}/tables/{table}/{checked}", 8.0)
+    if not row.get("ok", True) or row.get("error") or row.get("status") in (404, 503):
+        return {
+            "ok": False,
+            label: checked,
+            "error": row.get("error") or row.get("detail") or f"{table} lookup failed",
+            "status": row.get("status"),
+        }
+    out = dict(row)
+    out["ok"] = True
+    out["source"] = "fluss"
+    out["table"] = table
+    return out
+
+
+def city_dock_state(dock_id: str, getter: HttpGet = http_get) -> dict[str, Any]:
+    return _point_lookup("docks", dock_id, "dock_id", getter)
+
+
+def city_transit_state(line_id: str, getter: HttpGet = http_get) -> dict[str, Any]:
+    return _point_lookup("transit", line_id, "line_id", getter)
+
+
+def city_corridor_history(
+    segment_id: str = "",
+    as_of: str = "",
+    getter: HttpGet = http_get,
+) -> dict[str, Any]:
+    payload = getter(f"{history_base()}/corridor/postmortem", 180.0)
+    if not payload.get("ok", True) and payload.get("error"):
+        return {"ok": False, "error": payload.get("error"), "source": "iceberg"}
+    rows = list(payload.get("rows") or [])
+    segment = (segment_id or "").strip()
+    as_of_text = (as_of or "").strip()
+    if segment:
+        if not ROW_ID_RE.match(segment):
+            return {"ok": False, "error": "invalid segment_id"}
+        rows = [row for row in rows if (row.get("appliance_id") or "") == segment]
+    if as_of_text:
+        rows = [
+            row for row in rows
+            if as_of_text in (row.get("updated_ts") or "") or as_of_text == (row.get("dt") or "")
+        ]
+    headline = payload.get("headline") or "No corridor verdicts in Iceberg yet."
+    if rows:
+        row = rows[0]
+        headline = (
+            f"{row.get('appliance_id')} was {row.get('verdict')} at "
+            f"{row.get('updated_ts')} — {row.get('evidence')}"
+        )
+    elif segment or as_of_text:
+        headline = "No matching corridor verdicts in Iceberg for that segment/as_of."
+    return {
+        "ok": True,
+        "source": "iceberg",
+        "beat": payload.get("beat") or "corridor-postmortem",
+        "question": payload.get("question") or "Why was the corridor blocked at 14:05?",
+        "headline": headline,
+        "segment_id": segment or None,
+        "as_of": as_of_text or None,
+        "rows": rows[:80],
+        "count": len(rows[:80]),
+    }
+
+
+def agent_pending_actions(getter: HttpGet = http_get) -> dict[str, Any]:
+    payload = getter(f"{bff_base()}/api/agent-events", 8.0)
+    if payload.get("ok") is False:
+        # Fallback: Fluss action table, newest pending rows only.
+        scan = getter(f"{lookup_base()}/tables/actions", 15.0)
+        rows = list(scan.get("rows") or [])
+        pending = [
+            row for row in rows
+            if (row.get("status") or "") == "PENDING_APPROVAL"
+        ]
+        pending.sort(key=lambda row: str(row.get("updated_ts") or ""), reverse=True)
+        return {
+            "ok": bool(scan.get("ok", True) and not scan.get("error")),
+            "source": "fluss",
+            "hitlEnforced": True,
+            "actions": pending[:40],
+            "count": len(pending[:40]),
+            "error": scan.get("error"),
+        }
+    actions = [
+        action for action in (payload.get("actions") or [])
+        if action.get("status") == "PENDING_APPROVAL" and not action.get("superseded_by")
+    ]
+    return {
+        "ok": True,
+        "source": "bff-hitl",
+        "hitlEnforced": bool(payload.get("hitlEnforced", True)),
+        "actions": actions[:40],
+        "count": len(actions[:40]),
+    }
+
+
+def agent_decide(
+    action_id: str,
+    approve: bool | str,
+    reason: str = "",
+    poster: HttpPost = http_post,
+) -> dict[str, Any]:
+    checked = _require_id(action_id, ROW_ID_RE, "action_id")
+    if isinstance(checked, dict):
+        return checked
+    if isinstance(approve, str):
+        flag = approve.strip().lower()
+        if flag in ("true", "1", "yes", "approved", "approve"):
+            approved = True
+        elif flag in ("false", "0", "no", "rejected", "reject"):
+            approved = False
+        else:
+            return {"ok": False, "error": "approve must be true or false"}
+    else:
+        approved = bool(approve)
+    decision = "APPROVED" if approved else "REJECTED"
+    actor = "mcp-host"
+    note = (reason or "").strip()
+    if note:
+        actor = f"mcp-host: {note}"[:80]
+    result = poster(
+        f"{bff_base()}/api/agent-actions/{checked}/decision",
+        {"decision": decision, "actor": actor},
+        8.0,
+    )
+    if result.get("ok") is False or result.get("error"):
+        return {
+            "ok": False,
+            "action_id": checked,
+            "decision": decision,
+            "error": result.get("error") or "HITL gate refused the decision",
+            "status": result.get("status"),
+            "write_path": "bff /api/agent-actions/:id/decision → agent.control → executor → agent.audit",
+        }
+    return {
+        "ok": True,
+        "action_id": checked,
+        "decision": result.get("decision") or decision,
+        "actor": actor,
+        "write_path": "bff /api/agent-actions/:id/decision → agent.control → executor → agent.audit",
+    }
+
+
+def agent_audit_tail(n: int = 20, getter: HttpGet = http_get) -> dict[str, Any]:
+    try:
+        limit = int(n)
+    except (TypeError, ValueError):
+        return {"ok": False, "error": "n must be an integer"}
+    limit = max(1, min(limit, 80))
+    payload = getter(f"{history_base()}/audit", 180.0)
+    if payload.get("ok") is False and payload.get("error"):
+        return {"ok": False, "error": payload.get("error"), "source": "iceberg"}
+    rows = list(payload.get("rows") or [])[:limit]
+    return {
+        "ok": True,
+        "source": "iceberg",
+        "beat": payload.get("beat") or "approval-audit",
+        "question": payload.get("question") or "Show every action the officer approved this week",
+        "headline": payload.get("headline") or f"Latest {len(rows)} approved decisions",
+        "rows": rows,
+        "count": len(rows),
+    }
+
+
+TOOL_SPECS: list[dict[str, Any]] = [
+    {
+        "name": "city_camera_state",
+        "description": (
+            "Look up one traffic camera from Fluss current state and cite "
+            "freshness against the Ossie SLA."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "camera_id": {
+                    "type": "string",
+                    "description": "JamCam identifier, for example JamCams_00001.00001",
+                }
+            },
+            "required": ["camera_id"],
+        },
+    },
+    {
+        "name": "city_dock_state",
+        "description": "Look up one cycle-hire dock from the Fluss dock PK table.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "dock_id": {"type": "string", "description": "Dock identifier"},
+            },
+            "required": ["dock_id"],
+        },
+    },
+    {
+        "name": "city_transit_state",
+        "description": "Look up one transit line from the Fluss transit PK table.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "line_id": {"type": "string", "description": "Transit line identifier"},
+            },
+            "required": ["line_id"],
+        },
+    },
+    {
+        "name": "city_corridor_history",
+        "description": (
+            "Query Iceberg corridor verdicts. Optional segment_id (appliance_id) "
+            "and as_of (timestamp fragment or dt) filter the post-mortem rows."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "segment_id": {"type": "string", "description": "Corridor appliance_id"},
+                "as_of": {
+                    "type": "string",
+                    "description": "Timestamp fragment such as 14:05, or a dt date",
+                },
+            },
+        },
+    },
+    {
+        "name": "agent_pending_actions",
+        "description": (
+            "List open PENDING_APPROVAL proposals with evidence. Decisions still "
+            "go through the HITL gate."
+        ),
+        "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "agent_decide",
+        "description": (
+            "The only write tool. Records a human APPROVED or REJECTED decision "
+            "through the existing HITL gate so the outcome lands on agent.audit."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action_id": {"type": "string"},
+                "approve": {
+                    "type": "boolean",
+                    "description": "true to approve, false to reject",
+                },
+                "reason": {
+                    "type": "string",
+                    "description": "Short actor note stored with the HITL decision",
+                },
+            },
+            "required": ["action_id", "approve"],
+        },
+    },
+    {
+        "name": "agent_audit_tail",
+        "description": "Recent approved HITL decisions from Iceberg agent_audit.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "n": {"type": "integer", "description": "How many rows to return (1-80)"},
+            },
+        },
+    },
+]
+
+
+def call_tool(name: str, arguments: dict[str, Any] | None = None) -> dict[str, Any]:
+    args = arguments or {}
+    if name == "city_camera_state":
+        return city_camera_state(str(args.get("camera_id") or ""))
+    if name == "city_dock_state":
+        return city_dock_state(str(args.get("dock_id") or ""))
+    if name == "city_transit_state":
+        return city_transit_state(str(args.get("line_id") or ""))
+    if name == "city_corridor_history":
+        return city_corridor_history(
+            str(args.get("segment_id") or ""),
+            str(args.get("as_of") or ""),
+        )
+    if name == "agent_pending_actions":
+        return agent_pending_actions()
+    if name == "agent_decide":
+        if "approve" not in args:
+            return {"ok": False, "error": "approve is required"}
+        return agent_decide(
+            str(args.get("action_id") or ""),
+            args.get("approve"),
+            str(args.get("reason") or ""),
+        )
+    if name == "agent_audit_tail":
+        return agent_audit_tail(args.get("n", 20))
+    return {"ok": False, "error": f"unknown tool {name}"}
