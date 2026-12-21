@@ -51,11 +51,12 @@ docker compose up -d          # kafka + flink + ingest + agent + console
 open http://localhost:8200    # city current-state board
 ```
 
-Fluss current-state tier (Phase 2) plus Flink Agents (Phase 2.5): dual-write current state to Fluss, serve the console from lookups, and run camera recommendations through a ReAct job whose tools are those lookups. Kafka remains the rollback path (`CAMERA_STATE_SOURCE=kafka`). `AGENT_RUNTIME=framework` keeps the pre-Agents wrapper.
+Fluss current-state tier (Phase 2), Flink Agents (Phase 2.5), and Iceberg history (Phase 3): dual-write current state to Fluss, serve the console from lookups, run camera recommendations through a ReAct job whose tools are those lookups, and append observations / corridor verdicts / HITL audit into Iceberg on MinIO. Kafka remains the rollback path (`CAMERA_STATE_SOURCE=kafka`). `AGENT_RUNTIME=framework` keeps the pre-Agents wrapper. Iceberg consumes history and never serves the live console.
 
 ```bash
 FLUSS_SINK=1 CAMERA_STATE_SOURCE=fluss docker compose --profile fluss up -d --build
 ./tools/e2e-check.sh
+./tools/iceberg-timetravel.sh   # yesterday's corridor verdicts from Iceberg
 ```
 
 To exercise the agent loop: watch the **Agent Activity** panel for a `PENDING_APPROVAL` recommendation (e.g. a stale camera), click **Approve** or **Reject**, and see the decision flow through `agent.control` → executor → `agent.audit`.
@@ -117,10 +118,10 @@ On Cloudera, the same topology maps to Cloudera Flow Management (NiFi) for captu
 | Path | Description |
 | --- | --- |
 | `ingest/` | TypeScript pollers: TfL JamCams, BODS bus GPS, docks, disruptions → Kafka (unit-tested) |
-| `flink/` | Flink SQL current-state job + submit script |
+| `flink/` | Flink SQL current-state job, Iceberg history append, submit scripts |
 | `agent/` | Watchdog agent: detector, Flink Agents ReAct tools, HITL gate, executor (+ Dockerfile, tests) |
 | `console/` | TypeScript console: React + MapLibre UI, Express BFF, shared types (+ Dockerfile) |
-| `tools/` | `e2e-check.sh` cold-start verification |
+| `tools/` | `e2e-check.sh` cold-start verification and `iceberg-timetravel.sh` |
 | `docs/` | Extended design documentation (`design.md` — full architecture, Cloudera mapping, next-phase plan) |
 | `assets/` | Diagrams and screenshots |
 | `docker-compose.yml` | Full local stack: Kafka, Flink, ingest, agent, console |

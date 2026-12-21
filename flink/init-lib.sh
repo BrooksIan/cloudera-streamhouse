@@ -8,6 +8,11 @@ set -euo pipefail
 rm -f /flink-lib/flink-sql-connector-kafka-*.jar /flink-lib/fluss-flink-*.jar \
       /flink-lib/flink-agents-*.jar
 cp -n /opt/flink/lib/* /flink-lib/ 2>/dev/null || true
+# Shared checkpoint volume is mounted here only so this root init can make it
+# writable for the Flink user on jobmanager/taskmanager.
+if [ -d /flink-checkpoints ]; then
+  chmod 777 /flink-checkpoints
+fi
 # PyFlink needs the flink-python jar on the JVM side (ships in /opt).
 cp -n /opt/flink/opt/flink-python-*.jar /flink-lib/ 2>/dev/null || true
 curl -fsSL -o /flink-lib/flink-sql-connector-kafka-5.1.0-2.3.jar \
@@ -17,6 +22,35 @@ curl -fsSL -o /flink-lib/flink-sql-connector-kafka-5.1.0-2.3.jar \
 if [ ! -f /flink-lib/fluss-flink-2.3-1.0.0.jar ]; then
   curl -fsSL -o /flink-lib/fluss-flink-2.3-1.0.0.jar \
     https://repo1.maven.org/maven2/org/apache/fluss/fluss-flink-2.3/1.0.0/fluss-flink-2.3-1.0.0.jar
+fi
+# Iceberg history tier (Phase 3). JDBC catalog + S3FileIO on MinIO.
+# Fluss 1.0 lake tiering is pinned to Iceberg 1.10.1 and would rewrite the
+# current-state PK tables; the design Iceberg tables are append history, so
+# the Flink SQL append job is the Phase 3 path. Drop leftover Iceberg jars
+# from a previous pin so a persisted volume cannot mix runtimes.
+for jar in /flink-lib/iceberg-flink-runtime-*.jar /flink-lib/iceberg-aws-bundle-*.jar \
+           /flink-lib/hadoop-apache-*.jar; do
+  [ -e "$jar" ] || continue
+  case "$jar" in
+    */iceberg-flink-runtime-2.3-1.12.0.jar|*/iceberg-aws-bundle-1.12.0.jar|*/hadoop-apache-3.3.5-2.jar) ;;
+    *) rm -f "$jar" ;;
+  esac
+done
+if [ ! -f /flink-lib/iceberg-flink-runtime-2.3-1.12.0.jar ]; then
+  curl -fsSL -o /flink-lib/iceberg-flink-runtime-2.3-1.12.0.jar \
+    https://repo1.maven.org/maven2/org/apache/iceberg/iceberg-flink-runtime-2.3/1.12.0/iceberg-flink-runtime-2.3-1.12.0.jar
+fi
+if [ ! -f /flink-lib/iceberg-aws-bundle-1.12.0.jar ]; then
+  curl -fsSL -o /flink-lib/iceberg-aws-bundle-1.12.0.jar \
+    https://repo1.maven.org/maven2/org/apache/iceberg/iceberg-aws-bundle/1.12.0/iceberg-aws-bundle-1.12.0.jar
+fi
+if [ ! -f /flink-lib/hadoop-apache-3.3.5-2.jar ]; then
+  curl -fsSL -o /flink-lib/hadoop-apache-3.3.5-2.jar \
+    https://repo1.maven.org/maven2/io/trino/hadoop/hadoop-apache/3.3.5-2/hadoop-apache-3.3.5-2.jar
+fi
+if [ ! -f /flink-lib/postgresql-42.7.4.jar ]; then
+  curl -fsSL -o /flink-lib/postgresql-42.7.4.jar \
+    https://repo1.maven.org/maven2/org/postgresql/postgresql/42.7.4/postgresql-42.7.4.jar
 fi
 # PyFlink Agents jobs register their own thin JARs from the flink-agents
 # package. The fat dist JAR must stay out of lib: it shadows Fluss catalog

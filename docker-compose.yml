@@ -62,6 +62,7 @@ services:
     user: "0:0"
     volumes:
       - flink-lib:/flink-lib
+      - flink-checkpoints:/flink-checkpoints
       - ./flink/init-lib.sh:/scripts/init-lib.sh:ro
     entrypoint: ["/bin/bash", "/scripts/init-lib.sh"]
 
@@ -83,10 +84,14 @@ services:
         condition: service_completed_successfully
     command: jobmanager
     environment:
-      FLINK_PROPERTIES: "jobmanager.rpc.address: flink-jobmanager\nexecution.checkpointing.interval: 10s\nclassloader.parent-first-patterns.additional: org.apache.fluss."
+      FLINK_PROPERTIES: "jobmanager.rpc.address: flink-jobmanager\nexecution.checkpointing.interval: 10s\njobmanager.memory.process.size: 2048m\nstate.checkpoint-storage: filesystem\nstate.checkpoints.dir: file:///opt/flink/checkpoints\nclassloader.parent-first-patterns.additional: org.apache.fluss."
       PYTHONPATH: /usr/local/lib/python3.12/dist-packages
+      AWS_ACCESS_KEY_ID: minioadmin
+      AWS_SECRET_ACCESS_KEY: minioadmin
+      AWS_REGION: us-east-1
     volumes:
       - flink-lib:/opt/flink/lib
+      - flink-checkpoints:/opt/flink/checkpoints
       - ./flink/sql:/sql:ro
     healthcheck:
       test: ["CMD-SHELL", "curl -sf http://localhost:8081/overview >/dev/null || exit 1"]
@@ -105,8 +110,11 @@ services:
         condition: service_healthy
     command: taskmanager
     environment:
-      FLINK_PROPERTIES: "jobmanager.rpc.address: flink-jobmanager\ntaskmanager.numberOfTaskSlots: 2\npython.executable: /usr/bin/python3\nclassloader.parent-first-patterns.additional: org.apache.fluss."
+      FLINK_PROPERTIES: "jobmanager.rpc.address: flink-jobmanager\ntaskmanager.numberOfTaskSlots: 4\ntaskmanager.memory.process.size: 6144m\ntaskmanager.memory.framework.off-heap.size: 256m\ntaskmanager.memory.task.off-heap.size: 512m\nstate.checkpoint-storage: filesystem\nstate.checkpoints.dir: file:///opt/flink/checkpoints\npython.executable: /usr/bin/python3\nclassloader.parent-first-patterns.additional: org.apache.fluss."
       PYTHONPATH: /usr/local/lib/python3.12/dist-packages
+      AWS_ACCESS_KEY_ID: minioadmin
+      AWS_SECRET_ACCESS_KEY: minioadmin
+      AWS_REGION: us-east-1
       KAFKA_BROKERS: kafka:9092
       FRESHNESS_SLA_MS: "600000"
       RE_EMIT_MS: "1800000"
@@ -122,6 +130,7 @@ services:
       REACT_STUB_URL: "${REACT_STUB_URL:-http://react-stub:8090/v1}"
     volumes:
       - flink-lib:/opt/flink/lib
+      - flink-checkpoints:/opt/flink/checkpoints
 
   # Submits the SQL job, then exits; the job runs detached on the cluster.
   flink-sql-runner:
@@ -206,6 +215,38 @@ services:
       MISTRAL_BASE_URL: "${MISTRAL_BASE_URL:-}"
       REACT_STUB_URL: "${REACT_STUB_URL:-http://react-stub:8090/v1}"
     command: ["bash", "/scripts/submit-agent.sh"]
+    restart: "no"
+
+  # Phase 3: Kafka → Iceberg history append. Additive; Iceberg never serves
+  # the live console. Starts with --profile fluss alongside the current-state
+  # tier. Official minio/minio images are unpublished, so the warehouse uses
+  # the pinned MinIO-compatible pgsty/minio build.
+  flink-iceberg-runner:
+    image: streamhouse/flink-python:2.3
+    profiles: ["fluss"]
+    depends_on:
+      kafka:
+        condition: service_healthy
+      flink-jobmanager:
+        condition: service_healthy
+      flink-taskmanager:
+        condition: service_started
+      minio-init:
+        condition: service_completed_successfully
+      iceberg-catalog:
+        condition: service_healthy
+      flink-python-build:
+        condition: service_completed_successfully
+    volumes:
+      - flink-lib:/opt/flink/lib
+      - ./flink/sql:/sql:ro
+      - ./flink/submit-iceberg.sh:/scripts/submit-iceberg.sh:ro
+    command: ["bash", "/scripts/submit-iceberg.sh"]
+    environment:
+      FLINK_PROPERTIES: "rest.address: flink-jobmanager\nrest.port: 8081"
+      AWS_ACCESS_KEY_ID: minioadmin
+      AWS_SECRET_ACCESS_KEY: minioadmin
+      AWS_REGION: us-east-1
     restart: "no"
 
   # ---------------------------------------------------------------- Console
@@ -305,10 +346,51 @@ services:
       FLUSS_CAMERA_TABLE: fluss_camera_state
       PORT: "8088"
 
+  # Phase 3 Iceberg warehouse. Separate from Fluss remote storage so a
+  # history-tier outage cannot take down current-state lookups.
+  minio:
+    image: pgsty/minio:RELEASE.2026-08-04T00-00-00Z
+    profiles: ["fluss"]
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: minioadmin
+      MINIO_ROOT_PASSWORD: minioadmin
+    volumes:
+      - minio-data:/data
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://localhost:9000/minio/health/live"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  minio-init:
+    image: pgsty/minio:RELEASE.2026-08-04T00-00-00Z
+    profiles: ["fluss"]
+    depends_on:
+      minio:
+        condition: service_healthy
+    entrypoint: ["/bin/sh", "-c"]
+    command: ["mc alias set local http://minio:9000 minioadmin minioadmin && mc mb --ignore-existing local/iceberg && echo 'iceberg bucket ready'"]
+
+  iceberg-catalog:
+    image: postgres:16-alpine
+    profiles: ["fluss"]
+    environment:
+      POSTGRES_USER: iceberg
+      POSTGRES_PASSWORD: iceberg
+      POSTGRES_DB: iceberg
+    volumes:
+      - iceberg-catalog:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U iceberg -d iceberg"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
   # Phase 0 decision gate: PK-table upsert + point lookup through the SAME
   # Flink 2.3 cluster the current-state job runs on. Runs once, exits.
   # Separate profile so `--profile fluss` can run the current-state tier
-  # without the spike competing for the two task slots.
+  # without the spike competing for the task slots.
   fluss-spike:
     image: flink:2.3.1
     profiles: ["fluss-spike"]
@@ -332,5 +414,8 @@ services:
 
 volumes:
   flink-lib:
+  flink-checkpoints:
   fluss-zk:
   fluss-remote:
+  minio-data:
+  iceberg-catalog:

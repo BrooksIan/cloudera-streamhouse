@@ -188,6 +188,13 @@ exit(0 if m.get('$corridor_id',{}).get('status')=='EXECUTED' else 1)" 2>/dev/nul
     done
   fi
   step "corridor action executed (corridor-blocked demo loop complete)"
+
+  # --- Phase 3: Iceberg history + yesterday corridor time-travel ----------
+  until ./tools/iceberg-timetravel.sh >/tmp/streamhouse-iceberg-tt.log 2>&1; do
+    [ "$(date +%s)" -gt $(( $(date +%s) + TIMEOUT )) ] && { echo "TIMEOUT waiting for Iceberg yesterday corridor verdicts"; cat /tmp/streamhouse-iceberg-tt.log; exit 1; }
+    sleep 10
+  done
+  step "Iceberg time-travel returned yesterday's corridor verdicts"
 fi
 
 echo ""
