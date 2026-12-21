@@ -67,6 +67,33 @@ class Plan(unittest.TestCase):
         self.assertEqual(result["action_id"], "replay-abc123")
         self.assertIn("agent.actions", result["write_path"])
 
+    def test_bakerloo_question_is_transit_not_corridor(self):
+        caller = fake_caller({
+            "ok": True,
+            "line_id": "bakerloo",
+            "line_name": "Bakerloo",
+            "status": "Minor Delays",
+            "disrupted": True,
+            "reason": "signal failure",
+        })
+        result = planner.ask("Is the bakerloo line blocked?", caller=caller)
+        self.assertEqual(caller.seen[0], "city_transit_state")
+        self.assertEqual(caller.seen[1]["line_id"], "bakerloo")
+        self.assertIn("Minor Delays", result["answer"])
+        self.assertIn("signal failure", result["answer"])
+
+    def test_bus_route_needs_the_word_bus(self):
+        caller = fake_caller({
+            "ok": True,
+            "line_id": "214",
+            "line_name": "214",
+            "status": "Good Service",
+            "disrupted": False,
+        })
+        result = planner.ask("What is the status of bus 214?", caller=caller)
+        self.assertEqual(caller.seen[1]["line_id"], "214")
+        self.assertIn("Good Service", result["answer"])
+
     def test_corridor_question(self):
         caller = fake_caller({
             "ok": True,

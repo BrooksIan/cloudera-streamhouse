@@ -15,6 +15,17 @@ CAMERA_RE = re.compile(r"JamCams_[A-Za-z0-9._-]+")
 DOCK_RE = re.compile(r"BikePoints_[A-Za-z0-9._-]+")
 ACTION_RE = re.compile(r"\b((?:act|dock|route|corridor|replay)-[A-Za-z0-9]+)\b")
 AS_OF_RE = re.compile(r"\b\d{1,2}:\d{2}\b")
+NAMED_LINE_RE = re.compile(r"\b([a-z0-9][a-z0-9-]*)\s+line\b")
+LINE_WORD_RE = re.compile(r"\bline\s+([a-z0-9][a-z0-9-]*)\b")
+BUS_RE = re.compile(r"\bbus\s+(\d+[a-z]?)\b")
+LINE_STOP = {"blocked", "status", "service", "disrupted", "delay", "delays", "running"}
+# Rail ids the ingest poller stores. Bus routes need an explicit "bus 214".
+RAIL_LINES = {
+    "bakerloo", "central", "circle", "district", "hammersmith-city",
+    "jubilee", "metropolitan", "northern", "piccadilly", "victoria",
+    "waterloo-city", "elizabeth", "dlr", "liberty", "lioness", "mildmay",
+    "suffragette", "weaver", "windrush", "tram",
+}
 
 ToolCaller = Callable[[str, dict[str, Any], float], dict[str, Any]]
 
@@ -40,6 +51,9 @@ def plan(question: str) -> tuple[str, dict[str, Any], float] | dict[str, Any]:
     dock = DOCK_RE.search(text)
     if dock:
         return ("city_dock_state", {"dock_id": dock.group(0)}, 15.0)
+    line_id = _line_id(lowered)
+    if line_id:
+        return ("city_transit_state", {"line_id": line_id}, 15.0)
     if "corridor" in lowered or "14:05" in text or "blocked" in lowered:
         as_of = AS_OF_RE.search(text)
         args: dict[str, Any] = {}
@@ -58,10 +72,25 @@ def plan(question: str) -> tuple[str, dict[str, Any], float] | dict[str, Any]:
         "ok": False,
         "error": (
             "Ask about a camera id (JamCams_…), replay yesterday's freshness, "
-            "a dock (BikePoints_…), the corridor at 14:05, pending approvals, "
-            "the audit tail, or approve/reject an action id."
+            "a dock (BikePoints_…), a transit line (bakerloo, bus 214), "
+            "the corridor at 14:05, pending approvals, the audit tail, "
+            "or approve/reject an action id."
         ),
     }
+
+
+def _line_id(lowered: str) -> str | None:
+    for line_id in sorted(RAIL_LINES, key=len, reverse=True):
+        if re.search(rf"\b{re.escape(line_id)}\b", lowered):
+            return line_id
+    bus = BUS_RE.search(lowered)
+    if bus:
+        return bus.group(1)
+    for pattern in (NAMED_LINE_RE, LINE_WORD_RE):
+        match = pattern.search(lowered)
+        if match and match.group(1) not in LINE_STOP:
+            return match.group(1)
+    return None
 
 
 def render(tool: str, payload: dict[str, Any]) -> dict[str, Any]:
@@ -109,6 +138,20 @@ def render(tool: str, payload: dict[str, Any]) -> dict[str, Any]:
             "evidence": evidence,
             "citesOssie": "Ossie" in evidence and bool(payload.get("ossieModel")),
             "write_path": payload.get("write_path"),
+            "payload": payload,
+        }
+    if tool == "city_transit_state":
+        name = payload.get("line_name") or payload.get("line_id")
+        status = payload.get("status") or "unknown"
+        disrupted = "disrupted" if payload.get("disrupted") else "running"
+        reason = payload.get("reason")
+        extra = f" {reason}" if reason else ""
+        return {
+            "ok": True,
+            "tool": tool,
+            "answer": f"{name} ({payload.get('line_id')}) is {status}, {disrupted}.{extra}",
+            "line_id": payload.get("line_id"),
+            "status": status,
             "payload": payload,
         }
     if tool == "city_dock_state":

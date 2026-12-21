@@ -326,6 +326,24 @@ assert "Ossie" in (d.get("answer") or ""), d
 print("  pull", d.get("camera_id"), d.get("freshness"))'
   step "Pull agent answered a camera question from MCP and cited Ossie"
 
+  line=$(curl -s http://localhost:8200/api/state | python3 -c '
+import json,sys
+rows=json.load(sys.stdin).get("transit") or []
+print(rows[0]["line_id"] if rows else "")')
+  if [ -n "$line" ]; then
+    curl -sf --max-time 20 http://localhost:8093/ask \
+      -H 'Content-Type: application/json' \
+      -d "{\"question\":\"What is the status of line $line?\"}" | python3 -c '
+import json,sys
+d=json.load(sys.stdin)
+assert d.get("ok") is True, d
+assert d.get("tool")=="city_transit_state", d
+assert d.get("line_id"), d
+assert d.get("status"), d
+print("  transit", d.get("line_id"), d.get("status"))'
+    step "Pull agent answered a transit line from Fluss"
+  fi
+
   curl -sf --max-time 380 http://localhost:8093/ask \
     -H 'Content-Type: application/json' \
     -d "{\"question\":\"Replay yesterday's freshness of $mcp_cam\"}" | python3 -c '

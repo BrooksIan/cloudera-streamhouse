@@ -592,7 +592,8 @@ schemas + governance beat are incremental).
 
 A keyless host on `:8093/ask` is the pull side of the hybrid agent model. It
 does not talk to Fluss or Iceberg itself. Each question maps to one MCP tool.
-Camera answers cite freshness and the Ossie SLA. `approve` / `reject` plus an
+Camera answers cite freshness and the Ossie SLA. A rail line name, `line <id>`,
+or `bus <route>` calls `city_transit_state`. `approve` / `reject` plus an
 action id calls `agent_decide`, so the write still lands on `agent.control`
 and `agent.audit`.
 

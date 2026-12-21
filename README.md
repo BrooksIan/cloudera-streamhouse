@@ -61,6 +61,7 @@ FLUSS_SINK=1 CAMERA_STATE_SOURCE=fluss docker compose --profile fluss up -d --bu
 cam=$(curl -s http://localhost:8200/api/state | python3 -c 'import json,sys; print(json.load(sys.stdin)["cameras"][0]["camera_id"])')
 ./tools/mcp-call.sh city_camera_state "{\"camera_id\":\"$cam\"}"
 ./tools/ask-city.sh "What is the freshness of $cam?"
+./tools/ask-city.sh "What is the status of the bakerloo line?"
 ./tools/ask-city.sh "Replay yesterday's freshness of $cam"
 ```
 
