@@ -57,6 +57,8 @@ export interface Appliance {
   status: "available" | "en-route" | "on-scene";
   incident_id: string | null;
   incident_type: string | null;
+  /** Driving polyline the appliance is following, [lon, lat]. Null when available. */
+  route: [number, number][] | null;
   timestamp: string;
 }
 
@@ -118,7 +120,7 @@ export interface EmergencyState {
 export function newEmergencyState(): EmergencyState {
   const appliances = new Map<string, Appliance>();
   for (const a of APPLIANCES) {
-    appliances.set(a.appliance_id, { ...a, bearing: 0, speed_kph: 0, status: "available", incident_id: null, incident_type: null, timestamp: "" });
+    appliances.set(a.appliance_id, { ...a, bearing: 0, speed_kph: 0, status: "available", incident_id: null, incident_type: null, route: null, timestamp: "" });
   }
   return { appliances, incidents: new Map(), routes: new Map(), sceneUntil: new Map(), nextIncidentIdx: 0, lastSpawnMs: 0 };
 }
@@ -192,15 +194,28 @@ async function fetchDrivingRoute(
   return points;
 }
 
+/** Keep the published polyline small. Movement still uses the full OSRM path. */
+export function thinRoute(points: [number, number][], cap = 400): [number, number][] {
+  if (points.length <= cap) return points;
+  const step = Math.ceil(points.length / cap);
+  const out = points.filter((_, i) => i % step === 0);
+  const last = points[points.length - 1];
+  const tail = out[out.length - 1];
+  if (!tail || tail[0] !== last[0] || tail[1] !== last[1]) out.push(last);
+  return out;
+}
+
 function queueRoute(
   state: EmergencyState,
   appliance: Appliance,
   incident: { lat: number; lon: number },
 ): void {
+  const incidentId = appliance.incident_id;
   void fetchDrivingRoute(appliance, incident)
     .then((points) => {
-      if (appliance.status !== "en-route") return; // stood down meanwhile
+      if (appliance.status !== "en-route" || appliance.incident_id !== incidentId) return;
       state.routes.set(appliance.appliance_id, { points, seg: 0 });
+      appliance.route = thinRoute(points);
       console.log(`[emergency] route for ${appliance.appliance_id}: ${points.length} road points (OSRM)`);
     })
     .catch((error) => {
@@ -262,6 +277,7 @@ export async function emergencyTick(
       a.status = "available";
       a.incident_id = null;
       a.incident_type = null;
+      a.route = null;
       a.speed_kph = 0;
       state.routes.delete(a.appliance_id);
       continue;
@@ -283,6 +299,7 @@ export async function emergencyTick(
       if (toIncident <= ARRIVAL_RADIUS_M || (route && routeDone && toIncident <= 500)) {
         a.status = "on-scene";
         a.speed_kph = 0;
+        // Keep the driven path on the record until the appliance stands down.
         state.routes.delete(a.appliance_id);
         state.sceneUntil.set(a.appliance_id, now + ON_SCENE_MS);
       }

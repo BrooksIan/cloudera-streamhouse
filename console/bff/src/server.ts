@@ -97,6 +97,8 @@ const cityTransit = new Map<string, CityTransitLine>();
 const cityBuses = new Map<string, CityBus>();
 const cityTrains = new Map<string, CityTrain>();
 const cityAppliances = new Map<string, CityAppliance>();
+/** Driving polylines ride the Kafka ping. Fluss appliance rows do not store them. */
+const applianceRoutes = new Map<string, [number, number][]>();
 const cityIncidents = new Map<string, CityIncident>();
 const railLines = new Map<string, RailLine>();
 let controlProducer: { send(args: { topic: string; messages: { key: string; value: string }[] }): Promise<unknown> } | null = null;
@@ -157,6 +159,9 @@ async function startConsumer(): Promise<void> {
         await consumer.subscribe({ topic: TRANSIT_TOPIC, fromBeginning: true });
         await consumer.subscribe({ topic: FLEET_TOPIC, fromBeginning: true });
         await consumer.subscribe({ topic: INCIDENTS_TOPIC, fromBeginning: true });
+      } else {
+        // Positions stay on Fluss. The route polyline is only on the ping.
+        await consumer.subscribe({ topic: FLEET_TOPIC, fromBeginning: true });
       }
       await consumer.subscribe({ topic: BUS_GPS_TOPIC, fromBeginning: true });
       await consumer.subscribe({ topic: TRAIN_GPS_TOPIC, fromBeginning: true });
@@ -168,10 +173,17 @@ async function startConsumer(): Promise<void> {
             if (topic === FLEET_TOPIC) {
               const appliance = JSON.parse(message.value.toString()) as CityAppliance;
               if (appliance.appliance_id) {
-                cityAppliances.set(appliance.appliance_id, appliance);
-                const now = Date.now();
-                for (const [aid, a] of cityAppliances) {
-                  if (now - Date.parse(a.timestamp) > BUS_GPS_TTL_MS) cityAppliances.delete(aid);
+                if (Array.isArray(appliance.route) && appliance.route.length > 1) {
+                  applianceRoutes.set(appliance.appliance_id, appliance.route);
+                } else {
+                  applianceRoutes.delete(appliance.appliance_id);
+                }
+                if (!USE_FLUSS) {
+                  cityAppliances.set(appliance.appliance_id, appliance);
+                  const now = Date.now();
+                  for (const [aid, a] of cityAppliances) {
+                    if (now - Date.parse(a.timestamp) > BUS_GPS_TTL_MS) cityAppliances.delete(aid);
+                  }
                 }
               }
               return;
@@ -484,7 +496,10 @@ function snapshot(): StateSnapshot {
     transit: [...cityTransit.values()],
     buses: [...cityBuses.values()],
     trains: [...cityTrains.values()],
-    appliances: [...cityAppliances.values()],
+    appliances: [...cityAppliances.values()].map((appliance) => ({
+      ...appliance,
+      route: applianceRoutes.get(appliance.appliance_id) ?? appliance.route ?? null,
+    })),
     incidents: [...cityIncidents.values()].filter((i) => i.status === "open"),
   };
 }

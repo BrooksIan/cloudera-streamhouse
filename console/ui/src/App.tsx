@@ -20,6 +20,7 @@ import { AgentFeed } from "./components/AgentFeed";
 import { HistoryPanel } from "./components/HistoryPanel";
 import { RoadWatch } from "./components/RoadWatch";
 import { askRoadWatch, fetchBusRoute, useConsoleState, type BusRoute, type RoadWatchReport } from "./api";
+import { camerasAlongPath, responsePath } from "./response";
 
 /** Max pulsing rings on the map: the N most-stale pending breaches. */
 const MAP_PENDING_CAP = 25;
@@ -241,6 +242,19 @@ export function App() {
     () => snapshot?.incidents.find((i) => i.incident_id === selectedEmergency?.id) ?? null,
     [snapshot, selectedEmergency],
   );
+  const openResponse = useMemo(
+    () => responsePath(
+      selectedEmergency?.kind === "appliance" ? selectedApplianceData : null,
+      selectedEmergency?.kind === "incident" ? selectedIncidentData : null,
+      snapshot?.appliances ?? [],
+      snapshot?.incidents ?? [],
+    ),
+    [selectedEmergency, selectedApplianceData, selectedIncidentData, snapshot],
+  );
+  const responseCameras = useMemo(
+    () => (openResponse ? camerasAlongPath(snapshot?.cameras ?? [], openResponse.points) : []),
+    [openResponse, snapshot],
+  );
 
   // Ring only cameras that BOTH have an open decision AND are currently
   // breaching: rank by the camera's live staleness (not the frozen evidence
@@ -359,7 +373,15 @@ export function App() {
           HISTORY
         </button>
       </header>
-      {roadWatchOpen && <RoadWatch loading={roadWatchLoading} report={roadWatch} />}
+      {roadWatchOpen && (
+        <RoadWatch
+          loading={roadWatchLoading}
+          report={roadWatch}
+          cameras={snapshot?.cameras ?? []}
+          disruptions={snapshot?.disruptions ?? []}
+          serverTime={snapshot?.serverTime}
+        />
+      )}
       {semanticsOpen && (
         <aside className="semantics-banner">
           <strong>Governed semantics</strong>
@@ -389,6 +411,8 @@ export function App() {
             bikes={snapshot?.bikes ?? []}
             buses={snapshot?.buses ?? []}
             busRoute={busRoute}
+            responseRoute={openResponse?.points ?? null}
+            responseKey={openResponse ? `${openResponse.applianceId}|${openResponse.incidentId}` : ""}
             trains={snapshot?.trains ?? []}
             railLines={railLines}
             onDockSelect={selectDockFromMap}
@@ -416,6 +440,9 @@ export function App() {
           <aside className="detail">
             <EmergencyDetail
               appliance={selectedApplianceData}
+              path={openResponse}
+              cameras={responseCameras}
+              serverTime={snapshot?.serverTime}
               onClose={() => setSelectedEmergency(null)}
             />
           </aside>
@@ -425,6 +452,9 @@ export function App() {
           <aside className="detail">
             <EmergencyDetail
               incident={selectedIncidentData}
+              path={openResponse}
+              cameras={responseCameras}
+              serverTime={snapshot?.serverTime}
               onClose={() => setSelectedEmergency(null)}
             />
           </aside>

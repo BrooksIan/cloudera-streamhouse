@@ -162,6 +162,8 @@ export function MapPanel({
   bikes,
   buses,
   busRoute,
+  responseRoute,
+  responseKey,
   trains,
   appliances,
   incidents,
@@ -196,6 +198,10 @@ export function MapPanel({
   buses?: CityBus[];
   /** Route geometry for the open bus line. Empty when no bus is selected. */
   busRoute?: BusRoute | null;
+  /** Driving path for the open appliance or incident. [lon, lat] pairs. */
+  responseRoute?: number[][] | null;
+  /** Changes when a different response is opened, so the map fits once. */
+  responseKey?: string;
   /** Live trains at rail interchanges (pseudo-GPS). */
   trains?: CityTrain[];
   /** Emergency response: simulated fire-appliance GPS. */
@@ -275,6 +281,17 @@ export function MapPanel({
         source: "bus-route",
         paint: {
           "line-color": "#b07cff",
+          "line-width": 4,
+          "line-opacity": 0.95,
+        },
+      });
+      map.addSource("response-route", { type: "geojson", data: emptyCollection() });
+      map.addLayer({
+        id: "response-route-path",
+        type: "line",
+        source: "response-route",
+        paint: {
+          "line-color": "#e63946",
           "line-width": 4,
           "line-opacity": 0.95,
         },
@@ -473,6 +490,8 @@ export function MapPanel({
           "icon-ignore-placement": true,
         },
       });
+      // Above the camera fleet, under the appliance triangles.
+      map.moveLayer("response-route-path", "appliance-arrows");
       map.on("click", "appliance-arrows", (event) => {
         const id = event.features?.[0]?.properties?.appliance_id;
         if (typeof id === "string") onApplianceSelectRef.current?.(id);
@@ -661,6 +680,43 @@ export function MapPanel({
       map.fitBounds(bounds, { padding: 48, maxZoom: 13, duration: 600 });
     }
   }, [busRoute, busRouteGeojson]);
+
+  const responseGeojson = useMemo(
+    () => ({
+      type: "FeatureCollection" as const,
+      features: responseRoute && responseRoute.length > 1
+        ? [{
+            type: "Feature" as const,
+            geometry: { type: "LineString" as const, coordinates: responseRoute },
+            properties: {},
+          }]
+        : [],
+    }),
+    [responseRoute],
+  );
+
+  useEffect(() => {
+    const map = mapRef.current;
+    const source = map?.getSource("response-route");
+    if (!map || !source || !("setData" in source)) return;
+    (source as maplibregl.GeoJSONSource).setData(responseGeojson as never);
+  }, [responseGeojson]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !responseKey || !responseRoute || responseRoute.length < 2) return;
+    const bounds = new maplibregl.LngLatBounds();
+    for (const [lon, lat] of responseRoute) {
+      if (Number.isFinite(lon) && Number.isFinite(lat)) bounds.extend([lon, lat]);
+    }
+    if (!bounds.isEmpty()) {
+      map.fitBounds(bounds, { padding: 48, maxZoom: 13, duration: 600 });
+    }
+    // Fit once per opened response. The polyline itself can gain points
+    // when the driving route arrives, and that should not yank the map again
+    // after the operator has panned. responseKey is the opened assignment.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [responseKey]);
 
   // Rail line geometry: rebuilt when the (rarely fetched) geometry loads.
   const railGeojson = useMemo(

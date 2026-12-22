@@ -126,6 +126,8 @@ export interface CityAppliance {
   status: "available" | "en-route" | "on-scene";
   incident_id: string | null;
   incident_type: string | null;
+  /** Driving polyline for the assigned incident, [lon, lat]. Null when available. */
+  route?: [number, number][] | null;
   timestamp: string;
 }
 

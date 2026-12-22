@@ -638,3 +638,9 @@ The camera detail panel has one read-only button, **Ask about this camera**. The
 **Status:** Implemented
 
 Opening a bus draws that line only. The BFF calls TfL `Line/{id}/Route/Sequence` for inbound and outbound, caches the paths, and the map paints them in the bus colour above the camera fleet and under the bus triangles. The arrival countdown stays `time_to_station_s` from the arrivals feed. A line TfL does not publish shows "no route published". Closing the panel clears the line. Other bus routes stay off the map.
+
+### 10.14 Response route and camera stills
+
+**Status:** Implemented
+
+Opening an assigned appliance, or the incident it is attending, draws the driving polyline the simulator already follows. The ingest feed fetches that path from OSRM and publishes it on the appliance ping. Fluss keeps the appliance position; the BFF reads the polyline from `fleet.appliances` even when current state comes from Fluss. An available appliance draws nothing. If the driving fetch has not returned, the map draws the straight line from the appliance to the incident and the panel says so. The panel lists up to four fresh cameras within 750 m of the path, each with the still the image proxy already serves. Road watch shows the nearest fresh camera still for each listed closure. Closing the panel clears the line. The fleet remains the simulated London Fire Brigade stand-in.
