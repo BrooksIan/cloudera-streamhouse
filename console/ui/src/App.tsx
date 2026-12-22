@@ -19,6 +19,7 @@ import { FreshnessStrip } from "./components/FreshnessStrip";
 import { AgentFeed } from "./components/AgentFeed";
 import { HistoryPanel } from "./components/HistoryPanel";
 import { RoadWatch } from "./components/RoadWatch";
+import { TransitWatch } from "./components/TransitWatch";
 import { askRoadWatch, fetchBusRoute, useConsoleState, type BusRoute, type RoadWatchReport } from "./api";
 import { camerasAlongPath, responsePath } from "./response";
 
@@ -43,6 +44,7 @@ export function App() {
   const [railLines, setRailLines] = useState<RailLine[]>([]);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [roadWatchOpen, setRoadWatchOpen] = useState(false);
+  const [transitOpen, setTransitOpen] = useState(false);
   const [roadWatchLoading, setRoadWatchLoading] = useState(false);
   const [roadWatch, setRoadWatch] = useState<RoadWatchReport | null>(null);
   const [busRoute, setBusRoute] = useState<BusRoute | null>(null);
@@ -299,12 +301,10 @@ export function App() {
         <span className="context-chip" title="Active TfL road disruptions in the current-state store">
           DISRUPTIONS {snapshot ? snapshot.disruptions.length : "…"}
         </span>
-        <span
-          className="context-chip"
-          title={
-            snapshot?.transit.filter((l) => l.disrupted).map((l) => `${l.line_name}: ${l.status}`).join(" · ") ||
-            "Transit line status from the current-state store"
-          }
+        <button
+          className={`context-chip transit-toggle ${transitOpen ? "active" : ""}`}
+          onClick={() => setTransitOpen((open) => !open)}
+          title="Line status, line notices, and station closures"
         >
           TRANSIT{" "}
           {snapshot
@@ -312,7 +312,10 @@ export function App() {
               ? `${snapshot.transit.filter((l) => l.disrupted).length} DISRUPTED`
               : "OK"
             : "…"}
-        </span>
+          {snapshot && (snapshot.stationDisruptions?.length ?? 0) > 0
+            ? ` · ${snapshot.stationDisruptions.length} STATIONS`
+            : ""}
+        </button>
         <span
           className="context-chip"
           title="Cycle-hire docks with no bikes (red) or no free docks (red), amber = near extremes"
@@ -373,6 +376,13 @@ export function App() {
           HISTORY
         </button>
       </header>
+      {transitOpen && (
+        <TransitWatch
+          transit={snapshot?.transit ?? []}
+          lineDisruptions={snapshot?.lineDisruptions ?? []}
+          stationDisruptions={snapshot?.stationDisruptions ?? []}
+        />
+      )}
       {roadWatchOpen && (
         <RoadWatch
           loading={roadWatchLoading}

@@ -644,3 +644,9 @@ Opening a bus draws that line only. BODS `LineRef` is the operator id and does n
 **Status:** Implemented
 
 Opening an assigned appliance, or the incident it is attending, draws the driving polyline the simulator already follows. The ingest feed fetches that path from OSRM and publishes it on the appliance ping. Fluss keeps the appliance position; the BFF reads the polyline from `fleet.appliances` even when current state comes from Fluss. An available appliance draws nothing. If the driving fetch has not returned, the map draws the straight line from the appliance to the incident and the panel says so. The panel lists up to four fresh cameras within 750 m of the path, each with the still the image proxy already serves. Road watch shows the nearest fresh camera still for each listed closure. Closing the panel clears the line. The fleet remains the simulated London Fire Brigade stand-in.
+
+### 10.15 Line and station disruptions
+
+**Status:** Implemented
+
+The fusion poll reads TfL line disruptions and station disruptions for tube, Overground, DLR, and the Elizabeth line, and publishes them on `city.line-disruptions` and `city.station-disruptions`. Repeated rows for the same notice collapse to one record. A notice that disappears on the next successful poll is marked inactive and leaves the board. A failed fetch leaves the previous notices in place. These feeds are not Fluss tables, so the BFF reads them from Kafka in both profiles. The TRANSIT chip opens the notices: rail line status, a count of disrupted bus routes, line disruption text, and station closures and interchange messages, with part closures listed first. The board keeps the newest poll only, so a restart does not leave an older copy of the same notice. A line can still show Good Service while a station lift is out.

@@ -28,6 +28,8 @@ import type {
   CityIncident,
   CityTrain,
   CityTransitLine,
+  CityLineDisruption,
+  CityStationDisruption,
   CityWeather,
   FleetStats,
   RailLine,
@@ -59,6 +61,8 @@ const TRAIN_GPS_TOPIC = "city.train-gps";
 const FLEET_TOPIC = "fleet.appliances";
 const INCIDENTS_TOPIC = "city.incidents";
 const RAIL_GEOMETRY_TOPIC = "city.transit-geometry";
+const LINE_DISRUPTIONS_TOPIC = "city.line-disruptions";
+const STATION_DISRUPTIONS_TOPIC = "city.station-disruptions";
 /** Buses not seen again within this window drop off the map. */
 const BUS_GPS_TTL_MS = 3 * 60_000;
 const AGENT_ACTIONS_TOPIC = "agent.actions";
@@ -94,6 +98,8 @@ let cityWeather: CityWeather | null = null;
 let cityAir: CityAir | null = null;
 const cityBikes = new Map<string, CityBikeDock>();
 const cityTransit = new Map<string, CityTransitLine>();
+const cityLineDisruptions = new Map<string, CityLineDisruption>();
+const cityStationDisruptions = new Map<string, CityStationDisruption>();
 const cityBuses = new Map<string, CityBus>();
 const cityTrains = new Map<string, CityTrain>();
 const cityAppliances = new Map<string, CityAppliance>();
@@ -166,6 +172,9 @@ async function startConsumer(): Promise<void> {
       await consumer.subscribe({ topic: BUS_GPS_TOPIC, fromBeginning: true });
       await consumer.subscribe({ topic: TRAIN_GPS_TOPIC, fromBeginning: true });
       await consumer.subscribe({ topic: RAIL_GEOMETRY_TOPIC, fromBeginning: true });
+      // These notices are not Fluss tables. Both profiles read them from Kafka.
+      await consumer.subscribe({ topic: LINE_DISRUPTIONS_TOPIC, fromBeginning: true });
+      await consumer.subscribe({ topic: STATION_DISRUPTIONS_TOPIC, fromBeginning: true });
       await consumer.run({
         eachMessage: async ({ topic, message }) => {
           if (!message.value) return;
@@ -217,6 +226,23 @@ async function startConsumer(): Promise<void> {
               const line = JSON.parse(message.value.toString()) as RailLine;
               if (line.line_id) {
                 railLines.set(line.line_id, line);
+              }
+              return;
+            }
+            if (topic === LINE_DISRUPTIONS_TOPIC || topic === STATION_DISRUPTIONS_TOPIC) {
+              const notice = JSON.parse(message.value.toString()) as {
+                disruption_id?: string;
+                active?: boolean;
+              };
+              const id = notice.disruption_id ?? message.key?.toString();
+              if (!id) return;
+              if (topic === LINE_DISRUPTIONS_TOPIC) {
+                if (notice.active === false) cityLineDisruptions.delete(id);
+                else cityLineDisruptions.set(id, notice as CityLineDisruption);
+              } else if (notice.active === false) {
+                cityStationDisruptions.delete(id);
+              } else {
+                cityStationDisruptions.set(id, notice as CityStationDisruption);
               }
               return;
             }
@@ -481,6 +507,18 @@ export function computeStats(views: CameraView[], now: number): FleetStats {
   };
 }
 
+/** An ingest restart loses the in-memory id set, so vanished notices are not
+ *  tombstoned. Keep only the newest poll generation. */
+function currentGeneration<T extends { ingested_at: string }>(rows: Map<string, T>): T[] {
+  let newest = 0;
+  for (const row of rows.values()) {
+    const ts = Date.parse(row.ingested_at);
+    if (Number.isFinite(ts) && ts > newest) newest = ts;
+  }
+  if (newest === 0) return [...rows.values()];
+  return [...rows.values()].filter((row) => Date.parse(row.ingested_at) >= newest - 5_000);
+}
+
 function snapshot(): StateSnapshot {
   const now = Date.now();
   const views = [...cameras.values()].map((c) => freshnessView(c, now));
@@ -494,6 +532,8 @@ function snapshot(): StateSnapshot {
     air: cityAir,
     bikes: [...cityBikes.values()],
     transit: [...cityTransit.values()],
+    lineDisruptions: currentGeneration(cityLineDisruptions),
+    stationDisruptions: currentGeneration(cityStationDisruptions),
     buses: [...cityBuses.values()],
     trains: [...cityTrains.values()],
     appliances: [...cityAppliances.values()].map((appliance) => ({

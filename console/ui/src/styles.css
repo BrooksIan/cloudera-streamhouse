@@ -49,6 +49,16 @@ body {
 }
 .semantics-banner p { margin: 6px 0 0; color: var(--text-dim); }
 .road-watch { width: 100%; }
+.transit-watch { width: 100%; }
+.header .transit-toggle {
+  font: inherit;
+  background: none;
+  cursor: pointer;
+}
+.header .transit-toggle.active { color: var(--accent); border-color: var(--accent); }
+.transit-stations { margin-top: 8px; max-height: 220px; overflow-y: auto; }
+.transit-stations ul { margin: 6px 0 0; padding-left: 18px; color: var(--text-dim); }
+.transit-stations li { margin: 0 0 4px; }
 .semantics-metrics { font-size: 11px; }
 .header .live { color: var(--fresh); }
 

@@ -99,6 +99,29 @@ export interface CityTransitLine {
   ingested_at: string;
 }
 
+/** One TfL line disruption notice. Duplicate rows for the same text are collapsed. */
+export interface CityLineDisruption {
+  disruption_id: string;
+  category: string;
+  description: string;
+  lines: string;
+  active: boolean;
+  ingested_at: string;
+}
+
+/** One station closure or interchange message. */
+export interface CityStationDisruption {
+  disruption_id: string;
+  station: string;
+  kind: string;
+  mode: string;
+  description: string;
+  from_ts: string | null;
+  to_ts: string | null;
+  active: boolean;
+  ingested_at: string;
+}
+
 /** Live bus on the map. Real GPS (source "bods", DfT SIRI-VM) or the
  *  arrivals-derived pseudo-GPS fallback (source "arrivals", stop-anchored). */
 export interface CityBus {
@@ -180,6 +203,8 @@ export interface StateSnapshot {
   air: CityAir | null;
   bikes: CityBikeDock[];
   transit: CityTransitLine[];
+  lineDisruptions: CityLineDisruption[];
+  stationDisruptions: CityStationDisruption[];
   buses: CityBus[];
   trains: CityTrain[];
   appliances: CityAppliance[];

@@ -1,7 +1,7 @@
 /**
- * Multi-domain fusion ingest: TfL road disruptions, London weather and the
- * city air-quality index, produced to the `city.*` Kafka topics alongside the
- * JamCam observation stream.
+ * Multi-domain fusion ingest: TfL road disruptions, line and station
+ * disruptions, London weather and the city air-quality index, produced to
+ * the `city.*` Kafka topics alongside the JamCam observation stream.
  *
  * Field names are the contract with the Flink SQL state job (flink/sql/job.sql)
  * and the agent (agent/agent_job.py) — keep them in sync. Disruption records
@@ -270,6 +270,132 @@ const bikesUrl = () =>
 const transitUrl = () =>
   process.env.TFL_TRANSIT_URL ??
   "https://api.tfl.gov.uk/Line/Mode/tube,overground,dlr,elizabeth-line,bus/Status";
+const lineDisruptionsUrl = () =>
+  process.env.TFL_LINE_DISRUPTIONS_URL ??
+  "https://api.tfl.gov.uk/Line/Mode/tube,overground,dlr,elizabeth-line/Disruption";
+const stationDisruptionsUrl = () =>
+  process.env.TFL_STATION_DISRUPTIONS_URL ??
+  "https://api.tfl.gov.uk/StopPoint/Mode/tube,overground,dlr,elizabeth-line/Disruption";
+
+export interface TfLLineDisruption {
+  category?: string;
+  type?: string;
+  description?: string;
+  affectedRoutes?: { id?: string; name?: string }[];
+}
+
+export interface TfLStationDisruption {
+  atcoCode?: string;
+  stationAtcoCode?: string;
+  commonName?: string;
+  description?: string;
+  type?: string;
+  mode?: string;
+  fromDate?: string;
+  toDate?: string;
+}
+
+export interface LineDisruptionEvent {
+  disruption_id: string;
+  category: string;
+  description: string;
+  lines: string;
+  active: boolean;
+  ingested_at: string;
+}
+
+export interface StationDisruptionEvent {
+  disruption_id: string;
+  station: string;
+  kind: string;
+  mode: string;
+  description: string;
+  from_ts: string | null;
+  to_ts: string | null;
+  active: boolean;
+  ingested_at: string;
+}
+
+function shortId(prefix: string, text: string): string {
+  let hash = 2166136261;
+  for (let i = 0; i < text.length; i += 1) {
+    hash ^= text.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return `${prefix}-${(hash >>> 0).toString(16)}`;
+}
+
+function lineNamesIn(description: string): string[] {
+  const prefix = description.match(/^(.{2,40}?)\s+Line:/i);
+  if (prefix) {
+    const name = prefix[1].trim();
+    return [name === "Hammersmith and City" ? "Hammersmith & City" : name];
+  }
+  if (/Paddington and Abbey Wood|Elizabeth line/i.test(description)) return ["Elizabeth line"];
+  return [];
+}
+
+/** Line notices. TfL repeats the same description once per affected row. */
+export function transformLineDisruptions(
+  raw: TfLLineDisruption[],
+  ingestedAt: Date = new Date(),
+): LineDisruptionEvent[] {
+  const seen = new Set<string>();
+  const out: LineDisruptionEvent[] = [];
+  for (const row of raw) {
+    const description = (row.description ?? "").trim();
+    if (!description) continue;
+    const category = row.category ?? "Unknown";
+    const key = `${category}|${description}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const named = [...new Set((row.affectedRoutes ?? []).map((r) => r.name || r.id).filter(Boolean))];
+    const lines = (named.length > 0 ? named : lineNamesIn(description)).join(", ");
+    out.push({
+      disruption_id: shortId("line", key),
+      category,
+      description: description.slice(0, 280),
+      lines,
+      active: true,
+      ingested_at: ingestedAt.toISOString(),
+    });
+  }
+  return out;
+}
+
+/** Station closures and interchange messages. Duplicate stop rows collapse. */
+export function transformStationDisruptions(
+  raw: TfLStationDisruption[],
+  ingestedAt: Date = new Date(),
+): StationDisruptionEvent[] {
+  const grouped = new Map<string, StationDisruptionEvent>();
+  for (const row of raw) {
+    const description = (row.description ?? "").trim();
+    const station = (row.commonName ?? row.stationAtcoCode ?? row.atcoCode ?? "").trim();
+    if (!description || !station) continue;
+    const kind = row.type ?? "Information";
+    const key = `${kind}|${description}`;
+    const existing = grouped.get(key);
+    if (existing) {
+      if (!existing.station.split(", ").includes(station)) {
+        existing.station = `${existing.station}, ${station}`;
+      }
+      continue;
+    }
+    grouped.set(key, {
+      disruption_id: shortId("stop", key),
+      station,
+      kind,
+      mode: row.mode ?? "",
+      description: description.slice(0, 280),
+      from_ts: row.fromDate ?? null,
+      to_ts: row.toDate ?? null,
+      active: true,
+      ingested_at: ingestedAt.toISOString(),
+    });
+  }
+  return [...grouped.values()];
+}
 
 /** Registered-tier auth: append app_id/app_key when env vars are set. The
  *  keyless anonymous tier works but is rate-throttled; registration at
@@ -296,13 +422,18 @@ async function fetchJson<T>(url: string): Promise<T> {
 /** One fusion poll: fetch all three domains and produce them. Never throws —
  *  a single feed failing must not stop the others (the correlation agent
  *  degrades gracefully on missing domains). */
-export async function pollFusion(produce: (records: { topic: string; key: string; value: unknown }[]) => Promise<void>): Promise<void> {
-  const [disruptions, weather, air, bikes, transit] = await Promise.allSettled([
+export async function pollFusion(
+  produce: (records: { topic: string; key: string; value: unknown }[]) => Promise<void>,
+  feeds: { lineDisruptionsOk: boolean; stationDisruptionsOk: boolean } = { lineDisruptionsOk: false, stationDisruptionsOk: false },
+): Promise<void> {
+  const [disruptions, weather, air, bikes, transit, lineDisruptions, stationDisruptions] = await Promise.allSettled([
     fetchJson<TfLDisruption[]>(disruptionsUrl() + tflAuthParams()),
     fetchJson<Parameters<typeof transformWeather>[0]>(weatherUrl()),
     fetchJson<TfLAirForecast>(airUrl()),
     fetchJson<TfLBikePoint[]>(bikesUrl() + tflAuthParams()),
     fetchJson<TfLLineStatus[]>(transitUrl() + tflAuthParams()),
+    fetchJson<TfLLineDisruption[]>(lineDisruptionsUrl() + tflAuthParams()),
+    fetchJson<TfLStationDisruption[]>(stationDisruptionsUrl() + tflAuthParams()),
   ]);
 
   const records: { topic: string; key: string; value: unknown }[] = [];
@@ -340,6 +471,24 @@ export async function pollFusion(produce: (records: { topic: string; key: string
   } else {
     console.error("[fusion] transit feed malformed (non-array response)");
   }
+  if (lineDisruptions.status === "fulfilled" && Array.isArray(lineDisruptions.value)) {
+    const events = transformLineDisruptions(lineDisruptions.value);
+    records.push(...events.map((e) => ({ topic: "city.line-disruptions", key: e.disruption_id, value: e })));
+  } else if (lineDisruptions.status === "rejected") {
+    console.error(`[fusion] line disruptions fetch failed: ${lineDisruptions.reason}`);
+  } else {
+    console.error("[fusion] line disruptions feed malformed (non-array response)");
+  }
+  if (stationDisruptions.status === "fulfilled" && Array.isArray(stationDisruptions.value)) {
+    const events = transformStationDisruptions(stationDisruptions.value);
+    records.push(...events.map((e) => ({ topic: "city.station-disruptions", key: e.disruption_id, value: e })));
+  } else if (stationDisruptions.status === "rejected") {
+    console.error(`[fusion] station disruptions fetch failed: ${stationDisruptions.reason}`);
+  } else {
+    console.error("[fusion] station disruptions feed malformed (non-array response)");
+  }
+  feeds.lineDisruptionsOk = lineDisruptions.status === "fulfilled" && Array.isArray(lineDisruptions.value);
+  feeds.stationDisruptionsOk = stationDisruptions.status === "fulfilled" && Array.isArray(stationDisruptions.value);
   await produce(records);
 }
 

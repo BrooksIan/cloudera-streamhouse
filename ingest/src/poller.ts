@@ -79,10 +79,28 @@ export async function enrichCaptureTimestamps(
  * disruptions that disappeared since the previous poll (they ended, not
  * vanished — the current-state sinks need the explicit inactive record).
  */
+function inactiveTombstones(
+  topic: string,
+  seen: Set<string>,
+  current: Set<string>,
+): { topic: string; key: string; value: unknown }[] {
+  const gone = [...seen].filter((id) => !current.has(id));
+  seen.clear();
+  for (const id of current) seen.add(id);
+  return gone.map((id) => ({
+    topic,
+    key: id,
+    value: { disruption_id: id, active: false },
+  }));
+}
+
 export async function pollFusionOnce(
   producer: Producer,
   seen: Set<string>,
+  seenLines: Set<string> = new Set(),
+  seenStations: Set<string> = new Set(),
 ): Promise<void> {
+  const feeds = { lineDisruptionsOk: false, stationDisruptionsOk: false };
   await pollFusion(async (records) => {
     const current = new Set(
       records.filter((r) => r.topic === "city.disruptions").map((r) => r.key),
@@ -96,9 +114,18 @@ export async function pollFusionOnce(
     }));
     seen.clear();
     for (const id of current) seen.add(id);
+    const lineCurrent = new Set(
+      records.filter((r) => r.topic === "city.line-disruptions").map((r) => r.key),
+    );
+    const stationCurrent = new Set(
+      records.filter((r) => r.topic === "city.station-disruptions").map((r) => r.key),
+    );
+    // A failed fetch leaves the previous notices. A successful empty feed clears them.
+    const lineGone = feeds.lineDisruptionsOk ? inactiveTombstones("city.line-disruptions", seenLines, lineCurrent) : [];
+    const stationGone = feeds.stationDisruptionsOk ? inactiveTombstones("city.station-disruptions", seenStations, stationCurrent) : [];
 
     const byTopic = new Map<string, { key: string; value: unknown }[]>();
-    for (const r of [...records, ...tombstones]) {
+    for (const r of [...records, ...tombstones, ...lineGone, ...stationGone]) {
       const batch = byTopic.get(r.topic) ?? [];
       batch.push({ key: r.key, value: r.value });
       byTopic.set(r.topic, batch);
@@ -107,7 +134,7 @@ export async function pollFusionOnce(
       [...byTopic].map(([topic, batch]) => produceBatch(producer, topic, batch)),
     );
     console.log(`[fusion] produced domains: ${[...byTopic.keys()].join(", ")}; disruptions tracked: ${seen.size}`);
-  });
+  }, feeds);
 }
 
 async function produceBatch(
@@ -168,9 +195,11 @@ export async function runLoop(): Promise<void> {
   // Multi-domain context feeds run on their own cadence; a disruption
   // snapshot refresh every FUSION_INTERVAL_MS is plenty.
   const seenDisruptions = new Set<string>();
+  const seenLineDisruptions = new Set<string>();
+  const seenStationDisruptions = new Set<string>();
   const fusionTick = async () => {
     try {
-      await pollFusionOnce(producer, seenDisruptions);
+      await pollFusionOnce(producer, seenDisruptions, seenLineDisruptions, seenStationDisruptions);
     } catch (error) {
       console.error(`[fusion] failed, will retry: ${String(error)}`);
     }

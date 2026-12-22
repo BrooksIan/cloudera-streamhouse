@@ -12,6 +12,8 @@ import {
   transformBusGps,
   transformDisruptions,
   transformTransitLines,
+  transformLineDisruptions,
+  transformStationDisruptions,
   transformWeather,
   type BusGpsEvent,
 } from "../src/fusion.js";
@@ -154,6 +156,61 @@ test("transformTransitLines flags non-Good-Service lines as disrupted", () => {
   assert.equal(victoria.reason, "Signal failure at Brixton");
   const central = lines.find((l) => l.line_id === "central")!;
   assert.equal(central.disrupted, false);
+});
+
+test("transformLineDisruptions collapses repeated notices", () => {
+  const events = transformLineDisruptions([
+    { category: "RealTime", description: "Windrush Line: Minor delays", affectedRoutes: [] },
+    { category: "RealTime", description: "Windrush Line: Minor delays", affectedRoutes: [] },
+    { category: "Planned", description: "Weekend closure", affectedRoutes: [{ id: "central", name: "Central" }] },
+    { category: "RealTime", description: "  " },
+  ], new Date("2026-12-22T12:00:00Z"));
+  assert.equal(events.length, 2);
+  assert.equal(events[0].lines, "Windrush");
+  assert.equal(events[1].category, "Planned");
+  assert.equal(events[1].lines, "Central");
+  assert.equal(events[0].disruption_id, transformLineDisruptions([
+    { category: "RealTime", description: "Windrush Line: Minor delays" },
+  ])[0].disruption_id);
+  assert.deepEqual(
+    transformLineDisruptions([{
+      category: "RealTime",
+      description: "No service between Paddington and Reading/Heathrow Airport and SEVERE DELAYS between Paddington and Abbey Wood. Please use the Piccadilly line.",
+    }]).map((row) => row.lines),
+    ["Elizabeth line"],
+  );
+});
+
+test("transformStationDisruptions collapses duplicate stop rows", () => {
+  const events = transformStationDisruptions([
+    {
+      stationAtcoCode: "HUBLST",
+      commonName: "Liverpool Street",
+      type: "Part Closure",
+      mode: "tube",
+      description: "Lift out of service",
+      fromDate: "2026-12-01T00:00:00Z",
+      toDate: "2027-02-15T00:00:00Z",
+    },
+    {
+      atcoCode: "940GZZLULVT",
+      stationAtcoCode: "HUBLST",
+      commonName: "Liverpool Street",
+      type: "Part Closure",
+      description: "Lift out of service",
+    },
+    {
+      stationAtcoCode: "910GLIVST",
+      commonName: "London Liverpool Street Rail Station",
+      type: "Part Closure",
+      description: "Lift out of service",
+    },
+    { commonName: "Canada Water", type: "Information", description: "" },
+  ]);
+  assert.equal(events.length, 1);
+  assert.equal(events[0].station, "Liverpool Street, London Liverpool Street Rail Station");
+  assert.equal(events[0].kind, "Part Closure");
+  assert.equal(events[0].to_ts, "2027-02-15T00:00:00Z");
 });
 
 test("pollFusion produces per-domain records and survives a failing feed", async () => {
