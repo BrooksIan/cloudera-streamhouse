@@ -24,7 +24,7 @@ TOOL_ORDER = (
 )
 KIND_TOOL_ORDER = {
     "dock-rebalance": ("lookup_dock", "lookup_transit", "lookup_weather"),
-    "route-advisory": ("lookup_transit", "lookup_weather"),
+    "route-advisory": ("lookup_transit", "lookup_journey", "lookup_weather"),
     "corridor-blocked": (
         "lookup_appliance", "lookup_incident", "lookup_disruption",
         "lookup_weather", "lookup_corridor_history",
@@ -73,10 +73,31 @@ def _kind(messages: list[dict]) -> str:
     return _field(messages, "kind")
 
 
+def _evidence(messages: list[dict]) -> dict:
+    blob = "\n".join(
+        str(message.get("content") or "")
+        for message in messages
+        if isinstance(message.get("content"), str)
+    )
+    marker = "evidence:"
+    if marker not in blob:
+        return {}
+    raw = blob.split(marker, 1)[1].strip()
+    try:
+        payload = json.loads(raw.split("\nrecommendation:", 1)[0].strip())
+    except ValueError:
+        return {}
+    return payload if isinstance(payload, dict) else {}
+
+
 def _line_id(messages: list[dict]) -> str:
     found = _field(messages, "line_id")
     if found:
         return found
+    evidence = _evidence(messages)
+    line_id = str(evidence.get("line") or evidence.get("line_id") or "")
+    if line_id:
+        return line_id
     camera_id = _field(messages, "camera_id")
     if camera_id.startswith("line:"):
         return camera_id.split(":", 1)[1]
@@ -150,7 +171,7 @@ def _next_tool(messages: list[dict], available: list[str]) -> str | None:
             continue
         if name == "lookup_disruption" and not disruption_id:
             continue
-        if name == "lookup_transit" and not line_id:
+        if name in ("lookup_transit", "lookup_journey") and not line_id:
             continue
         if name == "lookup_incident" and not incident_id:
             continue
@@ -175,6 +196,15 @@ def _tool_args(name: str, messages: list[dict]) -> dict:
         return {"dock_id": _dock_id(messages) or "unknown"}
     if name == "lookup_transit":
         return {"line_id": _line_id(messages) or "unknown"}
+    if name == "lookup_journey":
+        evidence = _evidence(messages)
+        return {
+            "line_id": _line_id(messages) or "unknown",
+            "action_id": _field(messages, "action_id") or "",
+            "line_name": str(evidence.get("line_name") or _field(messages, "line_name") or ""),
+            "status": str(evidence.get("status") or ""),
+            "reason": str(evidence.get("reason") or ""),
+        }
     if name == "lookup_appliance":
         return {"appliance_id": _appliance_id(messages) or "unknown"}
     if name == "lookup_incident":
@@ -240,6 +270,14 @@ def plan(body: dict) -> dict:
                 and str(data["headline"]) not in recommendation
             ):
                 recommendation = f"{recommendation} Yesterday: {data['headline']}"
+                break
+            if (
+                isinstance(data, dict)
+                and data.get("ok")
+                and data.get("recommendation")
+                and data.get("planner")
+            ):
+                recommendation = str(data["recommendation"])
                 break
         used = _called_tools(messages) or (
             [_tool_order(messages)[0]] if lookups else []

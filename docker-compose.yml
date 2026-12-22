@@ -53,6 +53,7 @@ services:
       /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --create --if-not-exists --topic agent.replay --partitions 1 --replication-factor 1
       /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --create --if-not-exists --topic agent.control --partitions 1 --replication-factor 1
       /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --create --if-not-exists --topic agent.audit --partitions 1 --replication-factor 1
+      /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --create --if-not-exists --topic streamhouse-agent-action-state --partitions 1 --replication-factor 1 --config cleanup.policy=compact,delete --config retention.ms=-1 --config retention.bytes=-1
       /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --create --if-not-exists --topic fleet.appliances --partitions 1 --replication-factor 1
       /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --create --if-not-exists --topic city.incidents --partitions 1 --replication-factor 1
       /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --create --if-not-exists --topic emergency.inject --partitions 1 --replication-factor 1
@@ -136,6 +137,8 @@ services:
       REACT_STUB_URL: "${REACT_STUB_URL:-http://react-stub:8090/v1}"
       MCP_URL: "${MCP_URL:-http://mcp:8092/mcp/read}"
       HISTORY_QUERY_URL: "${HISTORY_QUERY_URL:-http://iceberg-query:8091}"
+      ACTION_STATE_STORE_BACKEND: "${ACTION_STATE_STORE_BACKEND:-kafka}"
+      KAFKA_ACTION_STATE_TOPIC: "${KAFKA_ACTION_STATE_TOPIC:-streamhouse-agent-action-state}"
     volumes:
       - flink-lib:/opt/flink/lib
       - flink-checkpoints:/opt/flink/checkpoints

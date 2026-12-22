@@ -2,10 +2,10 @@
 
 The detector still classifies and throttles. When the Agents runtime is on,
 camera, dock, route, corridor, and replay tickets enter a built-in ReActAgent
-whose tools are Fluss point lookups, Iceberg history lookups, and the
-read-only city MCP toolkit. Arrival records stay informational and skip the
-join. A timer falls back to the detector text if the ReAct turn does not
-return.
+whose tools are Fluss point lookups, Iceberg history lookups, the TfL Journey
+Planner, and the read-only city MCP toolkit. Arrival records stay
+informational and skip the join. A timer falls back to the detector text if
+the ReAct turn does not return.
 """
 
 from __future__ import annotations
@@ -32,7 +32,10 @@ DOMAIN_REACT_TOOLS = [
     "lookup_incident",
 ]
 HISTORY_REACT_TOOLS = ["lookup_camera_history", "lookup_corridor_history"]
-FLUSS_REACT_TOOLS = CAMERA_REACT_TOOLS + DOMAIN_REACT_TOOLS + HISTORY_REACT_TOOLS
+JOURNEY_REACT_TOOLS = ["lookup_journey"]
+FLUSS_REACT_TOOLS = (
+    CAMERA_REACT_TOOLS + DOMAIN_REACT_TOOLS + HISTORY_REACT_TOOLS + JOURNEY_REACT_TOOLS
+)
 CAMERA_REACT_ALL_TOOLS = mcp_tools.react_tool_names(
     CAMERA_REACT_TOOLS + ["lookup_camera_history"]
 )
@@ -109,7 +112,7 @@ def tools_for_kind(kind: str | None) -> list[str]:
     if name == "dock-rebalance":
         return ["lookup_dock", "lookup_transit", "lookup_weather"]
     if name == "route-advisory":
-        return ["lookup_transit", "lookup_weather"]
+        return ["lookup_transit", "lookup_journey", "lookup_weather"]
     if name in ("corridor-blocked", "corridor-degraded"):
         return [
             "lookup_appliance", "lookup_incident", "lookup_disruption",
@@ -251,7 +254,9 @@ def build_react_agent():
                     "capture. For dock-rebalance: call lookup_dock with dock_id and "
                     "lookup_weather, and lookup_transit when line_id is set. "
                     "For route-advisory: call lookup_transit "
-                    "with line_id and lookup_weather. For corridor-blocked or "
+                    "with line_id, lookup_journey with line_id and action_id "
+                    "for the live TfL re-route, and lookup_weather. "
+                    "For corridor-blocked or "
                     "corridor-degraded: call lookup_appliance with appliance_id, "
                     "lookup_incident with incident_id, lookup_disruption when "
                     "disruption_id is set, lookup_weather, and "
@@ -290,6 +295,45 @@ def build_react_agent():
     )
 
 
+def configure_action_state_store(agents_env) -> None:
+    """Kafka Action State Store so a restart reuses saved tool outcomes."""
+    from flink_agents.api.core_options import AgentConfigOptions
+
+    backend = (os.environ.get("ACTION_STATE_STORE_BACKEND") or "kafka").strip().lower()
+    if backend in ("", "off", "none", "0", "false"):
+        return
+    config = agents_env.get_config()
+    config.set(AgentConfigOptions.ACTION_STATE_STORE_BACKEND, backend)
+    if backend == "kafka":
+        brokers = (
+            os.environ.get("KAFKA_ACTION_STATE_BROKERS")
+            or os.environ.get("KAFKA_BROKERS")
+            or "kafka:9092"
+        )
+        topic = (
+            os.environ.get("KAFKA_ACTION_STATE_TOPIC")
+            or "streamhouse-agent-action-state"
+        )
+        config.set(AgentConfigOptions.KAFKA_BOOTSTRAP_SERVERS, brokers)
+        config.set(AgentConfigOptions.KAFKA_ACTION_STATE_TOPIC, topic)
+        config.set(AgentConfigOptions.KAFKA_ACTION_STATE_TOPIC_NUM_PARTITIONS, 1)
+        return
+    if backend == "fluss":
+        config.set(
+            AgentConfigOptions.FLUSS_BOOTSTRAP_SERVERS,
+            os.environ.get("FLUSS_BOOTSTRAP_SERVERS") or "fluss-coordinator:9123",
+        )
+        config.set(
+            AgentConfigOptions.FLUSS_ACTION_STATE_DATABASE,
+            os.environ.get("FLUSS_ACTION_STATE_DATABASE") or "flink_agents",
+        )
+        config.set(
+            AgentConfigOptions.FLUSS_ACTION_STATE_TABLE,
+            os.environ.get("FLUSS_ACTION_STATE_TABLE")
+            or "streamhouse_agent_action_state",
+        )
+
+
 def register_react_resources(agents_env) -> None:
     from flink_agents.api.core_options import AgentExecutionOptions
     from flink_agents.api.resource import ResourceDescriptor, ResourceType
@@ -297,8 +341,10 @@ def register_react_resources(agents_env) -> None:
 
     import fluss_tools
     import history_tools
+    import journey_tools
 
     agents_env.get_config().set(AgentExecutionOptions.NUM_ASYNC_THREADS, 4)
+    configure_action_state_store(agents_env)
     agents_env.add_resource(
         "mistral_connection",
         ResourceType.CHAT_MODEL_CONNECTION,
@@ -339,6 +385,10 @@ def register_react_resources(agents_env) -> None:
         "lookup_corridor_history",
         ResourceType.TOOL,
         Tool.from_callable(history_tools.lookup_corridor_history),
+    ).add_resource(
+        "lookup_journey",
+        ResourceType.TOOL,
+        Tool.from_callable(journey_tools.lookup_journey),
     ).add_resource(
         "city_mcp",
         ResourceType.MCP_SERVER,

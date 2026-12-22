@@ -264,7 +264,7 @@ exit(0 if (row and row.get('status')=='EXECUTED') or row is None else 1)" 2>/dev
 import json,sys
 acts=json.load(sys.stdin).get("actions") or []
 found={"dock-rebalance": False, "route-advisory": False, "corridor": False}
-need={"dock-rebalance": "lookup_dock", "route-advisory": "lookup_transit"}
+need={"dock-rebalance": "lookup_dock", "route-advisory": "lookup_journey"}
 for action in acts:
     kind=action.get("kind") or ""
     evidence=action.get("evidence") or "{}"

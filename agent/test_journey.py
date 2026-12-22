@@ -1,10 +1,15 @@
 """Unit tests for the route-advisory transition logic and journey parsing."""
 
+import json
+import os
+import shutil
+import tempfile
 import unittest
 from unittest import mock
 
 import detector
 import journey
+import journey_tools
 
 
 class RouteTransitionTest(unittest.TestCase):
@@ -140,6 +145,62 @@ class RouteAdvisoryTest(unittest.TestCase):
         ):
             self.assertIsNone(
                 journey.route_advisory_for_line("n", "Northern", "Severe", ""))
+
+
+class JourneyToolTest(unittest.TestCase):
+    def setUp(self):
+        self.cache = tempfile.mkdtemp(prefix="journey-cache-")
+        self.addCleanup(shutil.rmtree, self.cache, True)
+        self.env = mock.patch.dict(
+            os.environ, {"JOURNEY_TOOL_CACHE_DIR": self.cache})
+        self.env.start()
+        self.addCleanup(self.env.stop)
+        journey_tools.CACHE_DIR = self.cache
+
+    def test_first_call_hits_planner_and_records_advisory(self):
+        advisory = (
+            {
+                "line": "bakerloo",
+                "line_name": "Bakerloo",
+                "from": "Oxford Circus",
+                "to": "Waterloo",
+                "duration_min": 12,
+                "planner": "TfL Journey Planner (disruption-aware)",
+            },
+            "Bakerloo is in Severe Delays. Fastest live alternative.",
+        )
+        with mock.patch.object(
+            journey, "route_advisory_for_line", return_value=advisory,
+        ) as planner:
+            first = json.loads(journey_tools.lookup_journey(
+                "bakerloo", "route-abc123", "Bakerloo", "Severe Delays", "signal"))
+            second = json.loads(journey_tools.lookup_journey(
+                "bakerloo", "route-abc123", "Bakerloo", "Severe Delays", "signal"))
+        self.assertTrue(first["ok"])
+        self.assertEqual(first["source"], "tfl")
+        self.assertEqual(first["from"], "Oxford Circus")
+        self.assertEqual(second["source"], "recorded")
+        self.assertEqual(second["recommendation"], first["recommendation"])
+        planner.assert_called_once()
+
+    def test_new_event_calls_planner_again(self):
+        advisory = (
+            {"line": "bakerloo", "planner": "TfL Journey Planner (disruption-aware)"},
+            "Advise.",
+        )
+        with mock.patch.object(
+            journey, "route_advisory_for_line", return_value=advisory,
+        ) as planner:
+            journey_tools.lookup_journey("bakerloo", "route-one")
+            journey_tools.lookup_journey("bakerloo", "route-two")
+        self.assertEqual(planner.call_count, 2)
+
+    def test_planner_miss_is_model_visible(self):
+        with mock.patch.object(journey, "route_advisory_for_line", return_value=None):
+            result = json.loads(journey_tools.lookup_journey(
+                "bakerloo", "route-miss"))
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["source"], "tfl")
 
 
 if __name__ == "__main__":

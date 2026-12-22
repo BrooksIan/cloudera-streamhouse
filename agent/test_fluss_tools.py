@@ -330,6 +330,30 @@ class DomainStubTest(unittest.TestCase):
             route["choices"][0]["message"]["tool_calls"][0]["function"]["name"],
             "lookup_transit",
         )
+        after_transit = openai_stub.plan({
+            "messages": [
+                {
+                    "role": "user",
+                    "content": (
+                        "action_id: route-abc123\nkind: route-advisory\n"
+                        "line_id: bakerloo\ncamera_id: line:bakerloo\n"
+                        'evidence: {"line":"bakerloo","line_name":"Bakerloo",'
+                        '"status":"Severe Delays","reason":"signal failure"}\n'
+                        "recommendation: Hold."
+                    ),
+                },
+                {"role": "assistant", "tool_calls": [{"function": {"name": "lookup_transit"}}]},
+                {"role": "tool", "content": "{\"line_id\":\"bakerloo\"}"},
+            ],
+            "tools": tools,
+        })
+        journey_call = after_transit["choices"][0]["message"]["tool_calls"][0]
+        self.assertEqual(journey_call["function"]["name"], "lookup_journey")
+        journey_args = json.loads(journey_call["function"]["arguments"])
+        self.assertEqual(journey_args["line_id"], "bakerloo")
+        self.assertEqual(journey_args["action_id"], "route-abc123")
+        self.assertEqual(journey_args["line_name"], "Bakerloo")
+        self.assertEqual(journey_args["status"], "Severe Delays")
         corridor = openai_stub.plan({
             "messages": [{
                 "role": "user",
@@ -361,7 +385,12 @@ class McpToolkitTest(unittest.TestCase):
         self.assertIn("lookup_dock", react_enrich.REACT_ALL_TOOLS)
         self.assertIn("lookup_appliance", react_enrich.REACT_ALL_TOOLS)
         self.assertIn("lookup_camera_history", react_enrich.REACT_ALL_TOOLS)
+        self.assertIn("lookup_journey", react_enrich.REACT_ALL_TOOLS)
         self.assertIn("city_camera_history", react_enrich.REACT_ALL_TOOLS)
+        self.assertEqual(
+            react_enrich.tools_for_kind("route-advisory"),
+            ["lookup_transit", "lookup_journey", "lookup_weather"],
+        )
         self.assertNotIn("agent_decide", react_enrich.REACT_ALL_TOOLS)
         self.assertNotIn("city_camera_replay", react_enrich.REACT_ALL_TOOLS)
 

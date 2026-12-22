@@ -12,8 +12,9 @@ I/O is Table API (SQL DDL over the Kafka connector already on the cluster);
 logic is framework-free code in detector.py / executor.py / mistral.py.
 When FLUSS_SINK=1 the gated camera, dock, route, corridor, and replay
 proposals also run through the Flink Agents ReAct runtime, whose tools
-are Fluss point lookups plus Iceberg history. Arrival records stay
-informational. AGENT_RUNTIME=framework keeps the pre-2.5 wrapper.
+are Fluss point lookups, Iceberg history, and the TfL Journey Planner.
+Arrival records stay informational. AGENT_RUNTIME=framework keeps the
+pre-2.5 wrapper.
 """
 
 import json
@@ -24,6 +25,7 @@ from datetime import datetime, timezone
 
 from pyflink.common import Row, Types
 from pyflink.datastream import StreamExecutionEnvironment
+from pyflink.datastream.checkpointing_mode import CheckpointingMode
 from pyflink.datastream.functions import (
     FlatMapFunction,
     KeyedBroadcastProcessFunction,
@@ -257,10 +259,11 @@ TRANSIT_ROW = Types.ROW_NAMED(
 
 
 class TransitDetector(KeyedProcessFunction):
-    """Keyed by line_id; on the transition into disruption, asks TfL's
-    Journey Planner for a live re-route between two interchange hubs on the
-    line and raises a route-advisory at the HITL gate. Rail modes only —
-    bus status churns far too often to advise on."""
+    """Keyed by line_id; on the transition into disruption, raises a
+    route-advisory at the HITL gate. Framework runtime asks TfL's Journey
+    Planner here. Agents runtime leaves the planner call to the durable
+    lookup_journey tool so a restart can reuse the recorded advisory.
+    Rail modes only — bus status churns far too often to advise on."""
 
     def open(self, ctx):
         self.state = ctx.get_state(ValueStateDescriptor("line_state", Types.PICKLED_BYTE_ARRAY()))
@@ -277,18 +280,34 @@ class TransitDetector(KeyedProcessFunction):
             self.state.update(detector.route_next_state(disrupted, last_emit))
             return
         self.state.update(detector.route_next_state(disrupted, now_ms))
-        try:
-            advisory = journey.route_advisory_for_line(line_id, line_name, status, reason)
-        except Exception:  # noqa: BLE001 - best-effort, never crash the operator
-            advisory = None
-        if not advisory:
-            return
-        evidence, recommendation = advisory
+        action_id = f"route-{uuid.uuid4().hex[:12]}"
+        if react_enrich.agents_enabled():
+            evidence = {
+                "line": line_id,
+                "line_name": line_name,
+                "status": status,
+                "reason": (reason or "")[:200],
+                "planner": "pending TfL Journey Planner",
+            }
+            recommendation = (
+                f"{line_name} is in {status or 'disruption'} "
+                f"({(reason or '')[:80]}). Hold a live Journey Planner "
+                "advisory at the HITL gate."
+            )
+        else:
+            try:
+                advisory = journey.route_advisory_for_line(
+                    line_id, line_name, status, reason)
+            except Exception:  # noqa: BLE001 - best-effort, never crash the operator
+                advisory = None
+            if not advisory:
+                return
+            evidence, recommendation = advisory
         action = detector.make_action(
             f"line:{line_id}", f"{line_name} corridor", detector.KIND_ROUTE_ADVISORY,
             evidence,
             datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
-            f"route-{uuid.uuid4().hex[:12]}",
+            action_id,
             recommendation,
         )
         yield Row8(action)
@@ -862,6 +881,7 @@ def build(env: StreamExecutionEnvironment):
 def main():
     env = StreamExecutionEnvironment.get_execution_environment()
     env.enable_checkpointing(10_000)
+    env.get_checkpoint_config().set_checkpointing_mode(CheckpointingMode.EXACTLY_ONCE)
     build(env)
 
 
