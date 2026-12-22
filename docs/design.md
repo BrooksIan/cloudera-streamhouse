@@ -668,3 +668,11 @@ The fusion poll reads TfL `Road/all/Status` and publishes one record per watched
 **Status:** Implemented
 
 When a watched road leaves Good, the BFF opens one duty case for that corridor. The case joins TIMS works whose road label carries the same A-road token, such as `[A10]`. A10 does not pick up A1010 or A102. Cameras join when the JamCam name carries that A-road token. The case is blind when no joined camera is fresh. It records a fire crossing when an open incident, an assigned appliance, or that appliance’s route is within 750 m of a linked camera or worksite. The CASES chip opens the inbox. Opening a case fits the map to the corridor and lists the linked works and cameras. A camera name in the case opens the camera panel. The inbox is read-only. Writes stay on the HITL gate.
+
+### 10.19 Map layers and watch drawer
+
+**Status:** Implemented
+
+The map carries a LAYERS control. Each city feature can be turned off: cameras, pending rings, road works, disrupted-road envelopes, bike docks, car parks, charge points, buses, the open bus route, rail lines, trains, fire appliances, open incidents, and the open response route. A hidden layer leaves the map and stops taking clicks. Focus rings and the open case envelope stay visible. Camera state can be limited to fresh, stale, or dead. DUTY shows stale and dead cameras, pending rings, works, road envelopes, appliances, and incidents. MOBILITY shows docks, parks, charge points, buses, rail, and trains. ALL restores every layer. The last choice is kept in the browser.
+
+AIR, CASES, ROADS, TRANSIT, ROAD WATCH, HISTORY, and the Ossie SLA note open in a side drawer in place of the agent feed. The map stays on screen while a watch is open. Closing the drawer returns the feed. One watch is open at a time.

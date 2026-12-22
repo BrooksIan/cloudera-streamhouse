@@ -14,6 +14,12 @@ import type {
   RailLine,
 } from "@streamhouse/types";
 import type { BusRoute } from "../api";
+import {
+  ALL_LAYERS,
+  cameraVisible,
+  LAYER_MAP_IDS,
+  type MapLayerState,
+} from "../mapLayers";
 
 const STATE_COLOR: Record<CameraView["freshness"], string> = {
   fresh: "#3fb96f",
@@ -180,6 +186,7 @@ export function MapPanel({
   focusDock,
   focusPoint,
   focusEnvelope,
+  layers = ALL_LAYERS,
   onBusSelect,
   onTrainSelect,
   onApplianceSelect,
@@ -233,6 +240,8 @@ export function MapPanel({
   focusPoint?: { lat: number; lon: number } | null;
   /** Envelope of the open duty case. The map fits to it once per case. */
   focusEnvelope?: [number, number][] | null;
+  /** Which map features are drawn and clickable. */
+  layers?: MapLayerState;
   /** Bus dot clicked on the map. */
   onBusSelect?: (vehicleId: string) => void;
   /** Train dot clicked on the map. */
@@ -264,6 +273,8 @@ export function MapPanel({
   const onIncidentSelectRef = useRef(onIncidentSelect);
   onIncidentSelectRef.current = onIncidentSelect;
   const lastFocusSigRef = useRef("");
+  const layersRef = useRef(layers);
+  layersRef.current = layers;
 
   useEffect(() => {
     if (!container.current || mapRef.current) return;
@@ -610,27 +621,38 @@ export function MapPanel({
         rafRef.current = requestAnimationFrame(animate);
       };
       rafRef.current = requestAnimationFrame(animate);
+      applyLayerVisibility(map, layersRef.current);
     });
     mapRef.current = map;
+    const resize = () => map.resize();
+    const observer = new ResizeObserver(resize);
+    if (container.current) observer.observe(container.current);
     return () => {
+      observer.disconnect();
       cancelAnimationFrame(rafRef.current);
       map.remove();
       mapRef.current = null;
     };
   }, [onSelect]);
 
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+    applyLayerVisibility(map, layers);
+  }, [layers]);
+
   const geojson = useMemo(
     () => ({
       type: "FeatureCollection" as const,
       features: cameras
-        .filter((c) => c.lat !== null && c.lon !== null)
+        .filter((c) => c.lat !== null && c.lon !== null && cameraVisible(c, layers))
         .map((c) => ({
           type: "Feature" as const,
           geometry: { type: "Point" as const, coordinates: [c.lon!, c.lat!] },
           properties: { camera_id: c.camera_id, color: STATE_COLOR[c.freshness] },
         })),
     }),
-    [cameras],
+    [cameras, layers],
   );
 
   useEffect(() => {
@@ -1123,6 +1145,18 @@ export function MapPanel({
   }, [focusCamera, focusFault, focusWorkzones]);
 
   return <div ref={container} className="maplibregl-map" aria-label="Camera current-state map" />;
+}
+
+function applyLayerVisibility(map: MapLibreMap, layers: MapLayerState) {
+  for (const [key, ids] of Object.entries(LAYER_MAP_IDS) as [
+    Exclude<keyof MapLayerState, "cameraFreshness">,
+    string[],
+  ][]) {
+    const visibility = layers[key] ? "visible" : "none";
+    for (const id of ids) {
+      if (map.getLayer(id)) map.setLayoutProperty(id, "visibility", visibility);
+    }
+  }
 }
 
 function emptyCollection() {

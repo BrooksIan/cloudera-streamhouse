@@ -13,6 +13,7 @@ import type {
   StateSnapshot,
 } from "@streamhouse/types";
 import { MapPanel } from "./components/MapPanel";
+import { MapLayers } from "./components/MapLayers";
 import { CameraDetail } from "./components/CameraDetail";
 import { DockDetail } from "./components/DockDetail";
 import { CarParkDetail } from "./components/CarParkDetail";
@@ -30,6 +31,9 @@ import { RoadStatusWatch } from "./components/RoadStatusWatch";
 import { CaseInbox } from "./components/CaseInbox";
 import { askRoadWatch, fetchBusRoute, useConsoleState, type BusRoute, type RoadWatchReport } from "./api";
 import { camerasAlongPath, responsePath } from "./response";
+import { loadMapLayers, saveMapLayers, type MapLayerState } from "./mapLayers";
+
+type WatchDrawer = "air" | "cases" | "roads" | "transit" | "roadWatch" | "history" | "semantics";
 
 /** Max pulsing rings on the map: the N most-stale pending breaches. */
 const MAP_PENDING_CAP = 25;
@@ -52,19 +56,21 @@ export function App() {
   >(null);
   // Static rail route geometry, fetched once — never rides the SSE snapshot.
   const [railLines, setRailLines] = useState<RailLine[]>([]);
-  const [historyOpen, setHistoryOpen] = useState(false);
-  const [roadWatchOpen, setRoadWatchOpen] = useState(false);
-  const [transitOpen, setTransitOpen] = useState(false);
-  const [airOpen, setAirOpen] = useState(false);
-  const [roadStatusOpen, setRoadStatusOpen] = useState(false);
-  const [casesOpen, setCasesOpen] = useState(false);
+  const [drawer, setDrawer] = useState<WatchDrawer | null>(null);
   const [selectedCase, setSelectedCase] = useState<string | null>(null);
+  const [mapLayers, setMapLayers] = useState<MapLayerState>(() => loadMapLayers());
   const [roadWatchLoading, setRoadWatchLoading] = useState(false);
   const [roadWatch, setRoadWatch] = useState<RoadWatchReport | null>(null);
   const [busRoute, setBusRoute] = useState<BusRoute | null>(null);
   const [busRouteStatus, setBusRouteStatus] = useState<"loading" | "missing" | "idle">("idle");
-  const [semanticsOpen, setSemanticsOpen] = useState(false);
   const [semantics, setSemantics] = useState<OssieSemantics | null>(null);
+  const toggleDrawer = (id: WatchDrawer) => {
+    setDrawer((current) => (current === id ? null : id));
+  };
+  const updateMapLayers = (next: MapLayerState) => {
+    setMapLayers(next);
+    saveMapLayers(next);
+  };
   useEffect(() => {
     let cancelled = false;
     fetch("/api/semantics")
@@ -358,8 +364,8 @@ export function App() {
             : "weather …"}
         </span>
         <button
-          className={`context-chip transit-toggle ${airOpen ? "active" : ""}`}
-          onClick={() => setAirOpen((open) => !open)}
+          className={`context-chip transit-toggle ${drawer === "air" ? "active" : ""}`}
+          onClick={() => toggleDrawer("air")}
           title="Today and tomorrow pollutant bands from the TfL air-quality forecast"
         >
           AIR {snapshot?.air?.forecast_band?.toUpperCase() ?? "…"}
@@ -368,15 +374,15 @@ export function App() {
           DISRUPTIONS {snapshot ? snapshot.disruptions.length : "…"}
         </span>
         <button
-          className={`context-chip transit-toggle ${casesOpen ? "active" : ""}`}
-          onClick={() => setCasesOpen((open) => !open)}
+          className={`context-chip transit-toggle ${drawer === "cases" ? "active" : ""}`}
+          onClick={() => toggleDrawer("cases")}
           title="Open duty cases for watched roads that are not Good"
         >
           CASES {snapshot ? (snapshot.cases ?? []).length : "…"}
         </button>
         <button
-          className={`context-chip transit-toggle ${roadStatusOpen ? "active" : ""}`}
-          onClick={() => setRoadStatusOpen((open) => !open)}
+          className={`context-chip transit-toggle ${drawer === "roads" ? "active" : ""}`}
+          onClick={() => toggleDrawer("roads")}
           title="TfL watched-road severity for the A roads, circulars, tunnels, and central red routes"
         >
           ROADS{" "}
@@ -385,8 +391,8 @@ export function App() {
             : "…"}
         </button>
         <button
-          className={`context-chip transit-toggle ${transitOpen ? "active" : ""}`}
-          onClick={() => setTransitOpen((open) => !open)}
+          className={`context-chip transit-toggle ${drawer === "transit" ? "active" : ""}`}
+          onClick={() => toggleDrawer("transit")}
           title="Line status, line notices, and station closures"
         >
           TRANSIT{" "}
@@ -439,8 +445,8 @@ export function App() {
           TRAINS {snapshot ? snapshot.trains.length : "…"}
         </span>
         <button
-          className={`sla-clock semantics-toggle ${semanticsOpen ? "active" : ""}`}
-          onClick={() => setSemanticsOpen((open) => !open)}
+          className={`sla-clock semantics-toggle ${drawer === "semantics" ? "active" : ""}`}
+          onClick={() => toggleDrawer("semantics")}
           title={semantics?.instructions ?? "Governed freshness SLA from the Ossie semantic model"}
         >
           SLA: fresh ≤ {snapshot ? Math.round(snapshot.freshnessSlaMs / 60_000) : 10} min
@@ -448,13 +454,13 @@ export function App() {
         </button>
         <span className="live">{snapshot ? "● LIVE" : "○ connecting…"}</span>
         <button
-          className={`history-toggle ${roadWatchOpen ? "active" : ""}`}
+          className={`history-toggle ${drawer === "roadWatch" ? "active" : ""}`}
           onClick={() => {
-            if (roadWatchOpen) {
-              setRoadWatchOpen(false);
+            if (drawer === "roadWatch") {
+              setDrawer(null);
               return;
             }
-            setRoadWatchOpen(true);
+            setDrawer("roadWatch");
             setRoadWatchLoading(true);
             setRoadWatch(null);
             void askRoadWatch()
@@ -470,60 +476,32 @@ export function App() {
           ROAD WATCH
         </button>
         <button
-          className={`history-toggle ${historyOpen ? "active" : ""}`}
-          onClick={() => setHistoryOpen((open) => !open)}
+          className={`history-toggle ${drawer === "history" ? "active" : ""}`}
+          onClick={() => toggleDrawer("history")}
           title="Iceberg history: corridor post-mortem and approval audit"
         >
           HISTORY
         </button>
       </header>
-      {transitOpen && (
-        <TransitWatch
-          transit={snapshot?.transit ?? []}
-          lineDisruptions={snapshot?.lineDisruptions ?? []}
-          stationDisruptions={snapshot?.stationDisruptions ?? []}
-        />
-      )}
-      {airOpen && <AirWatch air={snapshot?.air ?? null} />}
-      {roadStatusOpen && <RoadStatusWatch roads={snapshot?.roadStatus ?? []} />}
-      {casesOpen && (
-        <CaseInbox
-          cases={snapshot?.cases ?? []}
-          selectedId={selectedCase}
-          onOpen={(row: CityCorridorCase) => {
-            setSelectedCase(row.case_id);
-            setFocusPoint(null);
-          }}
-          onCamera={(cameraId) => selectFromMap(cameraId)}
-        />
-      )}
-      {roadWatchOpen && (
-        <RoadWatch
-          loading={roadWatchLoading}
-          report={roadWatch}
-          cameras={snapshot?.cameras ?? []}
-          disruptions={snapshot?.disruptions ?? []}
-          serverTime={snapshot?.serverTime}
-        />
-      )}
-      {semanticsOpen && (
-        <aside className="semantics-banner">
-          <strong>Governed semantics</strong>
-          {" · "}
-          {semantics?.loaded
-            ? `${semantics.name} ${semantics.version ?? ""} · model ${semantics.modelVersion ?? "unversioned"}`
-            : "Ossie model not loaded; SLA falls back to the process default"}
-          <p>
-            {semantics?.instructions ??
-              "The agent and console share one freshness SLA definition."}
-          </p>
-          {semantics?.metrics?.length ? (
-            <p className="semantics-metrics">Metrics: {semantics.metrics.join(" · ")}</p>
-          ) : null}
-        </aside>
-      )}
       <div className="main">
         <div className="map-panel">
+          <MapLayers
+            layers={mapLayers}
+            counts={{
+              cameras: snapshot?.cameras.length ?? 0,
+              pending: pendingCameraIds.length,
+              disruptions: snapshot?.disruptions.length ?? 0,
+              roadStatus: (snapshot?.roadStatus ?? []).filter((road) => road.disrupted).length,
+              bikes: snapshot?.bikes.length ?? 0,
+              carParks: snapshot?.carParks?.length ?? 0,
+              charge: snapshot?.chargeAlerts?.length ?? 0,
+              buses: snapshot?.buses.length ?? 0,
+              trains: snapshot?.trains.length ?? 0,
+              appliances: snapshot?.appliances.length ?? 0,
+              incidents: (snapshot?.incidents ?? []).filter((row) => row.status === "open").length,
+            }}
+            onChange={updateMapLayers}
+          />
           <MapPanel
             cameras={snapshot?.cameras ?? []}
             onSelect={selectFromMap}
@@ -556,6 +534,7 @@ export function App() {
             incidents={snapshot?.incidents ?? []}
             onApplianceSelect={(id) => selectEmergencyFromMap("appliance", id)}
             onIncidentSelect={(id) => selectEmergencyFromMap("incident", id)}
+            layers={mapLayers}
           />
         </div>
         {selectedCamera && (
@@ -633,25 +612,91 @@ export function App() {
             />
           </aside>
         )}
-        {historyOpen && (
-          <HistoryPanel
-            cameraId={selected}
-            onClose={() => setHistoryOpen(false)}
-          />
+        {drawer ? (
+          <aside className="watch-drawer">
+            <div className="watch-drawer-head">
+              <h2>{drawerTitle(drawer)}</h2>
+              <button type="button" className="history-close" onClick={() => setDrawer(null)}>
+                ✕
+              </button>
+            </div>
+            {drawer === "transit" && (
+              <TransitWatch
+                transit={snapshot?.transit ?? []}
+                lineDisruptions={snapshot?.lineDisruptions ?? []}
+                stationDisruptions={snapshot?.stationDisruptions ?? []}
+              />
+            )}
+            {drawer === "air" && <AirWatch air={snapshot?.air ?? null} />}
+            {drawer === "roads" && <RoadStatusWatch roads={snapshot?.roadStatus ?? []} />}
+            {drawer === "cases" && (
+              <CaseInbox
+                cases={snapshot?.cases ?? []}
+                selectedId={selectedCase}
+                onOpen={(row: CityCorridorCase) => {
+                  setSelectedCase(row.case_id);
+                  setFocusPoint(null);
+                }}
+                onCamera={(cameraId) => selectFromMap(cameraId)}
+              />
+            )}
+            {drawer === "roadWatch" && (
+              <RoadWatch
+                loading={roadWatchLoading}
+                report={roadWatch}
+                cameras={snapshot?.cameras ?? []}
+                disruptions={snapshot?.disruptions ?? []}
+                serverTime={snapshot?.serverTime}
+              />
+            )}
+            {drawer === "semantics" && (
+              <div className="semantics-banner">
+                <strong>Governed semantics</strong>
+                {" · "}
+                {semantics?.loaded
+                  ? `${semantics.name} ${semantics.version ?? ""} · model ${semantics.modelVersion ?? "unversioned"}`
+                  : "Ossie model not loaded; SLA falls back to the process default"}
+                <p>
+                  {semantics?.instructions ??
+                    "The agent and console share one freshness SLA definition."}
+                </p>
+                {semantics?.metrics?.length ? (
+                  <p className="semantics-metrics">Metrics: {semantics.metrics.join(" · ")}</p>
+                ) : null}
+              </div>
+            )}
+            {drawer === "history" && (
+              <HistoryPanel
+                cameraId={selected}
+                onClose={() => setDrawer(null)}
+              />
+            )}
+          </aside>
+        ) : (
+          <aside className="feed">
+            <AgentFeed
+              actions={agentActions}
+              onLocate={locateFromFeed}
+              hitlEnforced={hitlEnforced}
+            />
+          </aside>
         )}
-        <aside className="feed">
-          <AgentFeed
-            actions={agentActions}
-            onLocate={locateFromFeed}
-            hitlEnforced={hitlEnforced}
-          />
-        </aside>
       </div>
       <footer className="freshness-strip">
         <FreshnessStrip stats={snapshot?.stats ?? null} />
       </footer>
     </>
   );
+}
+
+function drawerTitle(drawer: WatchDrawer): string {
+  if (drawer === "air") return "Air quality";
+  if (drawer === "cases") return "Duty cases";
+  if (drawer === "roads") return "Road status";
+  if (drawer === "transit") return "Transit";
+  if (drawer === "roadWatch") return "Road watch";
+  if (drawer === "history") return "History";
+  return "Governed semantics";
 }
 
 export type { StateSnapshot, AgentAction };

@@ -82,6 +82,108 @@ body {
 .map-panel { flex: 1.4; position: relative; min-width: 280px; }
 .map-panel .maplibregl-map { position: absolute; inset: 0; }
 
+.map-layers {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  z-index: 2;
+  max-width: min(280px, calc(100% - 20px));
+  font-size: 11px;
+}
+.map-layers-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.map-layers-bar button,
+.map-layers-toggle {
+  font: inherit;
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  padding: 4px 8px;
+  border-radius: 3px;
+  border: 1px solid var(--panel-edge);
+  background: rgba(17, 22, 29, 0.92);
+  color: var(--text-dim);
+  cursor: pointer;
+}
+.map-layers-bar button.active,
+.map-layers-toggle.active {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+.map-layers-panel {
+  margin-top: 6px;
+  padding: 8px;
+  background: rgba(17, 22, 29, 0.94);
+  border: 1px solid var(--panel-edge);
+  border-radius: 4px;
+  max-height: min(420px, calc(100vh - 220px));
+  overflow-y: auto;
+}
+.map-layers-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 4px;
+  color: var(--text);
+  cursor: pointer;
+}
+.map-layers-swatch {
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  flex-shrink: 0;
+}
+.map-layers-count {
+  margin-left: auto;
+  color: var(--text-dim);
+}
+.map-layers-freshness {
+  margin-top: 8px;
+  padding-top: 6px;
+  border-top: 1px solid var(--panel-edge);
+  color: var(--text-dim);
+}
+.map-layers-freshness .map-layers-row { margin-left: 8px; }
+
+.watch-drawer {
+  width: 380px;
+  flex-shrink: 0;
+  background: var(--panel);
+  border-left: 1px solid var(--panel-edge);
+  padding: 12px;
+  overflow-y: auto;
+  min-height: 0;
+}
+.watch-drawer-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.watch-drawer-head h2 {
+  font-size: 11px;
+  letter-spacing: 0.12em;
+  color: var(--text-dim);
+  margin: 0;
+  text-transform: uppercase;
+}
+.watch-drawer .semantics-banner {
+  padding: 0;
+  background: transparent;
+  border: none;
+}
+.watch-drawer .transit-stations { max-height: none; }
+.watch-drawer .history {
+  width: auto;
+  border: none;
+  padding: 0;
+  overflow: visible;
+}
+.watch-drawer .history h2 { display: none; }
+
 .detail {
   width: 320px;
   flex-shrink: 0;
