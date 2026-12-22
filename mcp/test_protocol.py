@@ -51,6 +51,33 @@ class Protocol(unittest.TestCase):
         assert isinstance(reply, dict)
         self.assertEqual(reply["error"]["code"], -32700)
 
+    def test_read_path_hides_decide(self):
+        listed = protocol.handle_rpc(
+            {"jsonrpc": "2.0", "id": 4, "method": "tools/list"},
+            read_only=True,
+        )
+        assert listed is not None
+        names = [tool["name"] for tool in listed["result"]["tools"]]
+        self.assertEqual(names, [
+            "city_camera_state",
+            "city_road_watch",
+            "city_fleet_freshness",
+            "city_corridor_history",
+            "agent_pending_actions",
+            "agent_audit_tail",
+        ])
+        self.assertNotIn("agent_decide", names)
+        denied = protocol.handle_rpc({
+            "jsonrpc": "2.0",
+            "id": 5,
+            "method": "tools/call",
+            "params": {"name": "agent_decide", "arguments": {"action_id": "act-1", "approve": True}},
+        }, read_only=True)
+        assert denied is not None
+        payload = json.loads(denied["result"]["content"][0]["text"])
+        self.assertFalse(payload["ok"])
+        self.assertIn("read-only", payload["error"])
+
 
 if __name__ == "__main__":
     unittest.main()

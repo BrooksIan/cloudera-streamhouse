@@ -133,6 +133,7 @@ services:
       FLUSS_LOOKUP_URL: "${FLUSS_LOOKUP_URL:-http://fluss-lookup:8088}"
       AGENT_RUNTIME: "${AGENT_RUNTIME:-agents}"
       REACT_STUB_URL: "${REACT_STUB_URL:-http://react-stub:8090/v1}"
+      MCP_URL: "${MCP_URL:-http://mcp:8092/mcp/read}"
     volumes:
       - flink-lib:/opt/flink/lib
       - flink-checkpoints:/opt/flink/checkpoints
@@ -223,6 +224,7 @@ services:
       MISTRAL_API_KEY: "${MISTRAL_API_KEY:-}"
       MISTRAL_BASE_URL: "${MISTRAL_BASE_URL:-}"
       REACT_STUB_URL: "${REACT_STUB_URL:-http://react-stub:8090/v1}"
+      MCP_URL: "${MCP_URL:-http://mcp:8092/mcp/read}"
     command: ["bash", "/scripts/submit-agent.sh"]
     restart: "no"
 

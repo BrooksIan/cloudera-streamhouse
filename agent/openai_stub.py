@@ -1,9 +1,11 @@
 """OpenAI-compatible ReAct planner for the keyless demo.
 
 Flink Agents talks to this process through the built-in OpenAI chat
-connection. The first turn always requests a Fluss camera lookup; the
-second turn drafts a recommendation from the tool result. That keeps a
-real tool-call trace when MISTRAL_API_KEY is unset.
+connection. The planner walks lookup_camera, then lookup_disruption when a
+disruption_id is present, then lookup_weather, then the MCP
+city_camera_state read, and finally drafts a recommendation from the
+tool results. Write tools stay off the loop. That keeps a real tool-call
+trace when MISTRAL_API_KEY is unset.
 """
 
 from __future__ import annotations
@@ -15,6 +17,13 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 PORT = int(os.environ.get("PORT", "8090"))
 CAMERA_RE = re.compile(r"JamCams_[0-9.]+|[A-Za-z0-9_.:-]{3,}")
+TOOL_ORDER = (
+    "lookup_camera",
+    "lookup_disruption",
+    "lookup_weather",
+    "city_camera_state",
+)
+BLOCKED_TOOLS = frozenset({"agent_decide", "city_camera_replay"})
 
 
 def _field(messages: list[dict], name: str) -> str:
@@ -46,48 +55,93 @@ def _camera_id(messages: list[dict]) -> str:
     return match.group(0) if match else "unknown"
 
 
-def _has_tool_result(messages: list[dict]) -> bool:
-    return any(message.get("role") == "tool" for message in messages)
+def _available_tools(tools: list[dict]) -> list[str]:
+    names = []
+    for tool in tools:
+        function = tool.get("function") or tool
+        name = function.get("name")
+        if name and str(name) not in BLOCKED_TOOLS:
+            names.append(str(name))
+    return names
 
 
-def _tool_payload(messages: list[dict]) -> str:
-    for message in reversed(messages):
-        if message.get("role") == "tool":
-            content = message.get("content")
-            return content if isinstance(content, str) else json.dumps(content)
-    return "{}"
+def _called_tools(messages: list[dict]) -> list[str]:
+    names = []
+    for message in messages:
+        if message.get("role") != "assistant":
+            continue
+        for call in message.get("tool_calls") or []:
+            function = call.get("function") or call
+            name = function.get("name")
+            if name:
+                names.append(str(name))
+    return names
+
+
+def _tool_payloads(messages: list[dict]) -> list[str]:
+    payloads = []
+    for message in messages:
+        if message.get("role") != "tool":
+            continue
+        content = message.get("content")
+        payloads.append(content if isinstance(content, str) else json.dumps(content))
+    return payloads
+
+
+def _next_tool(messages: list[dict], available: list[str]) -> str | None:
+    called = set(_called_tools(messages))
+    disruption_id = _field(messages, "disruption_id")
+    for name in TOOL_ORDER:
+        if available and name not in available:
+            continue
+        if name in called:
+            continue
+        if name == "lookup_disruption" and not disruption_id:
+            continue
+        return name
+    if not called and available:
+        return available[0]
+    return None
+
+
+def _tool_args(name: str, messages: list[dict]) -> dict:
+    if name == "lookup_disruption":
+        return {"disruption_id": _field(messages, "disruption_id") or "unknown"}
+    if name == "lookup_weather":
+        return {"location": "london"}
+    if name in ("city_road_watch", "city_fleet_freshness", "agent_pending_actions"):
+        return {}
+    if name == "city_corridor_history":
+        return {}
+    if name == "agent_audit_tail":
+        return {"n": 5}
+    return {"camera_id": _camera_id(messages)}
 
 
 def plan(body: dict) -> dict:
     messages = body.get("messages") or []
     tools = body.get("tools") or []
     model = body.get("model") or "streamhouse-react-stub"
-    if tools and not _has_tool_result(messages):
-        camera_id = _camera_id(messages)
-        tool_name = "lookup_camera"
-        for tool in tools:
-            function = tool.get("function") or tool
-            name = function.get("name")
-            if name == "lookup_camera":
-                tool_name = name
-                break
-            if name:
-                tool_name = name
+    available = _available_tools(tools)
+    next_tool = None if tools and not available else (
+        _next_tool(messages, available) if tools else None
+    )
+    if next_tool:
         message = {
             "role": "assistant",
             "content": None,
             "tool_calls": [{
-                "id": "call_lookup_camera",
+                "id": f"call_{next_tool}",
                 "type": "function",
                 "function": {
-                    "name": tool_name,
-                    "arguments": json.dumps({"camera_id": camera_id}),
+                    "name": next_tool,
+                    "arguments": json.dumps(_tool_args(next_tool, messages)),
                 },
             }],
         }
         finish = "tool_calls"
     else:
-        lookup = _tool_payload(messages)
+        lookups = _tool_payloads(messages)
         original = ""
         for message in messages:
             content = message.get("content")
@@ -97,10 +151,12 @@ def plan(body: dict) -> dict:
             "Fluss lookup confirms the camera current state; hold the "
             "freshness ticket at the HITL gate for operator review."
         )
+        used = _called_tools(messages) or (["lookup_camera"] if lookups else [])
         content = json.dumps({
             "action_id": _field(messages, "action_id") or "unknown",
             "recommendation": recommendation,
-            "lookup": lookup[:500],
+            "tools": used,
+            "lookup": (lookups[-1] if lookups else "{}")[:500],
         })
         message = {"role": "assistant", "content": content}
         finish = "stop"

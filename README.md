@@ -34,7 +34,7 @@ Streamhouse architectures capture, transport, transform, govern, and serve the *
 ## Key Features
 
 - **Live current state per entity** — newest-wins per camera, dock, bus line and appliance, computed by Flink and served over SSE to a real-time map (no batch refresh).
-- **Agent as a stream job, not a bystander** — the watchdog runs on the same Flink cluster, keyed by entity, checkpointed. In Fluss mode camera proposals go through Flink Agents 0.4 ReAct with Fluss lookup tools; without a Mistral key a local stub still drives the tool loop.
+- **Agent as a stream job, not a bystander** — the watchdog runs on the same Flink cluster, keyed by entity, checkpointed. In Fluss mode camera proposals go through Flink Agents 0.4 ReAct with Fluss lookup tools and the read-only city MCP toolkit; without a Mistral key a local stub still drives the tool loop.
 - **Human-in-the-loop gate on the stream** — recommendations land on `agent.actions` as `PENDING_APPROVAL`; only human `APPROVED` events on `agent.control` reach the executor; every outcome lands on `agent.audit`.
 - **TypeScript-only console** — React + MapLibre London map with Express BFF (no Streamlit), filter chips on the agent activity feed, camera image proxy with enforced TfL attribution.
 - **Fully local, fully open** — `docker compose up -d` runs Kafka, Flink, ingest, agent and console; a cold-start e2e check verifies the whole path.
@@ -51,7 +51,7 @@ docker compose up -d          # kafka + flink + ingest + agent + console
 open http://localhost:8200    # city current-state board
 ```
 
-Fluss current-state tier (Phase 2), Flink Agents (Phase 2.5), Iceberg history (Phase 3), the console History panel (Phase 4), the Apache Ossie semantic layer, and the project MCP server: dual-write current state to Fluss, serve the console from lookups, run camera recommendations through a ReAct job whose tools are those lookups, append observations / corridor verdicts / HITL audit into Iceberg on MinIO, govern freshness SLA plus agent `ai_context` in `semantics/city-semantics.ossie.yaml`, and expose the city as MCP tools on `:8092/mcp`. Kafka remains the rollback path (`CAMERA_STATE_SOURCE=kafka`). `AGENT_RUNTIME=framework` keeps the pre-Agents wrapper. Iceberg consumes history; the live console still reads Fluss. Open **HISTORY** on the board to run the corridor post-mortem and approval-audit beats from Flink SQL. Click the **SLA** clock to show the governed Ossie definition the agent and console share. Any MCP host can call `city_camera_state` and cite the same SLA; `agent_decide` still goes through the HITL gate. The pull agent on `:8093/ask` is a keyless host over those same tools.
+Fluss current-state tier (Phase 2), Flink Agents (Phase 2.5), Iceberg history (Phase 3), the console History panel (Phase 4), the Apache Ossie semantic layer, and the project MCP server: dual-write current state to Fluss, serve the console from lookups, run camera recommendations through a ReAct job whose tools are those lookups plus the read-only MCP path `/mcp/read`, append observations / corridor verdicts / HITL audit into Iceberg on MinIO, govern freshness SLA plus agent `ai_context` in `semantics/city-semantics.ossie.yaml`, and expose the city as MCP tools on `:8092/mcp`. Kafka remains the rollback path (`CAMERA_STATE_SOURCE=kafka`). `AGENT_RUNTIME=framework` keeps the pre-Agents wrapper. Iceberg consumes history; the live console still reads Fluss. Open **HISTORY** on the board to run the corridor post-mortem and approval-audit beats from Flink SQL. Click the **SLA** clock to show the governed Ossie definition the agent and console share. Any MCP host can call `city_camera_state` and cite the same SLA; `agent_decide` still goes through the HITL gate. The pull agent on `:8093/ask` is a keyless host over those same tools.
 
 ```bash
 FLUSS_SINK=1 CAMERA_STATE_SOURCE=fluss docker compose --profile fluss up -d --build
@@ -110,7 +110,7 @@ flowchart LR
 | `ingest/` | TypeScript pollers: TfL JamCams (with S3 `Last-Modified` enrichment), BODS bus GPS, docks, disruptions → Kafka topics |
 | Kafka | Observation, health and `agent.actions` / `agent.control` / `agent.audit` topics (compacted for current state) |
 | Flink SQL | Latest observation per entity → current-state topics |
-| Flink Agents watchdog | Freshness-SLA detector, ReAct Fluss lookups, Mistral-backed (or stub/rule) recommender, HITL gate, executor — 79 unit tests |
+| Flink Agents watchdog | Freshness-SLA detector, ReAct Fluss lookups plus MCP reads, Mistral-backed (or stub/rule) recommender, HITL gate, executor |
 | MCP city tools | Streamable HTTP on `:8092/mcp`: camera/dock/transit lookups, corridor history, pending actions, HITL decide, audit tail |
 | Pull agent | Keyless chat on `:8093/ask` over those MCP tools; camera answers cite the Ossie SLA |
 | Camera replay | One Iceberg observation, classified by the agent detector, lands as a `replay-freshness` proposal |
@@ -163,7 +163,7 @@ On Cloudera, the same topology maps to Cloudera Flow Management (NiFi) for captu
 
 ## Documentation
 
-- [`docs/design.md`](docs/design.md) — full design: Streamhouse definition distilled, gap analysis, Cloudera pillar mapping, reference architecture, Flink-Agents framing, demo program, run guide, Ossie semantic layer, and the project MCP server.
+- [`docs/design.md`](docs/design.md) — full design: Streamhouse definition distilled, gap analysis, Cloudera pillar mapping, reference architecture, Flink-Agents framing, demo program, run guide, Ossie semantic layer, the project MCP server, and the §11 Flink Agents next-phase plan.
 - Data sources: [TfL JamCams](https://www.tfl.gov.uk/info-for/open-data-users/), [BODS](https://data.bus-data.dft.gov.uk/), [TfL Open Data licence](https://tfl.gov.uk/corporate/terms-and-conditions/open-data-policy) — console displays *Contains TfL Open Data (JamCams)* attribution.
 
 ## License

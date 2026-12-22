@@ -686,3 +686,128 @@ AIR, CASES, ROADS, TRANSIT, ROAD WATCH, HISTORY, and the Ossie SLA note open in 
 The header groups chips as DUTY, MOBILITY, and AIR. CASES, ROADS, TRANSIT, and AIR still open the watch drawer. DISRUPTIONS, DOCKS, PARKS, CHARGE, BUSES, and TRAINS toggle the matching map layer. A chip for a hidden layer is dimmed. TRANSIT counts disrupted rail lines and disrupted bus routes separately, then station notices. The freshness strip adds open cases, disrupted watched roads, and pending HITL rings.
 
 At city zoom, cameras, buses, and bike docks cluster. Clicking a cluster zooms in until the individual markers appear. Dock squares draw after the cluster zoom. A compact legend under LAYERS lists the layers that are currently on. Hovering a marker shows its name, or the cluster count.
+
+---
+
+## 11. Next phase: Flink Agents as the city operations job
+
+**Status:** 5.0–5.2 implemented · **Owner:** Ian Brooks · **Created:** 22 December 2026
+
+Phase 2.5 proved Apache Flink Agents 0.4.0 on this cluster. Camera proposals
+are the only path that enters the runtime. The detector still classifies,
+throttles, fuses city context, and drafts with Mistral or rules. ReAct then
+looks up the camera and rewrites the recommendation. Dock, transit, emergency,
+replay, MCP, and the pull agent stay outside Agents. The console already shows
+JamCam stills on the fire-appliance route; the corridor verdict still uses
+TIMS proximity only.
+
+This section turns every Flink Agents idea from that review into a phased
+build. Each phase lands a demo beat, keeps the HITL gate, and leaves
+`AGENT_RUNTIME=framework` as the rollback.
+
+### 11.1 What stays true
+
+| Invariant | Rule |
+|---|---|
+| Ossie owns *stale* | The detector and console share `freshness_sla_ms`. The model drafts prose. It does not invent the SLA. |
+| HITL is the only write | ReAct and vision emit `PENDING_APPROVAL`. `agent_decide` stays a human or MCP-host action. |
+| Timeout falls back | `REACT_TIMEOUT_MS` already emits detector text. Tool or model failure keeps that path. |
+| Keyless demo still looks up | `react-stub` must keep producing a real Fluss (or MCP) tool call with no Mistral key. |
+| Thin Agents JARs | The fat dist JAR stays out of `lib`. Fluss remains parent-first. |
+| Pull stays pull | `:8093/ask` and console Ask buttons stay request/response over MCP. The Flink job stays the always-on push agent. |
+| Fire routing sees blockage | JamCam stills verify whether the committed corridor is passable. OSRM stays the path engine. |
+
+### 11.2 Idea coverage
+
+Every idea maps to a phase. Deferred items stay named so they are not lost.
+
+| Idea | Phase |
+|---|---|
+| Register `lookup_disruption`; key ReAct by camera; inject ids; drop the double Mistral draft; stamp the real tool list | 5.1 |
+| Show the tool trace on the agent card | 5.1 |
+| City MCP read tools on the push agent | 5.2 |
+| Dock, transit, and corridor tickets through ReAct | 5.3 |
+| Iceberg history tools; replay proposals through ReAct | 5.4 |
+| Durable TfL Journey Planner tool | 5.5 |
+| JamCam stills and clips as corridor evidence for fire routing | 5.6–5.8 |
+| Custom `@action` graph: classify → draft → gate | 5.9 |
+| Short-term memory per camera or appliance | 5.9 |
+| Domain sub-agents | 5.10 |
+| Trace Log and Agents metrics on the console | 5.11 |
+| Decision models, long-term vector memory, Skills packaging | 5.12 deferred |
+| Model routing (Java API only) | Out of scope for this PyFlink job |
+| `agent_decide` as a ReAct tool | Out of scope: the job would approve itself |
+
+### 11.3 Demo beats this unlocks
+
+- A stale-camera card shows `lookup_camera` and `lookup_disruption`, cites the Ossie SLA, and remembers the last ticket for that camera.
+- The push agent and the pull agent cite the same Fluss row through the same MCP tools.
+- A full dock during a Bakerloo disruption gets a ReAct draft that looked up the line.
+- A corridor-blocked card shows the JamCam still ahead of the truck, capture age, and a `clear | queued | blocked | unreadable` label.
+- Approving that card re-asks OSRM with an avoid on the blocked segment. The truck follows the new polyline.
+- History: the live ticket cites yesterday's freshness or the 14:05 corridor verdict from Iceberg.
+
+### 11.4 Build plan (phased; demo stays intact at every boundary)
+
+Each phase ends with `e2e-check.sh` PASS, the HITL approve/reject path
+unchanged, and a keyless run that still shows a real tool call. Fluss profile
+stays the Agents path (`FLUSS_SINK=1`). Kafka-only keeps the framework
+detectors.
+
+| Phase | Scope | Effort | Exit criteria |
+|---|---|---|---|
+| **5.0 — Tooling spike** | **Implemented.** From the TaskManager, `lookup_disruption` and MCP `city_camera_state` ran; MCP discovery against `http://mcp:8092/mcp` listed the city tools; `flink_agents` exposes `MCP_SERVER`. Agent checkpoint after the 5.1 job was ~2.4 MB. | ½ d | SPIKE PASS. **Decision gate cleared: MCP discovery and the extra lookup run inside the existing job.** |
+| **5.1 — Honest camera ReAct** | **Implemented.** `lookup_disruption` registered. Agents stream keyed by `camera_id`. Prompt injects `camera_id` / `disruption_id`. Pre-ReAct Mistral draft skipped when Agents is on. `evidence.react.tools` stamps the tools actually used. Keyless stub walks camera → disruption → weather. Agent card renders `ReAct · flink-agents · …`. | ½ d | Pending stale cards show `lookup_camera, lookup_weather`. Infra-fault cards add `lookup_disruption`. HITL approve still leaves the gate; timeout still falls back to detector text. |
+| **5.2 — Shared MCP toolkit** | **Implemented.** Camera ReAct registers the city MCP server on `/mcp/read`. The job sees only `city_camera_state`, `city_road_watch`, `city_fleet_freshness`, `city_corridor_history`, `agent_pending_actions`, and `agent_audit_tail`. `agent_decide` stays on the pull-host `/mcp` path. Keyless stub calls `city_camera_state` after the Fluss lookups. Governance stamp stays in MCP. | ½ d | Pending camera cards show `city_camera_state` on the ReAct trace. A decide on `/mcp/read` is refused. Pull agent answers unchanged. |
+| **5.3 — Four-domain ReAct** | Send dock-rebalance, route-advisory, and corridor-blocked / corridor-degraded tickets through the same ReAct join. Per-kind prompt and tools: dock, transit, appliance, incident, disruption, weather. `arrival-confirmed` stays informational `EXECUTED` and skips ReAct. | 1 d | Each gated kind can land a ReAct draft. Arrival still skips the gate. HITL approve/reject unchanged. |
+| **5.4 — History tools** | Add Iceberg lookups as ReAct or MCP tools. Send `replay-freshness` through the same join so yesterday's row gets a live lookup. Live camera PK stays on the current capture. | ½ d | A live ticket can cite yesterday. Replay still does not write `jamcam.observations`. |
+| **5.5 — Durable Journey Planner** | Wrap `journey.route_advisory_for_line` as an Agents tool with durable execution. A TaskManager restart reuses the recorded advisory. | ½ d | Route-advisory still reaches the gate. Restart does not require a second TfL call for the same event. |
+| **5.6 — Vision spike** | Fetch one fresh JamCam still, and the ~10 s clip when motion matters, for a camera ahead of an en-route appliance. Run a vision-capable model. Structured result: `clear \| queued \| blocked \| unreadable`, caption, confidence. Keyless path uses a stub labeler. | ½ d | One corridor event carries a vision label and capture age. **Decision gate: if no vision model or stub can label a 352×288 still inside the job budget, keep stills as human evidence and skip 5.7–5.8.** |
+| **5.7 — Corridor vision on the gate** | On corridor-blocked or corridor-degraded, select fresh cameras **ahead** on the remaining polyline, using `view` and freshness. Fuse TIMS, TfL road status, weather, and vision into one verdict. Attach still, age, and caption to the HITL card. A route with no fresh camera ahead is marked visually blind. Vision may raise a blockage TIMS missed, or note that published works look passable. | 1 d | Corridor card shows the still and the label. Blind corridors say so. HITL still required to reroute. |
+| **5.8 — Approved reroute** | After APPROVED on a vision- or TIMS-blocked corridor, re-ask OSRM with an avoid on the blocked segment and publish the new polyline. The simulator follows it. REJECTED leaves the original route. | 1 d | Approve changes the drawn route. Reject does not. Audit records the officer and the outcome. |
+| **5.9 — `@action` graph and short-term memory** | Keep `detector.py` as the pure functions. Wrap classify and throttle in `@action` methods keyed by entity. Conditional triggers run ReAct only on stale, dead, infrastructure-fault, dock extreme, route-advisory, and corridor blockage. Short-term memory holds the last kind and last recommendation per key. Executor stays the only `EXECUTED` writer. | 1 d | One Agents path owns the camera key from observation to pending ticket. Memory survives a second breach on the same camera. |
+| **5.10 — Domain sub-agents** | Parent city-ops agent delegates to camera, mobility, transit, and emergency ReAct sub-agents in the same job. A corridor-blocked event can ask the camera sub-agent for stills ahead. Durable sub-agent results reused on recovery. | 1 d | Emergency ticket shows a camera sub-agent lookup. Checkpoint restore reuses the recorded sub-agent result. |
+| **5.11 — Trace Log on the console** | Persist a compact Trace Log slice on action evidence: model call, tools, sub-agent, vision label. Agent card shows the lineage. Optional: surface Agents input/tool latency next to the existing freshness strip. | ½ d | Opening a pending card shows how the recommendation was produced. |
+| **5.12 — Deferred pack** | Decision models for a typed risk score; long-term vector memory over the audit trail; a city-ops Skill that packages Ossie and HITL instructions. SQL over `iceberg_agent_audit` remains the first history tool. Ossie YAML remains the governed definition. | — | Documented only. Start after 5.11 if a scoring model or vector store is actually on the stack. |
+
+**Total for 5.0–5.11:** ~8½ days.
+
+**Rollback:** `AGENT_RUNTIME=framework` skips every Agents phase.
+`VISION_CORRIDOR=0` skips 5.6–5.8 and leaves stills as console-only evidence.
+`CAMERA_STATE_SOURCE` stays the Fluss/Kafka serving switch.
+
+**Out of scope:** replacing OSRM with a vision router, city-wide traffic
+forecasts from 5-minute stills, letting the stream job call `agent_decide`,
+collapsing the pull chat agent into the Flink job, Java model routing,
+NiFi / Ranger / Atlas / AMP packaging.
+
+### 11.5 Corridor vision notes
+
+JamCam stills are about 352×288, refresh on the order of 3–5 minutes, and
+each camera also publishes a short clip. That is enough to verify the
+corridor the truck is committing to now. A single still cannot separate a
+red light from a jam; the clip is the motion check. Cameras sit on TfL
+roads, so last-mile streets may be visually blind.
+
+For a fire appliance the useful label is physical blockage: closed
+carriageway, crash across lanes, flooding, a vehicle stuck across a
+junction. Slow traffic is weaker evidence, because blue lights can often
+proceed. The first vision cut therefore scores blockage and queue, and
+leaves ETA prediction for later.
+
+`mistral-small-latest` may not accept images. Phase 5.6 names the model
+that actually labels a JamCam still, or records that the demo stays on the
+stub labeler.
+
+### 11.6 Known risks
+
+- Checkpoint size already forced filesystem checkpoints and a 4-slot / 6 GB
+  TaskManager in Phase 2.5. Measure again before 5.3, 5.7, and 5.10.
+- MCP retries are documented for the Java SDK. The Python job must tolerate
+  sidecar timeouts and fall back to detector text.
+- Vision payloads and four-domain ReAct raise concurrent model calls. Cap
+  in-flight turns; keep `NUM_ASYNC_THREADS` explicit.
+- OSRM avoid-and-reroute in 5.8 changes the simulator contract. Keep the
+  straight-line fallback when the driving fetch fails.
+- A wrong `blocked` label on a fire route is an operational lie. The HITL
+  gate stays mandatory, and the card must show the still the model saw.

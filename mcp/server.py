@@ -34,6 +34,7 @@ def _health() -> dict[str, object]:
         "freshnessSlaMs": sla["freshnessSlaMs"],
         "transport": "streamable-http",
         "path": "/mcp",
+        "readPath": "/mcp/read",
     }
 
 
@@ -61,19 +62,19 @@ class Handler(BaseHTTPRequestHandler):
         if path in ("/health", "/"):
             self._send(200, _health())
             return
-        if path == "/mcp":
-            self._send(405, {"error": "POST JSON-RPC to /mcp"})
+        if path in ("/mcp", "/mcp/read"):
+            self._send(405, {"error": f"POST JSON-RPC to {path}"})
             return
         self._send(404, {"error": "not found"})
 
     def do_POST(self) -> None:  # noqa: N802
         path = urlparse(self.path).path.rstrip("/") or "/"
-        if path != "/mcp":
+        if path not in ("/mcp", "/mcp/read"):
             self._send(404, {"error": "not found"})
             return
         length = int(self.headers.get("Content-Length") or "0")
         raw = self.rfile.read(length) if length else b"{}"
-        reply = handle_body(raw)
+        reply = handle_body(raw, read_only=(path == "/mcp/read"))
         if reply is None:
             self._send(202, None)
             return

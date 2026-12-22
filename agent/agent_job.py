@@ -160,9 +160,14 @@ class BreachDetector(KeyedBroadcastProcessFunction):
         disruptions, weather, air, _transit = self._context(ctx)
         kind, evidence, override = fusion.correlate(
             kind, evidence, camera_lat, camera_lon, disruptions, weather, air)
-        recommendation = (mistral.draft_with_mistral(kind, evidence)
-                          or override
-                          or detector.recommendation_for(kind, evidence))
+        # ReAct owns the camera draft when Agents is on. Keep the fused or
+        # rule text as the timeout fallback; do not spend a second Mistral call.
+        if react_enrich.agents_enabled():
+            recommendation = override or detector.recommendation_for(kind, evidence)
+        else:
+            recommendation = (mistral.draft_with_mistral(kind, evidence)
+                              or override
+                              or detector.recommendation_for(kind, evidence))
         action = detector.make_action(
             ev["camera_id"], ev["common_name"], kind, evidence,
             datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
@@ -481,7 +486,7 @@ def enrich_camera_actions(env, t_env, actions):
     pickled = actions.map(react_enrich.action_from_row)
     react_out = (
         agents_env.from_datastream(
-            input=pickled, key_selector=lambda row: row["action_id"]
+            input=pickled, key_selector=lambda row: row["camera_id"]
         )
         .apply(react_enrich.build_react_agent())
         .to_datastream()

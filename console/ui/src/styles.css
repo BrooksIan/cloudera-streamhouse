@@ -331,6 +331,7 @@ body {
   background: #0e1319;
 }
 .agent-card .evidence { color: var(--text-dim); }
+.agent-card .react-trace { color: var(--accent); }
 .agent-card .governance {
   margin-top: 4px;
   font-size: 10px;

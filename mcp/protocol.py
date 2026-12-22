@@ -13,6 +13,14 @@ from city_tools import TOOL_SPECS, call_tool
 
 PROTOCOL_VERSIONS = ("2025-03-26", "2024-11-05")
 SERVER_INFO = {"name": "streamhouse-city", "version": "1.0.0"}
+READ_TOOL_NAMES = frozenset({
+    "city_camera_state",
+    "city_road_watch",
+    "city_fleet_freshness",
+    "city_corridor_history",
+    "agent_pending_actions",
+    "agent_audit_tail",
+})
 
 
 def _result(req_id: Any, result: dict[str, Any]) -> dict[str, Any]:
@@ -32,7 +40,7 @@ def _tool_result(payload: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def handle_rpc(message: dict[str, Any]) -> dict[str, Any] | None:
+def handle_rpc(message: dict[str, Any], read_only: bool = False) -> dict[str, Any] | None:
     if not isinstance(message, dict) or message.get("jsonrpc") != "2.0":
         return _error(None, -32600, "invalid JSON-RPC request")
     method = message.get("method")
@@ -59,12 +67,20 @@ def handle_rpc(message: dict[str, Any]) -> dict[str, Any] | None:
     if method == "ping":
         return _result(req_id, {})
     if method == "tools/list":
-        return _result(req_id, {"tools": TOOL_SPECS})
+        tools = TOOL_SPECS
+        if read_only:
+            tools = [spec for spec in TOOL_SPECS if spec.get("name") in READ_TOOL_NAMES]
+        return _result(req_id, {"tools": tools})
     if method == "tools/call":
         name = str((params or {}).get("name") or "")
         arguments = (params or {}).get("arguments") or {}
         if not isinstance(arguments, dict):
             return _error(req_id, -32602, "arguments must be an object")
+        if read_only and name not in READ_TOOL_NAMES:
+            return _result(req_id, _tool_result({
+                "ok": False,
+                "error": f"tool '{name}' is not available on the read-only MCP path",
+            }))
         payload = call_tool(name, arguments)
         return _result(req_id, _tool_result(payload))
     if method in ("resources/list", "prompts/list"):
@@ -73,14 +89,14 @@ def handle_rpc(message: dict[str, Any]) -> dict[str, Any] | None:
     return _error(req_id, -32601, f"method not found: {method}")
 
 
-def handle_body(raw: bytes | str) -> dict[str, Any] | list[Any] | None:
+def handle_body(raw: bytes | str, read_only: bool = False) -> dict[str, Any] | list[Any] | None:
     try:
         message = json.loads(raw)
     except json.JSONDecodeError:
         return _error(None, -32700, "parse error")
     if isinstance(message, list):
-        replies = [handle_rpc(item) for item in message]
+        replies = [handle_rpc(item, read_only=read_only) for item in message]
         return [reply for reply in replies if reply is not None]
     if not isinstance(message, dict):
         return _error(None, -32600, "invalid JSON-RPC request")
-    return handle_rpc(message)
+    return handle_rpc(message, read_only=read_only)

@@ -105,14 +105,30 @@ if [ "$camera_source_early" = "fluss" ]; then
   for _ in $(seq 1 24); do
     # Full TM logs can truncate before later ReAct traces; tail the live window.
     docker compose --profile fluss logs --tail 4000 flink-taskmanager >/tmp/streamhouse-tm.log 2>/dev/null || true
-    if grep -q '\[react-tool\] lookup_camera' /tmp/streamhouse-tm.log; then
+    mcp_card=$(curl -sf http://localhost:8200/api/agent-events | python3 -c '
+import json,sys
+acts=json.load(sys.stdin).get("actions") or []
+ok=False
+for action in acts:
+    evidence=action.get("evidence") or "{}"
+    try:
+        payload=json.loads(evidence) if isinstance(evidence,str) else evidence
+    except ValueError:
+        continue
+    tools=((payload or {}).get("react") or {}).get("tools") or []
+    if "city_camera_state" in tools:
+        ok=True
+        break
+print("1" if ok else "0")
+' 2>/dev/null || echo 0)
+    if grep -q '\[react-tool\] lookup_camera' /tmp/streamhouse-tm.log && [ "$mcp_card" = "1" ]; then
       react_ok=1
       break
     fi
     sleep 5
   done
-  [ "$react_ok" = "1" ] || { echo "FAIL: ReAct trace never showed a Fluss lookup_camera tool call"; exit 1; }
-  step "ReAct trace shows a real Fluss lookup_camera tool call"
+  [ "$react_ok" = "1" ] || { echo "FAIL: ReAct trace never showed lookup_camera and MCP city_camera_state"; exit 1; }
+  step "ReAct trace shows Fluss lookup_camera and MCP city_camera_state"
 fi
 
 curl -sf -X POST "http://localhost:8200/api/agent-actions/$action_id/decision" \

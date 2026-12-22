@@ -68,6 +68,23 @@ function FeedFilters({
   );
 }
 
+function reactTrace(evidenceJson: string): string {
+  try {
+    const ev = JSON.parse(evidenceJson) as {
+      react?: { runtime?: string; tool?: string; tools?: string[]; camera_id?: string };
+    };
+    const react = ev.react;
+    if (!react) return "";
+    const tools = (react.tools && react.tools.length > 0)
+      ? react.tools
+      : (react.tool ? [react.tool] : []);
+    if (tools.length === 0) return "";
+    return `ReAct · ${react.runtime ?? "flink-agents"} · ${tools.join(", ")}`;
+  } catch {
+    return "";
+  }
+}
+
 function evidenceSummary(evidenceJson: string): string {
   try {
     const ev = JSON.parse(evidenceJson) as {
@@ -154,6 +171,9 @@ function AgentCard({
         {action.common_name} ⌖
       </button>
       <div className="evidence">{evidenceSummary(action.evidence)}</div>
+      {reactTrace(action.evidence) && (
+        <div className="evidence react-trace">{reactTrace(action.evidence)}</div>
+      )}
       {action.governance && (
         <div className="governance" title={action.governance.tags.join(" ")}>
           {action.governance.effect.toUpperCase()} {action.governance.policy_id}
