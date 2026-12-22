@@ -19,7 +19,7 @@ import { FreshnessStrip } from "./components/FreshnessStrip";
 import { AgentFeed } from "./components/AgentFeed";
 import { HistoryPanel } from "./components/HistoryPanel";
 import { RoadWatch } from "./components/RoadWatch";
-import { askRoadWatch, useConsoleState, type RoadWatchReport } from "./api";
+import { askRoadWatch, fetchBusRoute, useConsoleState, type BusRoute, type RoadWatchReport } from "./api";
 
 /** Max pulsing rings on the map: the N most-stale pending breaches. */
 const MAP_PENDING_CAP = 25;
@@ -44,6 +44,8 @@ export function App() {
   const [roadWatchOpen, setRoadWatchOpen] = useState(false);
   const [roadWatchLoading, setRoadWatchLoading] = useState(false);
   const [roadWatch, setRoadWatch] = useState<RoadWatchReport | null>(null);
+  const [busRoute, setBusRoute] = useState<BusRoute | null>(null);
+  const [busRouteStatus, setBusRouteStatus] = useState<"loading" | "missing" | "idle">("idle");
   const [semanticsOpen, setSemanticsOpen] = useState(false);
   const [semantics, setSemantics] = useState<OssieSemantics | null>(null);
   useEffect(() => {
@@ -200,6 +202,31 @@ export function App() {
     () => snapshot?.buses.find((b) => b.vehicle_id === selectedBus) ?? null,
     [snapshot, selectedBus],
   );
+  const openBusLine = selectedBusData?.line_id ?? "";
+  useEffect(() => {
+    if (!openBusLine) {
+      setBusRoute(null);
+      setBusRouteStatus("idle");
+      return;
+    }
+    let cancelled = false;
+    setBusRoute(null);
+    setBusRouteStatus("loading");
+    fetchBusRoute(openBusLine)
+      .then((route) => {
+        if (cancelled) return;
+        setBusRoute(route);
+        setBusRouteStatus("idle");
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setBusRoute(null);
+        setBusRouteStatus("missing");
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [openBusLine]);
 
   const selectedTrainData: CityTrain | null = useMemo(
     () => snapshot?.trains.find((t) => t.train_id === selectedTrain) ?? null,
@@ -361,6 +388,7 @@ export function App() {
             focusWorkzones={focusWorkzones}
             bikes={snapshot?.bikes ?? []}
             buses={snapshot?.buses ?? []}
+            busRoute={busRoute}
             trains={snapshot?.trains ?? []}
             railLines={railLines}
             onDockSelect={selectDockFromMap}
@@ -413,6 +441,8 @@ export function App() {
           <aside className="detail">
             <BusDetail
               bus={selectedBusData}
+              routeName={busRoute?.line_id === selectedBusData.line_id ? busRoute.line_name : null}
+              routeStatus={busRouteStatus === "idle" ? undefined : busRouteStatus}
               onClose={() => setSelectedBus(null)}
             />
           </aside>

@@ -617,6 +617,75 @@ app.get("/api/transit-geometry", (_req, res) => {
   res.json({ lines: [...railLines.values()] });
 });
 
+const BUS_LINE_RE = /^[A-Za-z0-9]{1,6}$/;
+const busRoutes = new Map<string, { line_id: string; line_name: string; paths: number[][][] }>();
+
+function collectRoutePoints(node: unknown, out: number[][]): void {
+  if (!Array.isArray(node)) return;
+  if (typeof node[0] === "number" && typeof node[1] === "number") {
+    out.push([node[0], node[1]]);
+    return;
+  }
+  for (const child of node) collectRoutePoints(child, out);
+}
+
+async function fetchBusDirection(
+  lineId: string,
+  direction: "inbound" | "outbound",
+): Promise<{ lineName: string; paths: number[][][] }> {
+  const key = process.env.TFL_APP_KEY?.trim();
+  const params = key ? `?app_key=${encodeURIComponent(key)}` : "";
+  const url = `https://api.tfl.gov.uk/Line/${encodeURIComponent(lineId)}/Route/Sequence/${direction}${params}`;
+  const upstream = await fetch(url, { signal: AbortSignal.timeout(15_000) });
+  if (!upstream.ok) return { lineName: lineId, paths: [] };
+  const body = await upstream.json() as { lineName?: string; lineStrings?: unknown[] };
+  const paths: number[][][] = [];
+  for (const entry of body.lineStrings ?? []) {
+    let parsed: unknown = entry;
+    if (typeof entry === "string") {
+      try {
+        parsed = JSON.parse(entry);
+      } catch {
+        continue;
+      }
+    }
+    const points: number[][] = [];
+    collectRoutePoints(parsed, points);
+    if (points.length > 1) paths.push(points);
+  }
+  return { lineName: body.lineName || lineId, paths };
+}
+
+/** One bus line, both directions. Fetched when a bus is opened and cached.
+ *  The countdown stays on the bus record; this is only the route shape. */
+app.get("/api/bus-route/:lineId", async (req, res) => {
+  const lineId = req.params.lineId;
+  if (!BUS_LINE_RE.test(lineId)) {
+    return res.status(400).json({ error: "invalid line_id" });
+  }
+  const cached = busRoutes.get(lineId);
+  if (cached) return res.json(cached);
+  try {
+    const [outbound, inbound] = await Promise.all([
+      fetchBusDirection(lineId, "outbound"),
+      fetchBusDirection(lineId, "inbound"),
+    ]);
+    const paths = [...outbound.paths, ...inbound.paths];
+    if (paths.length === 0) {
+      return res.status(404).json({ error: "no route geometry" });
+    }
+    const route = {
+      line_id: lineId,
+      line_name: outbound.lineName || inbound.lineName,
+      paths,
+    };
+    busRoutes.set(lineId, route);
+    res.json(route);
+  } catch (error) {
+    res.status(502).json({ error: `bus route failed: ${String(error).slice(0, 160)}` });
+  }
+});
+
 function agentEventPayload() {
   const actions = [...agentActions.values()]
     .sort((a, b) => (a.updated_ts < b.updated_ts ? 1 : -1))

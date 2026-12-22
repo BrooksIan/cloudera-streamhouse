@@ -6,7 +6,17 @@ function fmtEta(s: number | null): string {
   return `${Math.round(s / 60)} min`;
 }
 
-export function BusDetail({ bus, onClose }: { bus: CityBus; onClose: () => void }) {
+export function BusDetail({
+  bus,
+  routeName,
+  routeStatus,
+  onClose,
+}: {
+  bus: CityBus;
+  routeName?: string | null;
+  routeStatus?: "loading" | "missing";
+  onClose: () => void;
+}) {
   return (
     <>
       <h2>
@@ -31,6 +41,16 @@ export function BusDetail({ bus, onClose }: { bus: CityBus; onClose: () => void 
       {bus.time_to_station_s !== null && (
         <div className="kv"><span className="k">eta</span><span>{fmtEta(bus.time_to_station_s)}</span></div>
       )}
+      <div className="kv">
+        <span className="k">route</span>
+        <span>
+          {routeName
+            ? `${routeName} drawn`
+            : routeStatus === "missing"
+              ? "no route published"
+              : "loading route"}
+        </span>
+      </div>
       <div className="kv" style={{ marginTop: 8 }}>
         <span className="k" style={{ fontSize: 10 }}>
           {bus.time_to_station_s !== null

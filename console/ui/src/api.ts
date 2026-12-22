@@ -127,6 +127,23 @@ export async function askRoadWatch(): Promise<RoadWatchReport> {
   return body as RoadWatchReport;
 }
 
+export interface BusRoute {
+  line_id: string;
+  line_name: string;
+  paths: number[][][];
+}
+
+/** Route shape for the open bus. Cached on the BFF. The arrival countdown
+ *  stays on the bus record. */
+export async function fetchBusRoute(lineId: string): Promise<BusRoute> {
+  const response = await fetch(`/api/bus-route/${encodeURIComponent(lineId)}`);
+  const body = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    throw new Error(typeof body.error === "string" ? body.error : `HTTP ${response.status}`);
+  }
+  return body as BusRoute;
+}
+
 /** Read-only question about one camera. Same MCP tool an external host calls. */
 export async function askCamera(cameraId: string): Promise<CameraAsk> {
   const response = await fetch(`/api/camera-ask/${encodeURIComponent(cameraId)}`);

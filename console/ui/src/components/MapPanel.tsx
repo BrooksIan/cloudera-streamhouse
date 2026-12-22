@@ -10,6 +10,7 @@ import type {
   CityTrain,
   RailLine,
 } from "@streamhouse/types";
+import type { BusRoute } from "../api";
 
 const STATE_COLOR: Record<CameraView["freshness"], string> = {
   fresh: "#3fb96f",
@@ -160,6 +161,7 @@ export function MapPanel({
   focusWorkzones,
   bikes,
   buses,
+  busRoute,
   trains,
   appliances,
   incidents,
@@ -192,6 +194,8 @@ export function MapPanel({
   bikes?: CityBikeDock[];
   /** Citizen mobility: live buses at central interchanges (pseudo-GPS). */
   buses?: CityBus[];
+  /** Route geometry for the open bus line. Empty when no bus is selected. */
+  busRoute?: BusRoute | null;
   /** Live trains at rail interchanges (pseudo-GPS). */
   trains?: CityTrain[];
   /** Emergency response: simulated fire-appliance GPS. */
@@ -262,6 +266,17 @@ export function MapPanel({
           "line-color": ["get", "color"],
           "line-width": 2.5,
           "line-opacity": 0.55,
+        },
+      });
+      map.addSource("bus-route", { type: "geojson", data: emptyCollection() });
+      map.addLayer({
+        id: "bus-route-path",
+        type: "line",
+        source: "bus-route",
+        paint: {
+          "line-color": "#b07cff",
+          "line-width": 4,
+          "line-opacity": 0.95,
         },
       });
       map.addSource("cameras", { type: "geojson", data: emptyCollection() });
@@ -416,6 +431,9 @@ export function MapPanel({
           "icon-ignore-placement": true,
         },
       });
+      // Above the camera fleet, under the bus triangles, so the open
+      // route stays readable once the map fits the whole line.
+      map.moveLayer("bus-route-path", "bus-arrows");
       map.on("click", "bus-arrows", (event) => {
         const id = event.features?.[0]?.properties?.vehicle_id;
         if (typeof id === "string") onBusSelectRef.current?.(id);
@@ -612,6 +630,37 @@ export function MapPanel({
       (source as maplibregl.GeoJSONSource).setData(busGeojson as never);
     }
   }, [busGeojson]);
+
+  const busRouteGeojson = useMemo(
+    () => ({
+      type: "FeatureCollection" as const,
+      features: busRoute && busRoute.paths.length > 0
+        ? [{
+            type: "Feature" as const,
+            geometry: { type: "MultiLineString" as const, coordinates: busRoute.paths },
+            properties: { line_id: busRoute.line_id },
+          }]
+        : [],
+    }),
+    [busRoute],
+  );
+
+  useEffect(() => {
+    const map = mapRef.current;
+    const source = map?.getSource("bus-route");
+    if (!map || !source || !("setData" in source)) return;
+    (source as maplibregl.GeoJSONSource).setData(busRouteGeojson as never);
+    if (!busRoute || busRoute.paths.length === 0) return;
+    const bounds = new maplibregl.LngLatBounds();
+    for (const path of busRoute.paths) {
+      for (const [lon, lat] of path) {
+        if (Number.isFinite(lon) && Number.isFinite(lat)) bounds.extend([lon, lat]);
+      }
+    }
+    if (!bounds.isEmpty()) {
+      map.fitBounds(bounds, { padding: 48, maxZoom: 13, duration: 600 });
+    }
+  }, [busRoute, busRouteGeojson]);
 
   // Rail line geometry: rebuilt when the (rarely fetched) geometry loads.
   const railGeojson = useMemo(

@@ -632,3 +632,9 @@ The console stamps the same decision on every agent card (`ALLOW city-current-re
 **Status:** Implemented
 
 The camera detail panel has one read-only button, **Ask about this camera**. The BFF calls MCP `city_camera_state` and shows freshness, the Ossie citation, and the governance stamp. There is no free-text box and no path that triggers the Flink agent or writes `agent.control`. Compose points the BFF at `http://mcp:8092/mcp`. If that service is down, the button reports the failure and the rest of the console keeps serving.
+
+### 10.13 Bus route for the open vehicle
+
+**Status:** Implemented
+
+Opening a bus draws that line only. The BFF calls TfL `Line/{id}/Route/Sequence` for inbound and outbound, caches the paths, and the map paints them in the bus colour above the camera fleet and under the bus triangles. The arrival countdown stays `time_to_station_s` from the arrivals feed. A line TfL does not publish shows "no route published". Closing the panel clears the line. Other bus routes stay off the map.
