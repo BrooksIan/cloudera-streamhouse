@@ -15,6 +15,11 @@ class Policy(unittest.TestCase):
         self.assertEqual(stamp["policy_id"], "city-history-read")
         self.assertIn("atlas:iceberg-history", stamp["tags"])
 
+    def test_camera_history_is_history(self):
+        stamp = policy.evaluate("city_camera_history", "read")
+        self.assertTrue(stamp["allow"])
+        self.assertEqual(stamp["policy_id"], "city-history-read")
+
     def test_decide_is_the_only_write(self):
         stamp = policy.evaluate("agent_decide", "write")
         self.assertTrue(stamp["allow"])

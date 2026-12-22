@@ -2,8 +2,9 @@
 
 The live agent reads jamcam.observations. This path does not. It classifies a
 historical row with the same staleness function and emits one replay-freshness
-proposal. Callers publish that proposal; they must not write it back onto the
-live observation topic.
+proposal. Callers publish that proposal onto agent.replay in the Fluss
+profile so ReAct can look up yesterday; they must not write it back onto
+the live observation topic.
 """
 
 from __future__ import annotations

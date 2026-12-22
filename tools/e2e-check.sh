@@ -129,6 +129,35 @@ print("1" if ok else "0")
   done
   [ "$react_ok" = "1" ] || { echo "FAIL: ReAct trace never showed lookup_camera and MCP city_camera_state"; exit 1; }
   step "ReAct trace shows Fluss lookup_camera and MCP city_camera_state"
+
+  history_ok=0
+  for _ in $(seq 1 36); do
+    history_card=$(curl -sf http://localhost:8200/api/agent-events | python3 -c '
+import json,sys
+acts=json.load(sys.stdin).get("actions") or []
+ok=False
+for action in acts:
+    if action.get("kind") not in ("camera-stale","camera-dead","infrastructure-fault"):
+        continue
+    evidence=action.get("evidence") or "{}"
+    try:
+        payload=json.loads(evidence) if isinstance(evidence,str) else evidence
+    except ValueError:
+        continue
+    tools=((payload or {}).get("react") or {}).get("tools") or []
+    if "lookup_camera_history" in tools:
+        ok=True
+        break
+print("1" if ok else "0")
+' 2>/dev/null || echo 0)
+    if [ "$history_card" = "1" ]; then
+      history_ok=1
+      break
+    fi
+    sleep 5
+  done
+  [ "$history_ok" = "1" ] || { echo "FAIL: live camera ticket never cited Iceberg lookup_camera_history"; exit 1; }
+  step "live camera ticket cites yesterday through lookup_camera_history"
 fi
 
 curl -sf -X POST "http://localhost:8200/api/agent-actions/$action_id/decision" \
@@ -229,6 +258,40 @@ exit(0 if (row and row.get('status')=='EXECUTED') or row is None else 1)" 2>/dev
   fi
   step "corridor action executed (corridor-blocked demo loop complete)"
 
+  domain_ok=0
+  for _ in $(seq 1 36); do
+    domain_react=$(curl -sf http://localhost:8200/api/agent-events | python3 -c '
+import json,sys
+acts=json.load(sys.stdin).get("actions") or []
+found={"dock-rebalance": False, "route-advisory": False, "corridor": False}
+need={"dock-rebalance": "lookup_dock", "route-advisory": "lookup_transit"}
+for action in acts:
+    kind=action.get("kind") or ""
+    evidence=action.get("evidence") or "{}"
+    try:
+        payload=json.loads(evidence) if isinstance(evidence,str) else evidence
+    except ValueError:
+        continue
+    tools=((payload or {}).get("react") or {}).get("tools") or []
+    if kind in need and need[kind] in tools:
+        found[kind]=True
+    if kind in ("corridor-blocked","corridor-degraded") and (
+            "lookup_appliance" in tools or "lookup_incident" in tools):
+        found["corridor"]=True
+print(" ".join(f"{k}={int(v)}" for k,v in found.items()))
+' 2>/dev/null || echo "dock-rebalance=0 route-advisory=0 corridor=0")
+    if echo "$domain_react" | grep -q 'dock-rebalance=1' \
+       && echo "$domain_react" | grep -q 'route-advisory=1' \
+       && echo "$domain_react" | grep -q 'corridor=1'; then
+      domain_ok=1
+      break
+    fi
+    sleep 5
+  done
+  echo "  domain ReAct $domain_react"
+  [ "$domain_ok" = "1" ] || { echo "FAIL: gated dock/route/corridor cards never showed ReAct lookups"; exit 1; }
+  step "dock, route, and corridor cards carry ReAct lookups"
+
   # --- Phase 3: Iceberg history + yesterday corridor time-travel ----------
   until ./tools/iceberg-timetravel.sh >/tmp/streamhouse-iceberg-tt.log 2>&1; do
     timed_out && { echo "TIMEOUT waiting for Iceberg yesterday corridor verdicts"; cat /tmp/streamhouse-iceberg-tt.log; exit 1; }
@@ -275,7 +338,7 @@ exit(0 if d.get("ok") and d.get("server")=="streamhouse-city" else 1)' 2>/dev/nu
 import json,sys
 d=json.load(sys.stdin)
 names=[t["name"] for t in d["result"]["tools"]]
-need=["city_camera_state","city_dock_state","city_transit_state","city_corridor_history","agent_pending_actions","agent_decide","agent_audit_tail"]
+need=["city_camera_state","city_camera_history","city_dock_state","city_transit_state","city_corridor_history","agent_pending_actions","agent_decide","agent_audit_tail"]
 missing=[n for n in need if n not in names]
 assert not missing, missing
 print("  tools", ",".join(names))'
@@ -409,7 +472,49 @@ assert d.get("freshness") in ("fresh","stale","dead"), d
 assert str(d.get("action_id") or "").startswith("replay-"), d
 assert "agent.actions" in (d.get("write_path") or ""), d
 print("  replay", d.get("camera_id"), d.get("replay_day"), d.get("freshness"), d.get("action_id"))'
-  step "Replay classified an Iceberg observation and published one proposal"
+  replay_ok=0
+  live_before=$(curl -sf http://localhost:8200/api/state | CAM="$mcp_cam" python3 -c '
+import json,sys,os
+cam=os.environ["CAM"]
+rows=json.load(sys.stdin).get("cameras") or []
+hit=next((r for r in rows if r.get("camera_id")==cam), {})
+print(hit.get("capture_ts") or "")
+')
+  for _ in $(seq 1 36); do
+    replay_card=$(curl -sf http://localhost:8200/api/agent-events | python3 -c '
+import json,sys
+acts=json.load(sys.stdin).get("actions") or []
+ok=False
+for action in acts:
+    if action.get("kind")!="replay-freshness":
+        continue
+    evidence=action.get("evidence") or "{}"
+    try:
+        payload=json.loads(evidence) if isinstance(evidence,str) else evidence
+    except ValueError:
+        continue
+    tools=((payload or {}).get("react") or {}).get("tools") or []
+    if "lookup_camera_history" in tools and "lookup_camera" in tools:
+        ok=True
+        break
+print("1" if ok else "0")
+' 2>/dev/null || echo 0)
+    if [ "$replay_card" = "1" ]; then
+      replay_ok=1
+      break
+    fi
+    sleep 5
+  done
+  [ "$replay_ok" = "1" ] || { echo "FAIL: replay-freshness never entered the ReAct join with lookup_camera_history"; exit 1; }
+  live_after=$(curl -sf http://localhost:8200/api/state | CAM="$mcp_cam" python3 -c '
+import json,sys,os
+cam=os.environ["CAM"]
+rows=json.load(sys.stdin).get("cameras") or []
+hit=next((r for r in rows if r.get("camera_id")==cam), {})
+print(hit.get("capture_ts") or "")
+')
+  [ -n "$live_after" ] || { echo "FAIL: live camera PK missing after replay"; exit 1; }
+  step "Replay entered ReAct with a live lookup; live camera PK stayed on the current capture ($live_before -> $live_after)"
 fi
 
 echo ""

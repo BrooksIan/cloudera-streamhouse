@@ -3,6 +3,7 @@ import unittest
 from unittest import mock
 
 import fluss_tools
+import history_tools
 import mcp_tools
 import openai_stub
 import react_enrich
@@ -163,7 +164,7 @@ class MergeRecommendationTest(unittest.TestCase):
         self.assertEqual(evidence["react"]["tool"], "lookup_camera")
         self.assertEqual(
             evidence["react"]["tools"],
-            ["lookup_camera", "lookup_disruption", "lookup_weather"],
+            ["lookup_camera", "lookup_disruption", "lookup_weather", "lookup_camera_history"],
         )
         self.assertEqual(merged["recommendation"], "Hold at the gate.")
         self.assertEqual(merged["status"], "PENDING_APPROVAL")
@@ -180,6 +181,166 @@ class MergeRecommendationTest(unittest.TestCase):
         self.assertEqual(action["camera_id"], "JamCams_1")
         self.assertEqual(action["disruption_id"], "TIMS-9")
 
+    def test_action_from_row_extracts_domain_ids(self):
+        dock = react_enrich.action_from_row((
+            "dock-1", "BikePoints_1", "Hyde Park", "dock-rebalance",
+            json.dumps({
+                "dock_id": "BikePoints_1",
+                "correlation": {"disrupted_lines": [{"line_id": "bakerloo"}]},
+            }),
+            "Rebalance.", "PENDING_APPROVAL", "2026-12-22T00:00:00Z",
+        ))
+        self.assertEqual(dock["dock_id"], "BikePoints_1")
+        self.assertEqual(dock["line_id"], "bakerloo")
+
+        route = react_enrich.action_from_row((
+            "route-1", "line:bakerloo", "Bakerloo corridor", "route-advisory",
+            json.dumps({"line": "bakerloo"}),
+            "Advise.", "PENDING_APPROVAL", "2026-12-22T00:00:00Z",
+        ))
+        self.assertEqual(route["line_id"], "bakerloo")
+
+        corridor = react_enrich.action_from_row((
+            "cor-1", "A222", "A222", "corridor-blocked",
+            json.dumps({"incident_id": "INC-9", "disruption_id": "TIMS-9"}),
+            "Reroute.", "PENDING_APPROVAL", "2026-12-22T00:00:00Z",
+        ))
+        self.assertEqual(corridor["appliance_id"], "A222")
+        self.assertEqual(corridor["incident_id"], "INC-9")
+        self.assertEqual(corridor["disruption_id"], "TIMS-9")
+
+    def test_arrival_skips_react_and_degraded_keeps_executed(self):
+        self.assertFalse(react_enrich.should_react("arrival-confirmed"))
+        self.assertTrue(react_enrich.should_react("corridor-degraded"))
+        self.assertTrue(react_enrich.should_react("dock-rebalance"))
+        self.assertTrue(react_enrich.should_react("replay-freshness"))
+        action = {
+            "action_id": "cor-2",
+            "camera_id": "A222",
+            "kind": "corridor-degraded",
+            "evidence": "{\"incident_id\": \"INC-9\"}",
+            "recommendation": "Expect delay.",
+            "status": "EXECUTED",
+        }
+        merged = react_enrich.merge_recommendation(
+            action, {"action_id": "cor-2", "recommendation": "Passable but slow."})
+        evidence = json.loads(merged["evidence"])
+        self.assertEqual(evidence["react"]["tools"][0], "lookup_appliance")
+        self.assertEqual(merged["status"], "EXECUTED")
+
+
+class DomainLookupTest(unittest.TestCase):
+    def _lookup(self, fn, key, value):
+        payload = {key: value}
+        fake = mock.Mock()
+        fake.read.return_value = json.dumps(payload).encode()
+        fake.__enter__ = mock.Mock(return_value=fake)
+        fake.__exit__ = mock.Mock(return_value=False)
+        with mock.patch("fluss_tools.urllib.request.urlopen", return_value=fake) as opened:
+            result = json.loads(fn(value))
+        self.assertEqual(result[key], value)
+        self.assertTrue(result["ok"])
+        return opened.call_args[0][0].full_url
+
+    def test_domain_lookups_hit_sidecar_tables(self):
+        self.assertIn("/tables/docks/BikePoints_1", self._lookup(
+            fluss_tools.lookup_dock, "dock_id", "BikePoints_1"))
+        self.assertIn("/tables/transit/bakerloo", self._lookup(
+            fluss_tools.lookup_transit, "line_id", "bakerloo"))
+        self.assertIn("/tables/appliances/A222", self._lookup(
+            fluss_tools.lookup_appliance, "appliance_id", "A222"))
+        self.assertIn("/tables/incidents/INC-9", self._lookup(
+            fluss_tools.lookup_incident, "incident_id", "INC-9"))
+
+
+class DomainStubTest(unittest.TestCase):
+    def test_camera_kind_ignores_dock_tools(self):
+        tools = [
+            {"type": "function", "function": {"name": name}}
+            for name in react_enrich.REACT_ALL_TOOLS
+        ]
+        plan = openai_stub.plan({
+            "messages": [{
+                "role": "user",
+                "content": "kind: camera-stale\ncamera_id: JamCams_1",
+            }],
+            "tools": tools,
+        })
+        self.assertEqual(
+            plan["choices"][0]["message"]["tool_calls"][0]["function"]["name"],
+            "lookup_camera",
+        )
+
+    def test_dock_ticket_looks_up_dock_then_line(self):
+        tools = [
+            {"type": "function", "function": {"name": name}}
+            for name in react_enrich.REACT_ALL_TOOLS
+        ]
+        first = openai_stub.plan({
+            "messages": [{
+                "role": "user",
+                "content": (
+                    "kind: dock-rebalance\ndock_id: BikePoints_1\n"
+                    "line_id: bakerloo\ncamera_id: BikePoints_1"
+                ),
+            }],
+            "tools": tools,
+        })
+        message = first["choices"][0]["message"]
+        self.assertEqual(message["tool_calls"][0]["function"]["name"], "lookup_dock")
+        args = json.loads(message["tool_calls"][0]["function"]["arguments"])
+        self.assertEqual(args["dock_id"], "BikePoints_1")
+
+        second = openai_stub.plan({
+            "messages": [
+                {
+                    "role": "user",
+                    "content": (
+                        "kind: dock-rebalance\ndock_id: BikePoints_1\n"
+                        "line_id: bakerloo\ncamera_id: BikePoints_1"
+                    ),
+                },
+                {"role": "assistant", "tool_calls": [{"function": {"name": "lookup_dock"}}]},
+                {"role": "tool", "content": "{\"dock_id\":\"BikePoints_1\"}"},
+            ],
+            "tools": tools,
+        })
+        self.assertEqual(
+            second["choices"][0]["message"]["tool_calls"][0]["function"]["name"],
+            "lookup_transit",
+        )
+
+    def test_route_and_corridor_choose_domain_lookups(self):
+        tools = [
+            {"type": "function", "function": {"name": name}}
+            for name in react_enrich.REACT_ALL_TOOLS
+        ]
+        route = openai_stub.plan({
+            "messages": [{
+                "role": "user",
+                "content": "kind: route-advisory\nline_id: bakerloo\ncamera_id: line:bakerloo",
+            }],
+            "tools": tools,
+        })
+        self.assertEqual(
+            route["choices"][0]["message"]["tool_calls"][0]["function"]["name"],
+            "lookup_transit",
+        )
+        corridor = openai_stub.plan({
+            "messages": [{
+                "role": "user",
+                "content": (
+                    "kind: corridor-blocked\nappliance_id: A222\n"
+                    "incident_id: INC-9\ndisruption_id: TIMS-9\ncamera_id: A222"
+                ),
+            }],
+            "tools": tools,
+        })
+        self.assertEqual(
+            corridor["choices"][0]["message"]["tool_calls"][0]["function"]["name"],
+            "lookup_appliance",
+        )
+
 
 class McpToolkitTest(unittest.TestCase):
     def test_read_allowlist_excludes_writes(self):
@@ -193,6 +354,12 @@ class McpToolkitTest(unittest.TestCase):
         )
         self.assertIn("city_camera_state", react_enrich.CAMERA_REACT_ALL_TOOLS)
         self.assertNotIn("agent_decide", react_enrich.CAMERA_REACT_ALL_TOOLS)
+        self.assertIn("lookup_dock", react_enrich.REACT_ALL_TOOLS)
+        self.assertIn("lookup_appliance", react_enrich.REACT_ALL_TOOLS)
+        self.assertIn("lookup_camera_history", react_enrich.REACT_ALL_TOOLS)
+        self.assertIn("city_camera_history", react_enrich.REACT_ALL_TOOLS)
+        self.assertNotIn("agent_decide", react_enrich.REACT_ALL_TOOLS)
+        self.assertNotIn("city_camera_replay", react_enrich.REACT_ALL_TOOLS)
 
     def test_filter_keeps_only_read_tools(self):
         tools = [
@@ -228,6 +395,15 @@ class McpToolkitTest(unittest.TestCase):
         message = plan["choices"][0]["message"]
         self.assertEqual(plan["choices"][0]["finish_reason"], "tool_calls")
         self.assertEqual(message["tool_calls"][0]["function"]["name"], "city_camera_state")
+        body["messages"].extend([
+            {"role": "assistant", "tool_calls": [{"function": {"name": "city_camera_state"}}]},
+            {"role": "tool", "content": "{\"camera_id\":\"JamCams_1\"}"},
+        ])
+        history = openai_stub.plan(body)
+        self.assertEqual(
+            history["choices"][0]["message"]["tool_calls"][0]["function"]["name"],
+            "lookup_camera_history",
+        )
         args = json.loads(message["tool_calls"][0]["function"]["arguments"])
         self.assertEqual(args["camera_id"], "JamCams_1")
 
@@ -239,6 +415,97 @@ class McpToolkitTest(unittest.TestCase):
         plan = openai_stub.plan(body)
         self.assertEqual(plan["choices"][0]["finish_reason"], "stop")
         self.assertIsNone(plan["choices"][0]["message"].get("tool_calls"))
+
+
+class HistoryLookupTest(unittest.TestCase):
+    def test_camera_history_hits_iceberg_sidecar(self):
+        payload = {
+            "camera_id": "JamCams_1",
+            "day": "2026-12-21",
+            "headline": "1 observations for JamCams_1 on 2026-12-21",
+            "rows": [{"camera_id": "JamCams_1", "dt": "2026-12-21", "available": "true"}],
+        }
+        fake = mock.Mock()
+        fake.read.return_value = json.dumps(payload).encode()
+        fake.__enter__ = mock.Mock(return_value=fake)
+        fake.__exit__ = mock.Mock(return_value=False)
+        history_tools._CACHE.clear()
+        lock_path = os.path.join(tempfile.gettempdir(), "streamhouse-history-test.lock")
+        with mock.patch.dict(os.environ, {"HISTORY_TOOL_LOCK": lock_path}, clear=False):
+          with mock.patch("history_tools.LOCK_PATH", lock_path):
+            with mock.patch("history_tools.urllib.request.urlopen", return_value=fake) as opened:
+            with mock.patch("history_tools.yesterday_utc", return_value="2026-12-21"):
+                result = json.loads(history_tools.lookup_camera_history("JamCams_1"))
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["source"], "iceberg")
+        self.assertEqual(result["count"], 1)
+        self.assertEqual(result["latest"]["camera_id"], "JamCams_1")
+        self.assertIn("/camera/JamCams_1?day=2026-12-21", opened.call_args[0][0].full_url)
+
+    def test_corridor_history_filters_seed(self):
+        payload = {
+            "headline": "ICEBERG-SEED was corridor-blocked at 14:05",
+            "yesterday": "2026-12-21",
+            "rows": [
+                {
+                    "appliance_id": "ICEBERG-SEED",
+                    "verdict": "corridor-blocked",
+                    "updated_ts": "2026-12-21T14:05:00.000+00:00",
+                    "evidence": "seed",
+                    "dt": "2026-12-21",
+                },
+                {
+                    "appliance_id": "A222",
+                    "verdict": "corridor-degraded",
+                    "updated_ts": "2026-12-22T10:00:00.000+00:00",
+                    "evidence": "live",
+                    "dt": "2026-12-22",
+                },
+            ],
+        }
+        fake = mock.Mock()
+        fake.read.return_value = json.dumps(payload).encode()
+        fake.__enter__ = mock.Mock(return_value=fake)
+        fake.__exit__ = mock.Mock(return_value=False)
+        history_tools._CACHE.clear()
+        with mock.patch("history_tools.urllib.request.urlopen", return_value=fake):
+            result = json.loads(history_tools.lookup_corridor_history("ICEBERG-SEED", "14:05"))
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["count"], 1)
+        self.assertIn("14:05", result["headline"])
+
+    def test_replay_stub_looks_up_live_then_yesterday(self):
+        tools = [
+            {"type": "function", "function": {"name": name}}
+            for name in react_enrich.REACT_ALL_TOOLS
+        ]
+        first = openai_stub.plan({
+            "messages": [{
+                "role": "user",
+                "content": "kind: replay-freshness\ncamera_id: JamCams_1",
+            }],
+            "tools": tools,
+        })
+        self.assertEqual(
+            first["choices"][0]["message"]["tool_calls"][0]["function"]["name"],
+            "lookup_camera",
+        )
+        second = openai_stub.plan({
+            "messages": [
+                {"role": "user", "content": "kind: replay-freshness\ncamera_id: JamCams_1"},
+                {"role": "assistant", "tool_calls": [{"function": {"name": "lookup_camera"}}]},
+                {"role": "tool", "content": "{\"camera_id\":\"JamCams_1\"}"},
+            ],
+            "tools": tools,
+        })
+        self.assertEqual(
+            second["choices"][0]["message"]["tool_calls"][0]["function"]["name"],
+            "lookup_camera_history",
+        )
+        self.assertEqual(
+            react_enrich.tools_for_kind("replay-freshness"),
+            ["lookup_camera", "lookup_camera_history", "lookup_weather"],
+        )
 
 
 if __name__ == "__main__":

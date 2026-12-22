@@ -256,8 +256,9 @@ def city_camera_replay(
 ) -> dict[str, Any]:
     """Classify one historical Iceberg observation and publish one proposal.
 
-    The proposal lands on agent.actions and the Fluss action table. It does
-    not rewrite jamcam.observations or the live camera PK row.
+    The proposal lands on agent.replay in the Fluss profile so the Agents
+    job can look up yesterday, then on agent.actions. It does not rewrite
+    jamcam.observations or the live camera PK row.
     """
     checked = _require_id(camera_id, CAMERA_ID_RE, "camera_id")
     if isinstance(checked, dict):
@@ -297,6 +298,44 @@ def city_camera_replay(
     built["published"] = True
     built["action_id"] = built["action"]["action_id"]
     return built
+
+
+def city_camera_history(
+    camera_id: str,
+    day: str = "",
+    getter: HttpGet = http_get,
+) -> dict[str, Any]:
+    """Read one camera's Iceberg observations. Does not publish a proposal."""
+    checked = _require_id(camera_id, CAMERA_ID_RE, "camera_id")
+    if isinstance(checked, dict):
+        return checked
+    wanted = (day or "").strip() or (
+        datetime.now(timezone.utc) - timedelta(days=1)
+    ).strftime("%Y-%m-%d")
+    if not re.match(r"^\d{4}-\d{2}-\d{2}$", wanted):
+        return {"ok": False, "camera_id": checked, "error": "invalid day", "source": "iceberg"}
+    history = getter(f"{history_base()}/camera/{checked}?day={wanted}", 180.0)
+    if history.get("ok") is False and history.get("error"):
+        return {
+            "ok": False,
+            "camera_id": checked,
+            "error": history.get("error"),
+            "source": "iceberg",
+        }
+    rows = list(history.get("rows") or [])
+    latest = rows[0] if rows else None
+    return {
+        "ok": True,
+        "source": "iceberg",
+        "camera_id": checked,
+        "day": wanted,
+        "count": len(rows),
+        "latest": latest,
+        "headline": history.get("headline") or (
+            f"{len(rows)} observations for {checked} on {wanted}"
+        ),
+        "rows": rows[:80],
+    }
 
 
 def city_dock_state(dock_id: str, getter: HttpGet = http_get) -> dict[str, Any]:
@@ -771,6 +810,27 @@ TOOL_SPECS: list[dict[str, Any]] = [
         },
     },
     {
+        "name": "city_camera_history",
+        "description": (
+            "Read one camera's Iceberg observations for a UTC day. Empty day "
+            "means yesterday. Does not publish a proposal or change live state."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "camera_id": {
+                    "type": "string",
+                    "description": "JamCam identifier, for example JamCams_00001.00001",
+                },
+                "day": {
+                    "type": "string",
+                    "description": "UTC day YYYY-MM-DD. Empty means yesterday.",
+                },
+            },
+            "required": ["camera_id"],
+        },
+    },
+    {
         "name": "city_dock_state",
         "description": "Look up one cycle-hire dock from the Fluss dock PK table.",
         "inputSchema": {
@@ -906,6 +966,11 @@ def _dispatch(name: str, args: dict[str, Any]) -> dict[str, Any]:
         return city_camera_state(str(args.get("camera_id") or ""))
     if name == "city_camera_replay":
         return city_camera_replay(str(args.get("camera_id") or ""))
+    if name == "city_camera_history":
+        return city_camera_history(
+            str(args.get("camera_id") or ""),
+            str(args.get("day") or ""),
+        )
     if name == "city_dock_state":
         return city_dock_state(str(args.get("dock_id") or ""))
     if name == "city_transit_state":

@@ -50,6 +50,7 @@ services:
       /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --create --if-not-exists --topic city_bike_state --partitions 1 --replication-factor 1 --config cleanup.policy=compact --config min.cleanable.dirty.ratio=0.01 --config segment.ms=60000
       /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --create --if-not-exists --topic city_transit_state --partitions 1 --replication-factor 1 --config cleanup.policy=compact --config min.cleanable.dirty.ratio=0.01 --config segment.ms=60000
       /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --create --if-not-exists --topic agent.actions --partitions 1 --replication-factor 1
+      /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --create --if-not-exists --topic agent.replay --partitions 1 --replication-factor 1
       /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --create --if-not-exists --topic agent.control --partitions 1 --replication-factor 1
       /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --create --if-not-exists --topic agent.audit --partitions 1 --replication-factor 1
       /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --create --if-not-exists --topic fleet.appliances --partitions 1 --replication-factor 1
@@ -134,6 +135,7 @@ services:
       AGENT_RUNTIME: "${AGENT_RUNTIME:-agents}"
       REACT_STUB_URL: "${REACT_STUB_URL:-http://react-stub:8090/v1}"
       MCP_URL: "${MCP_URL:-http://mcp:8092/mcp/read}"
+      HISTORY_QUERY_URL: "${HISTORY_QUERY_URL:-http://iceberg-query:8091}"
     volumes:
       - flink-lib:/opt/flink/lib
       - flink-checkpoints:/opt/flink/checkpoints
@@ -225,6 +227,7 @@ services:
       MISTRAL_BASE_URL: "${MISTRAL_BASE_URL:-}"
       REACT_STUB_URL: "${REACT_STUB_URL:-http://react-stub:8090/v1}"
       MCP_URL: "${MCP_URL:-http://mcp:8092/mcp/read}"
+      HISTORY_QUERY_URL: "${HISTORY_QUERY_URL:-http://iceberg-query:8091}"
     command: ["bash", "/scripts/submit-agent.sh"]
     restart: "no"
 

@@ -10,9 +10,10 @@ approve → act phasing, with an audit event per decision.
 
 I/O is Table API (SQL DDL over the Kafka connector already on the cluster);
 logic is framework-free code in detector.py / executor.py / mistral.py.
-When FLUSS_SINK=1 the camera proposals also run through the Flink Agents
-ReAct runtime, whose tools are Fluss point lookups. AGENT_RUNTIME=framework
-keeps the pre-2.5 wrapper.
+When FLUSS_SINK=1 the gated camera, dock, route, corridor, and replay
+proposals also run through the Flink Agents ReAct runtime, whose tools
+are Fluss point lookups plus Iceberg history. Arrival records stay
+informational. AGENT_RUNTIME=framework keeps the pre-2.5 wrapper.
 """
 
 import json
@@ -477,8 +478,8 @@ class ReactJoin(KeyedCoProcessFunction):
             yield self._emit(action, None)
 
 
-def enrich_camera_actions(env, t_env, actions):
-    """Run camera proposals through Flink Agents ReAct + Fluss lookups."""
+def enrich_actions(env, t_env, actions):
+    """Run gated proposals through Flink Agents ReAct + Fluss lookups."""
     from flink_agents.api.execution_environment import AgentsExecutionEnvironment
 
     agents_env = AgentsExecutionEnvironment.get_execution_environment(env=env, t_env=t_env)
@@ -623,7 +624,8 @@ def build(env: StreamExecutionEnvironment):
           'connector'='kafka', 'topic'='agent.control',
           'properties.bootstrap.servers'='{brokers}',
           'properties.group.id'='flink-agent-executor',
-          'scan.startup.mode'='earliest-offset',
+          'properties.auto.offset.reset'='latest',
+          'scan.startup.mode'='group-offsets',
           'format'='json', 'json.ignore-parse-errors'='true'
         )""")
 
@@ -638,6 +640,18 @@ def build(env: StreamExecutionEnvironment):
         )""")
 
     if FLUSS_SINK:
+        t_env.execute_sql(f"""
+            CREATE TABLE replay_proposals (
+              action_id STRING, camera_id STRING, common_name STRING, kind STRING,
+              evidence STRING, recommendation STRING, status STRING, updated_ts STRING
+            ) WITH (
+              'connector'='kafka', 'topic'='agent.replay',
+              'properties.bootstrap.servers'='{brokers}',
+              'properties.group.id'='flink-agent-replay',
+              'properties.auto.offset.reset'='latest',
+              'scan.startup.mode'='group-offsets',
+              'format'='json', 'json.ignore-parse-errors'='true'
+            )""")
         t_env.execute_sql("""
             CREATE CATALOG fluss WITH (
               'type' = 'fluss',
@@ -731,13 +745,9 @@ def build(env: StreamExecutionEnvironment):
                .key_by(lambda r: r[0])
                .connect(context.broadcast(context_descriptor))
                .process(BreachDetector(), output_type=ACTION_ROW))
-    if react_enrich.agents_enabled():
-        actions = enrich_camera_actions(env, t_env, actions)
-    # ROW_NAMED output types carry their field names; the Table derives them.
-    actions_table = t_env.from_data_stream(actions)
 
     # Pipeline C: dock occupancy -> extreme detection -> rebalance actions.
-    docks_table = t_env.from_data_stream(
+    docks_stream = (
         t_env.to_append_stream(
             t_env.sql_query(
                 "SELECT dock_id, common_name, lat, lon, "
@@ -750,13 +760,13 @@ def build(env: StreamExecutionEnvironment):
         .process(DockDetector(), output_type=ACTION_ROW))
 
     # Pipeline E: rail line disruption -> Journey Planner -> route advisories.
-    transit_table = t_env.from_data_stream(
+    transit_stream = (
         transit_rows
         .key_by(lambda r: r[0])
         .process(TransitDetector(), output_type=ACTION_ROW))
 
     # Pipeline F: appliance GPS + broadcast context -> corridor verification.
-    fleet_table = t_env.from_data_stream(
+    fleet_stream = (
         t_env.to_append_stream(
             t_env.sql_query(
                 "SELECT appliance_id, call_sign, station, lat, lon, bearing, "
@@ -766,6 +776,40 @@ def build(env: StreamExecutionEnvironment):
         .key_by(lambda r: r[0])
         .connect(context.broadcast(context_descriptor))
         .process(EmergencyDetector(), output_type=ACTION_ROW))
+
+    replay_stream = None
+    if FLUSS_SINK:
+        replay_stream = (
+            t_env.to_append_stream(
+                t_env.sql_query(
+                    "SELECT action_id, camera_id, common_name, kind, evidence, "
+                    "recommendation, status, updated_ts FROM replay_proposals "
+                    "WHERE kind = 'replay-freshness'"),
+                ACTION_ROW)
+        )
+
+    if react_enrich.agents_enabled():
+        gated = (actions
+                 .union(docks_stream)
+                 .union(transit_stream)
+                 .union(fleet_stream.filter(
+                     lambda row: react_enrich.should_react(row[3]))))
+        if replay_stream is not None:
+            gated = gated.union(replay_stream)
+        published = enrich_actions(env, t_env, gated).union(
+            fleet_stream.filter(lambda row: not react_enrich.should_react(row[3])))
+        actions_table = t_env.from_data_stream(published)
+        docks_table = None
+        transit_table = None
+        fleet_table = t_env.from_data_stream(fleet_stream)
+    else:
+        actions_table = t_env.from_data_stream(actions)
+        docks_table = t_env.from_data_stream(docks_stream)
+        transit_table = t_env.from_data_stream(transit_stream)
+        fleet_table = t_env.from_data_stream(fleet_stream)
+        if replay_stream is not None:
+            actions_table = t_env.from_data_stream(
+                actions.union(replay_stream))
 
     # Pipeline B: control decisions -> executed/rejected records + audit
     control = t_env.sql_query(
@@ -787,9 +831,10 @@ def build(env: StreamExecutionEnvironment):
     # exhausts the task slots — attach everything to a single StatementSet.
     statement = t_env.create_statement_set()
     statement.add_insert("default_catalog.default_database.agent_actions", actions_table)
-    statement.add_insert("default_catalog.default_database.agent_actions", docks_table)
-    statement.add_insert("default_catalog.default_database.agent_actions", transit_table)
-    statement.add_insert("default_catalog.default_database.agent_actions", fleet_table)
+    if docks_table is not None:
+        statement.add_insert("default_catalog.default_database.agent_actions", docks_table)
+        statement.add_insert("default_catalog.default_database.agent_actions", transit_table)
+        statement.add_insert("default_catalog.default_database.agent_actions", fleet_table)
     statement.add_insert("default_catalog.default_database.agent_actions",
                          t_env.from_data_stream(actions_out))
     statement.add_insert("default_catalog.default_database.agent_audit",
@@ -797,9 +842,10 @@ def build(env: StreamExecutionEnvironment):
     if FLUSS_SINK:
         decided_table = t_env.from_data_stream(actions_out)
         statement.add_insert("fluss.fluss.fluss_agent_action", actions_table)
-        statement.add_insert("fluss.fluss.fluss_agent_action", docks_table)
-        statement.add_insert("fluss.fluss.fluss_agent_action", transit_table)
-        statement.add_insert("fluss.fluss.fluss_agent_action", fleet_table)
+        if docks_table is not None:
+            statement.add_insert("fluss.fluss.fluss_agent_action", docks_table)
+            statement.add_insert("fluss.fluss.fluss_agent_action", transit_table)
+            statement.add_insert("fluss.fluss.fluss_agent_action", fleet_table)
         statement.add_insert("fluss.fluss.fluss_agent_action", decided_table)
         t_env.create_temporary_view("fleet_actions", fleet_table)
         statement.add_insert(

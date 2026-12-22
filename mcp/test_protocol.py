@@ -60,6 +60,7 @@ class Protocol(unittest.TestCase):
         names = [tool["name"] for tool in listed["result"]["tools"]]
         self.assertEqual(names, [
             "city_camera_state",
+            "city_camera_history",
             "city_road_watch",
             "city_fleet_freshness",
             "city_corridor_history",

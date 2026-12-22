@@ -91,6 +91,29 @@ class Lookups(unittest.TestCase):
         self.assertEqual(seen["body"]["action"]["kind"], "replay-freshness")
         self.assertNotIn("jamcam.observations", row["write_path"])
 
+    def test_camera_history_reads_yesterday_without_publishing(self):
+        yesterday = (datetime.now(timezone.utc) - timedelta(days=1)).strftime("%Y-%m-%d")
+        seen = {}
+
+        def getter(url, timeout_s=8.0):
+            seen["url"] = url
+            return {
+                "ok": True,
+                "headline": f"1 observations for JamCams_00001.01403 on {yesterday}",
+                "rows": [{
+                    "camera_id": "JamCams_00001.01403",
+                    "dt": yesterday,
+                    "available": "true",
+                }],
+            }
+
+        row = city_tools.city_camera_history("JamCams_00001.01403", getter=getter)
+        self.assertTrue(row["ok"])
+        self.assertEqual(row["source"], "iceberg")
+        self.assertEqual(row["day"], yesterday)
+        self.assertEqual(row["count"], 1)
+        self.assertIn(f"/camera/JamCams_00001.01403?day={yesterday}", seen["url"])
+
     def test_dock_and_transit_point_lookups(self):
         def getter(url, timeout_s=8.0):
             if "/tables/docks/BikePoints_1" in url:
@@ -301,6 +324,7 @@ class ToolDispatch(unittest.TestCase):
         self.assertEqual(names, [
             "city_camera_state",
             "city_camera_replay",
+            "city_camera_history",
             "city_dock_state",
             "city_transit_state",
             "city_road_watch",

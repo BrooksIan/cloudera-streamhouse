@@ -1,7 +1,7 @@
-"""Read-only MCP toolkit for the camera ReAct agent.
+"""Read-only MCP toolkit for the city-ops ReAct agent.
 
 The project MCP server still advertises agent_decide to pull hosts. The
-Flink job registers a filtered view: the six §11.4 read tools only.
+Flink job registers a filtered view: the §11.4 read tools only.
 A decide from this runtime is refused even if a model names it.
 """
 
@@ -12,6 +12,7 @@ from typing import Any, Iterable
 
 MCP_READ_TOOLS = (
     "city_camera_state",
+    "city_camera_history",
     "city_road_watch",
     "city_fleet_freshness",
     "city_corridor_history",

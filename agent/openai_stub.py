@@ -1,11 +1,9 @@
 """OpenAI-compatible ReAct planner for the keyless demo.
 
 Flink Agents talks to this process through the built-in OpenAI chat
-connection. The planner walks lookup_camera, then lookup_disruption when a
-disruption_id is present, then lookup_weather, then the MCP
-city_camera_state read, and finally drafts a recommendation from the
-tool results. Write tools stay off the loop. That keeps a real tool-call
-trace when MISTRAL_API_KEY is unset.
+connection. The planner walks the lookups that match the ticket kind,
+then drafts a recommendation from the tool results. Write tools stay off
+the loop. That keeps a real tool-call trace when MISTRAL_API_KEY is unset.
 """
 
 from __future__ import annotations
@@ -22,7 +20,23 @@ TOOL_ORDER = (
     "lookup_disruption",
     "lookup_weather",
     "city_camera_state",
+    "lookup_camera_history",
 )
+KIND_TOOL_ORDER = {
+    "dock-rebalance": ("lookup_dock", "lookup_transit", "lookup_weather"),
+    "route-advisory": ("lookup_transit", "lookup_weather"),
+    "corridor-blocked": (
+        "lookup_appliance", "lookup_incident", "lookup_disruption",
+        "lookup_weather", "lookup_corridor_history",
+    ),
+    "corridor-degraded": (
+        "lookup_appliance", "lookup_incident", "lookup_disruption",
+        "lookup_weather", "lookup_corridor_history",
+    ),
+    "replay-freshness": (
+        "lookup_camera", "lookup_camera_history", "lookup_weather",
+    ),
+}
 BLOCKED_TOOLS = frozenset({"agent_decide", "city_camera_replay"})
 
 
@@ -53,6 +67,40 @@ def _camera_id(messages: list[dict]) -> str:
         return match.group(0)
     match = CAMERA_RE.search(blob)
     return match.group(0) if match else "unknown"
+
+
+def _kind(messages: list[dict]) -> str:
+    return _field(messages, "kind")
+
+
+def _line_id(messages: list[dict]) -> str:
+    found = _field(messages, "line_id")
+    if found:
+        return found
+    camera_id = _field(messages, "camera_id")
+    if camera_id.startswith("line:"):
+        return camera_id.split(":", 1)[1]
+    return ""
+
+
+def _dock_id(messages: list[dict]) -> str:
+    return _field(messages, "dock_id") or (
+        _camera_id(messages) if _kind(messages) == "dock-rebalance" else ""
+    )
+
+
+def _appliance_id(messages: list[dict]) -> str:
+    found = _field(messages, "appliance_id")
+    if found:
+        return found
+    kind = _kind(messages)
+    if kind.startswith("corridor-") or kind == "arrival-confirmed":
+        return _camera_id(messages)
+    return ""
+
+
+def _tool_order(messages: list[dict]) -> tuple[str, ...]:
+    return KIND_TOOL_ORDER.get(_kind(messages), TOOL_ORDER)
 
 
 def _available_tools(tools: list[dict]) -> list[str]:
@@ -91,12 +139,26 @@ def _tool_payloads(messages: list[dict]) -> list[str]:
 def _next_tool(messages: list[dict], available: list[str]) -> str | None:
     called = set(_called_tools(messages))
     disruption_id = _field(messages, "disruption_id")
-    for name in TOOL_ORDER:
+    line_id = _line_id(messages)
+    incident_id = _field(messages, "incident_id")
+    dock_id = _dock_id(messages)
+    appliance_id = _appliance_id(messages)
+    for name in _tool_order(messages):
         if available and name not in available:
             continue
         if name in called:
             continue
         if name == "lookup_disruption" and not disruption_id:
+            continue
+        if name == "lookup_transit" and not line_id:
+            continue
+        if name == "lookup_incident" and not incident_id:
+            continue
+        if name == "lookup_dock" and not dock_id:
+            continue
+        if name == "lookup_appliance" and not appliance_id:
+            continue
+        if name == "lookup_corridor_history" and not appliance_id:
             continue
         return name
     if not called and available:
@@ -109,10 +171,24 @@ def _tool_args(name: str, messages: list[dict]) -> dict:
         return {"disruption_id": _field(messages, "disruption_id") or "unknown"}
     if name == "lookup_weather":
         return {"location": "london"}
+    if name == "lookup_dock":
+        return {"dock_id": _dock_id(messages) or "unknown"}
+    if name == "lookup_transit":
+        return {"line_id": _line_id(messages) or "unknown"}
+    if name == "lookup_appliance":
+        return {"appliance_id": _appliance_id(messages) or "unknown"}
+    if name == "lookup_incident":
+        return {"incident_id": _field(messages, "incident_id") or "unknown"}
     if name in ("city_road_watch", "city_fleet_freshness", "agent_pending_actions"):
         return {}
     if name == "city_corridor_history":
         return {}
+    if name == "lookup_camera_history":
+        return {"camera_id": _camera_id(messages)}
+    if name == "lookup_corridor_history":
+        return {"appliance_id": _appliance_id(messages)}
+    if name == "city_camera_history":
+        return {"camera_id": _camera_id(messages)}
     if name == "agent_audit_tail":
         return {"n": 5}
     return {"camera_id": _camera_id(messages)}
@@ -148,10 +224,12 @@ def plan(body: dict) -> dict:
             if isinstance(content, str) and "recommendation:" in content:
                 original = content.split("recommendation:", 1)[1].strip()
         recommendation = original or (
-            "Fluss lookup confirms the camera current state; hold the "
-            "freshness ticket at the HITL gate for operator review."
+            "Fluss lookup confirms the current state; hold the ticket "
+            "at the HITL gate for operator review."
         )
-        used = _called_tools(messages) or (["lookup_camera"] if lookups else [])
+        used = _called_tools(messages) or (
+            [_tool_order(messages)[0]] if lookups else []
+        )
         content = json.dumps({
             "action_id": _field(messages, "action_id") or "unknown",
             "recommendation": recommendation,

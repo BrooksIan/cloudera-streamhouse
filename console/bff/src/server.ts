@@ -74,6 +74,7 @@ const AIR_RAW_TOPIC = "city.air";
 /** Buses not seen again within this window drop off the map. */
 const BUS_GPS_TTL_MS = 3 * 60_000;
 const AGENT_ACTIONS_TOPIC = "agent.actions";
+const AGENT_REPLAY_TOPIC = "agent.replay";
 const AGENT_CONTROL_TOPIC = "agent.control";
 /** Freshness SLA: a camera is "fresh" while its capture is younger than this. */
 const OSSIE = loadOssieSummary();
@@ -388,9 +389,9 @@ async function startConsumer(): Promise<void> {
   }
 }
 
-async function fetchFlussTable<T>(name: string): Promise<T[]> {
+async function fetchFlussTable<T>(name: string, timeoutMs = 8_000): Promise<T[]> {
   const response = await fetch(`${FLUSS_LOOKUP_URL}/tables/${name}`, {
-    signal: AbortSignal.timeout(8_000),
+    signal: AbortSignal.timeout(timeoutMs),
   });
   if (!response.ok) {
     throw new Error(`lookup ${name} HTTP ${response.status}`);
@@ -470,7 +471,7 @@ async function refreshFromFluss(): Promise<void> {
     fetchFlussTable<CityTransitLine>("transit"),
     fetchFlussTable<CityAppliance>("appliances"),
     fetchFlussTable<CityIncident>("incidents"),
-    fetchFlussTable<AgentAction>("actions"),
+    fetchFlussTable<AgentAction>("actions", 30_000),
   ]);
   replaceMap(cameras, cameraRows, (row) => row.camera_id);
   replaceMap(cityDisruptions, disruptionRows, (row) => row.disruption_id);
@@ -845,9 +846,10 @@ const REPLAY_CAMERA_RE = /^JamCams_[A-Za-z0-9._-]+$/;
 
 /**
  * One historical freshness proposal. The detector already classified the
- * Iceberg row. This publishes that proposal onto agent.actions and, in the
- * Fluss profile, upserts the action PK table. It does not approve anything
- * and it does not touch live camera state.
+ * Iceberg row. In the Fluss profile the proposal enters agent.replay so the
+ * Agents job can look up yesterday and the live camera PK, then publish the
+ * gated ticket. Kafka-only still writes agent.actions directly. Neither path
+ * approves anything or touches live camera state.
  */
 app.post("/api/agent-actions/replay", async (req, res) => {
   const action = (req.body?.action ?? {}) as AgentAction;
@@ -863,15 +865,15 @@ app.post("/api/agent-actions/replay", async (req, res) => {
   if (!controlProducer) return res.status(503).json({ error: "control producer not ready" });
   try {
     if (USE_FLUSS) {
-      const lookup = await fetch(`${FLUSS_LOOKUP_URL}/tables/actions`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(action),
+      await controlProducer.send({
+        topic: AGENT_REPLAY_TOPIC,
+        messages: [{ key: action.action_id, value: JSON.stringify(action) }],
       });
-      if (!lookup.ok) {
-        const detail = await lookup.text();
-        return res.status(502).json({ error: `fluss upsert failed: ${detail.slice(0, 160)}` });
-      }
+      return res.json({
+        ok: true,
+        action_id: action.action_id,
+        write_path: "iceberg camera observations → detector → agent.replay → ReAct join → agent.actions + fluss_agent_action",
+      });
     }
     await controlProducer.send({
       topic: AGENT_ACTIONS_TOPIC,

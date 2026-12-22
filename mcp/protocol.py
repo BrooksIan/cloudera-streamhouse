@@ -15,6 +15,7 @@ PROTOCOL_VERSIONS = ("2025-03-26", "2024-11-05")
 SERVER_INFO = {"name": "streamhouse-city", "version": "1.0.0"}
 READ_TOOL_NAMES = frozenset({
     "city_camera_state",
+    "city_camera_history",
     "city_road_watch",
     "city_fleet_freshness",
     "city_corridor_history",

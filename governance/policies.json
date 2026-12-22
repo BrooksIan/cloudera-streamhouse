@@ -28,6 +28,7 @@
       "operations": ["read"],
       "resources": [
         "city_corridor_history",
+        "city_camera_history",
         "city_camera_replay",
         "agent_audit_tail",
         "replay-freshness",

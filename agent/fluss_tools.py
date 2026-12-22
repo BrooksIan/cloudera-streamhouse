@@ -73,3 +73,55 @@ def lookup_weather(location: str = "london") -> str:
     result = _get(f"/tables/weather/{location}")
     print(f"[react-tool] lookup_weather {location} ok={result.get('ok')}", flush=True)
     return json.dumps(result, default=str)
+
+
+def lookup_dock(dock_id: str) -> str:
+    """Look up the current Fluss state of one cycle-hire dock.
+
+    Parameters
+    ----------
+    dock_id : str
+        Dock identifier, for example BikePoints_1.
+    """
+    result = _get(f"/tables/docks/{dock_id}")
+    print(f"[react-tool] lookup_dock {dock_id} ok={result.get('ok')}", flush=True)
+    return json.dumps(result, default=str)
+
+
+def lookup_transit(line_id: str) -> str:
+    """Look up the current Fluss state of one transit line.
+
+    Parameters
+    ----------
+    line_id : str
+        Line identifier, for example bakerloo.
+    """
+    result = _get(f"/tables/transit/{line_id}")
+    print(f"[react-tool] lookup_transit {line_id} ok={result.get('ok')}", flush=True)
+    return json.dumps(result, default=str)
+
+
+def lookup_appliance(appliance_id: str) -> str:
+    """Look up the current Fluss GPS state of one fire appliance.
+
+    Parameters
+    ----------
+    appliance_id : str
+        Appliance identifier, for example A222.
+    """
+    result = _get(f"/tables/appliances/{appliance_id}")
+    print(f"[react-tool] lookup_appliance {appliance_id} ok={result.get('ok')}", flush=True)
+    return json.dumps(result, default=str)
+
+
+def lookup_incident(incident_id: str) -> str:
+    """Look up one current Fluss incident record.
+
+    Parameters
+    ----------
+    incident_id : str
+        Incident identifier assigned to an appliance.
+    """
+    result = _get(f"/tables/incidents/{incident_id}")
+    print(f"[react-tool] lookup_incident {incident_id} ok={result.get('ok')}", flush=True)
+    return json.dumps(result, default=str)

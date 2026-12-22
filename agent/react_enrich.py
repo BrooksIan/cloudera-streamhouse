@@ -1,10 +1,11 @@
-"""Flink Agents ReAct enrichment for camera breach proposals.
+"""Flink Agents ReAct enrichment for gated city-ops proposals.
 
 The detector still classifies and throttles. When the Agents runtime is on,
-each emitted camera action is keyed into a built-in ReActAgent whose tools
-are Fluss point lookups plus the read-only city MCP toolkit. The join writes the drafted recommendation back
-onto the same PENDING_APPROVAL record; a timer falls back to the detector
-text if the ReAct turn does not return.
+camera, dock, route, corridor, and replay tickets enter a built-in ReActAgent
+whose tools are Fluss point lookups, Iceberg history lookups, and the
+read-only city MCP toolkit. Arrival records stay informational and skip the
+join. A timer falls back to the detector text if the ReAct turn does not
+return.
 """
 
 from __future__ import annotations
@@ -22,9 +23,31 @@ except ImportError:  # host unit tests stay stdlib-only
     class BaseModel:  # type: ignore[no-redef]
         pass
 
-REACT_TIMEOUT_MS = int(os.environ.get("REACT_TIMEOUT_MS", "90000"))
+REACT_TIMEOUT_MS = int(os.environ.get("REACT_TIMEOUT_MS", "180000"))
 CAMERA_REACT_TOOLS = ["lookup_camera", "lookup_disruption", "lookup_weather"]
-CAMERA_REACT_ALL_TOOLS = mcp_tools.react_tool_names(CAMERA_REACT_TOOLS)
+DOMAIN_REACT_TOOLS = [
+    "lookup_dock",
+    "lookup_transit",
+    "lookup_appliance",
+    "lookup_incident",
+]
+HISTORY_REACT_TOOLS = ["lookup_camera_history", "lookup_corridor_history"]
+FLUSS_REACT_TOOLS = CAMERA_REACT_TOOLS + DOMAIN_REACT_TOOLS + HISTORY_REACT_TOOLS
+CAMERA_REACT_ALL_TOOLS = mcp_tools.react_tool_names(
+    CAMERA_REACT_TOOLS + ["lookup_camera_history"]
+)
+REACT_ALL_TOOLS = mcp_tools.react_tool_names(FLUSS_REACT_TOOLS)
+REACT_KINDS = frozenset({
+    "camera-stale",
+    "camera-dead",
+    "infrastructure-fault",
+    "dock-rebalance",
+    "route-advisory",
+    "corridor-blocked",
+    "corridor-degraded",
+    "replay-freshness",
+})
+SKIP_REACT_KINDS = frozenset({"arrival-confirmed"})
 
 
 class ReactResult(BaseModel):
@@ -46,31 +69,82 @@ def agents_enabled() -> bool:
     return True
 
 
-def first_disruption_id(evidence_raw: str | None) -> str:
+def _evidence_dict(evidence_raw: str | None) -> dict:
     try:
         evidence = json.loads(evidence_raw or "{}")
     except (TypeError, ValueError):
-        return ""
-    if not isinstance(evidence, dict):
-        return ""
+        return {}
+    return evidence if isinstance(evidence, dict) else {}
+
+
+def first_disruption_id(evidence_raw: str | None) -> str:
+    evidence = _evidence_dict(evidence_raw)
+    direct = str(evidence.get("disruption_id") or "")
+    if direct:
+        return direct
     hits = ((evidence.get("correlation") or {}).get("disruptions") or [])
     if not hits or not isinstance(hits[0], dict):
         return ""
     return str(hits[0].get("disruption_id") or "")
 
 
+def first_line_id(entity_id: str | None, evidence_raw: str | None) -> str:
+    evidence = _evidence_dict(evidence_raw)
+    line_id = str(evidence.get("line") or evidence.get("line_id") or "")
+    if line_id:
+        return line_id
+    hits = ((evidence.get("correlation") or {}).get("disrupted_lines") or [])
+    if hits and isinstance(hits[0], dict):
+        correlated = str(hits[0].get("line_id") or "")
+        if correlated:
+            return correlated
+    entity = str(entity_id or "")
+    if entity.startswith("line:"):
+        return entity.split(":", 1)[1]
+    return ""
+
+
+def tools_for_kind(kind: str | None) -> list[str]:
+    name = str(kind or "")
+    if name == "dock-rebalance":
+        return ["lookup_dock", "lookup_transit", "lookup_weather"]
+    if name == "route-advisory":
+        return ["lookup_transit", "lookup_weather"]
+    if name in ("corridor-blocked", "corridor-degraded"):
+        return [
+            "lookup_appliance", "lookup_incident", "lookup_disruption",
+            "lookup_weather", "lookup_corridor_history",
+        ]
+    if name == "replay-freshness":
+        return ["lookup_camera", "lookup_camera_history", "lookup_weather"]
+    return list(CAMERA_REACT_TOOLS) + ["lookup_camera_history"]
+
+
+def should_react(kind: str | None) -> bool:
+    return str(kind or "") in REACT_KINDS
+
+
 def action_from_row(row) -> dict:
     evidence = row[4]
+    entity_id = row[1]
+    kind = row[3]
+    payload = _evidence_dict(evidence)
     return {
         "action_id": row[0],
-        "camera_id": row[1],
+        "camera_id": entity_id,
         "common_name": row[2],
-        "kind": row[3],
+        "kind": kind,
         "evidence": evidence,
         "recommendation": row[5],
         "status": row[6],
         "updated_ts": row[7],
         "disruption_id": first_disruption_id(evidence),
+        "dock_id": entity_id if kind == "dock-rebalance" else str(payload.get("dock_id") or ""),
+        "line_id": first_line_id(entity_id, evidence),
+        "appliance_id": entity_id if (
+            str(kind or "").startswith("corridor-") or kind == "arrival-confirmed"
+        ) else "",
+        "incident_id": str(payload.get("incident_id") or ""),
     }
 
 
@@ -107,7 +181,7 @@ def merge_recommendation(action: dict, react: dict | None) -> dict:
     except (TypeError, ValueError):
         evidence = {"detail": action.get("evidence")}
     if react and react.get("recommendation"):
-        tools = list(react.get("tools") or []) or list(CAMERA_REACT_TOOLS)
+        tools = list(react.get("tools") or []) or tools_for_kind(action.get("kind"))
         evidence["react"] = {
             "runtime": "flink-agents",
             "tool": tools[0],
@@ -120,7 +194,7 @@ def merge_recommendation(action: dict, react: dict | None) -> dict:
     recommendation = (react or {}).get("recommendation") or action.get("recommendation")
     merged["evidence"] = json.dumps(evidence)
     merged["recommendation"] = recommendation
-    merged["status"] = "PENDING_APPROVAL"
+    merged["status"] = action.get("status") or "PENDING_APPROVAL"
     return merged
 
 
@@ -165,12 +239,24 @@ def build_react_agent():
             ChatMessage.of(
                 MessageRole.SYSTEM,
                 ossie.drafting_system_prompt(
-                    "You are a city traffic-operations agent. Call lookup_camera "
-                    "with the camera_id before recommending. If disruption_id is "
-                    "set, call lookup_disruption with that id. Call lookup_weather "
-                    "for london. Call city_camera_state with the same camera_id "
-                    "so the draft cites the governed MCP freshness stamp. Do not "
-                    "approve or reject any action. Copy action_id into the answer. "
+                    "You are a city operations agent. Use the ticket kind to "
+                    "choose lookups. For camera-stale, camera-dead, or "
+                    "infrastructure-fault: call lookup_camera with camera_id, "
+                    "lookup_disruption when disruption_id is set, lookup_weather "
+                    "for london, lookup_camera_history with camera_id so the "
+                    "draft can cite yesterday, and city_camera_state with "
+                    "camera_id. For replay-freshness: call lookup_camera for "
+                    "the live PK row, lookup_camera_history for yesterday, and "
+                    "lookup_weather. Live camera state must stay on the current "
+                    "capture. For dock-rebalance: call lookup_dock with dock_id and "
+                    "lookup_weather, and lookup_transit when line_id is set. "
+                    "For route-advisory: call lookup_transit "
+                    "with line_id and lookup_weather. For corridor-blocked or "
+                    "corridor-degraded: call lookup_appliance with appliance_id, "
+                    "lookup_incident with incident_id, lookup_disruption when "
+                    "disruption_id is set, lookup_weather, and "
+                    "lookup_corridor_history with appliance_id. Do not approve "
+                    "or reject any action. Copy action_id into the answer. "
                     "Reply with JSON only: "
                     '{"action_id":"...","recommendation":"...","tools":["lookup_camera"]}. '
                     "Keep the recommendation under 30 words and leave the HITL "
@@ -181,6 +267,10 @@ def build_react_agent():
                 MessageRole.USER,
                 "action_id: {action_id}\n"
                 "camera_id: {camera_id}\n"
+                "dock_id: {dock_id}\n"
+                "line_id: {line_id}\n"
+                "appliance_id: {appliance_id}\n"
+                "incident_id: {incident_id}\n"
                 "disruption_id: {disruption_id}\n"
                 "kind: {kind}\n"
                 "evidence: {evidence}\n"
@@ -193,7 +283,7 @@ def build_react_agent():
             clazz=ResourceName.ChatModel.OPENAI_COMPLETIONS_SETUP,
             connection="mistral_connection",
             model=chat_model_name(),
-            tools=list(CAMERA_REACT_ALL_TOOLS),
+            tools=list(REACT_ALL_TOOLS),
         ),
         prompt=prompt,
         output_schema=ReactResult,
@@ -206,6 +296,7 @@ def register_react_resources(agents_env) -> None:
     from flink_agents.api.tools.tool import Tool
 
     import fluss_tools
+    import history_tools
 
     agents_env.get_config().set(AgentExecutionOptions.NUM_ASYNC_THREADS, 4)
     agents_env.add_resource(
@@ -224,6 +315,30 @@ def register_react_resources(agents_env) -> None:
         "lookup_weather",
         ResourceType.TOOL,
         Tool.from_callable(fluss_tools.lookup_weather),
+    ).add_resource(
+        "lookup_dock",
+        ResourceType.TOOL,
+        Tool.from_callable(fluss_tools.lookup_dock),
+    ).add_resource(
+        "lookup_transit",
+        ResourceType.TOOL,
+        Tool.from_callable(fluss_tools.lookup_transit),
+    ).add_resource(
+        "lookup_appliance",
+        ResourceType.TOOL,
+        Tool.from_callable(fluss_tools.lookup_appliance),
+    ).add_resource(
+        "lookup_incident",
+        ResourceType.TOOL,
+        Tool.from_callable(fluss_tools.lookup_incident),
+    ).add_resource(
+        "lookup_camera_history",
+        ResourceType.TOOL,
+        Tool.from_callable(history_tools.lookup_camera_history),
+    ).add_resource(
+        "lookup_corridor_history",
+        ResourceType.TOOL,
+        Tool.from_callable(history_tools.lookup_corridor_history),
     ).add_resource(
         "city_mcp",
         ResourceType.MCP_SERVER,
