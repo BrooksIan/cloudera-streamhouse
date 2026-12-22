@@ -650,3 +650,9 @@ Opening an assigned appliance, or the incident it is attending, draws the drivin
 **Status:** Implemented
 
 The fusion poll reads TfL line disruptions and station disruptions for tube, Overground, DLR, and the Elizabeth line, and publishes them on `city.line-disruptions` and `city.station-disruptions`. Repeated rows for the same notice collapse to one record. A notice that disappears on the next successful poll is marked inactive and leaves the board. A failed fetch leaves the previous notices in place. These feeds are not Fluss tables, so the BFF reads them from Kafka in both profiles. The TRANSIT chip opens the notices: rail line status, a count of disrupted bus routes, line disruption text, and station closures and interchange messages, with part closures listed first. The board keeps the newest poll only, so a restart does not leave an older copy of the same notice. A line can still show Good Service while a station lift is out.
+
+### 10.16 Car parks and charge points
+
+**Status:** Implemented
+
+The fusion poll reads TfL `Place/Type/CarPark` and publishes the station car parks on `city.car-parks`. It also calls `Occupancy/CarPark` and joins free and occupied bays when that feed answers. The occupancy endpoint currently returns HTTP 500, so the board shows capacity and open or closed, and the park panel says the occupancy feed is unavailable. TfL retired `Occupancy/ChargeConnector`, so charge-point status comes from the Qwello open dataset, filtered to Greater London, on `city.charge-points`. That feed reports available, charging, occupied, and blocked. The map draws every car park and the charge points that are in use or blocked. A click on those markers opens the park or charge panel even when a bus or camera sits on the same pixel. The PARKS and CHARGE chips carry the counts. These feeds are not Fluss tables, so the BFF reads them from Kafka in both profiles.

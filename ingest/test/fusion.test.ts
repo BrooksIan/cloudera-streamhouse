@@ -14,6 +14,8 @@ import {
   transformTransitLines,
   transformLineDisruptions,
   transformStationDisruptions,
+  transformCarParks,
+  transformChargePoints,
   transformWeather,
   type BusGpsEvent,
 } from "../src/fusion.js";
@@ -211,6 +213,63 @@ test("transformStationDisruptions collapses duplicate stop rows", () => {
   assert.equal(events[0].station, "Liverpool Street, London Liverpool Street Rail Station");
   assert.equal(events[0].kind, "Part Closure");
   assert.equal(events[0].to_ts, "2027-02-15T00:00:00Z");
+});
+
+test("transformCarParks keeps capacity when occupancy is missing", () => {
+  const parks = transformCarParks([
+    {
+      id: "CarParks_1",
+      commonName: "Barkingside Stn (LUL)",
+      lat: 51.58,
+      lon: 0.08,
+      additionalProperties: [
+        { key: "NumberOfSpaces", value: "46" },
+        { key: "NumberOfDisabledBays", value: "2" },
+        { key: "Open", value: "True" },
+      ],
+    },
+  ]);
+  assert.equal(parks.length, 1);
+  assert.equal(parks[0].spaces, 46);
+  assert.equal(parks[0].open, true);
+  assert.equal(parks[0].occupancy_known, false);
+  const joined = transformCarParks([
+    { id: "CarParks_1", commonName: "Barkingside Stn (LUL)", additionalProperties: [] },
+  ], [{ id: "CarParks_1", bays: [{ free: 4, occupied: 10 }, { free: 1, occupied: 1 }] }]);
+  assert.equal(joined[0].free, 5);
+  assert.equal(joined[0].occupied, 11);
+  assert.equal(joined[0].occupancy_known, true);
+});
+
+test("transformChargePoints keeps London sites and flags a busy bay", () => {
+  const points = transformChargePoints({
+    groupsFull: [
+      {
+        uuid: "london-1",
+        latitude: 51.578,
+        longitude: -0.064,
+        address: { city: "Haringey", street: "Grovelands Road" },
+        locations: [{
+          name: "Grovelands Road",
+          evses: [
+            { status: "EVSE_STATUS_ENUM_AVAILABLE" },
+            { status: "EVSE_STATUS_ENUM_CHARGING", updateAt: "2026-12-22T12:00:00Z" },
+          ],
+        }],
+      },
+      {
+        uuid: "outside-1",
+        latitude: 51.81,
+        longitude: -0.81,
+        address: { city: "Buckinghamshire" },
+        locations: [{ evses: [{ status: "EVSE_STATUS_ENUM_AVAILABLE" }] }],
+      },
+    ],
+  });
+  assert.equal(points.length, 1);
+  assert.equal(points[0].status, "IN_USE");
+  assert.equal(points[0].busy_evses, 1);
+  assert.equal(points[0].borough, "Haringey");
 });
 
 test("pollFusion produces per-domain records and survives a failing feed", async () => {

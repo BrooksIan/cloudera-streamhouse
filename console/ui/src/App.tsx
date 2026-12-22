@@ -4,6 +4,8 @@ import type {
   CameraView,
   CityBikeDock,
   CityBus,
+  CityCarPark,
+  CityChargePoint,
   CityTrain,
   RailLine,
   OssieSemantics,
@@ -12,6 +14,8 @@ import type {
 import { MapPanel } from "./components/MapPanel";
 import { CameraDetail } from "./components/CameraDetail";
 import { DockDetail } from "./components/DockDetail";
+import { CarParkDetail } from "./components/CarParkDetail";
+import { ChargeDetail } from "./components/ChargeDetail";
 import { BusDetail } from "./components/BusDetail";
 import { EmergencyDetail } from "./components/EmergencyDetail";
 import { TrainDetail } from "./components/TrainDetail";
@@ -32,6 +36,8 @@ export function App() {
   // Docking station opened from a map square click; mutually exclusive with
   // the camera detail panel.
   const [selectedDock, setSelectedDock] = useState<string | null>(null);
+  const [selectedCarPark, setSelectedCarPark] = useState<string | null>(null);
+  const [selectedCharge, setSelectedCharge] = useState<string | null>(null);
   // Bus dot opened from the map; third mutually-exclusive detail panel.
   const [selectedBus, setSelectedBus] = useState<string | null>(null);
   // Train dot opened from the map; fourth mutually-exclusive detail panel.
@@ -89,6 +95,8 @@ export function App() {
     setFocusPoint(null);
     setSelected(cameraId);
     setSelectedDock(null);
+    setSelectedCarPark(null);
+    setSelectedCharge(null);
     setSelectedBus(null);
     setSelectedTrain(null);
     setSelectedKind(null);
@@ -100,16 +108,44 @@ export function App() {
     setSelectedKind(null);
     setSelectedCorrelations([]);
     setSelectedDock(dockId);
+    setSelectedCarPark(null);
+    setSelectedCharge(null);
     setSelectedBus(null);
     setSelectedTrain(null);
     setSelectedEmergency(null);
   }, [])
+  const selectCarParkFromMap = useCallback((carParkId: string) => {
+    setFocusPoint(null);
+    setSelected(null);
+    setSelectedKind(null);
+    setSelectedCorrelations([]);
+    setSelectedDock(null);
+    setSelectedCarPark(carParkId);
+    setSelectedCharge(null);
+    setSelectedBus(null);
+    setSelectedTrain(null);
+    setSelectedEmergency(null);
+  }, []);
+  const selectChargeFromMap = useCallback((chargeId: string) => {
+    setFocusPoint(null);
+    setSelected(null);
+    setSelectedKind(null);
+    setSelectedCorrelations([]);
+    setSelectedDock(null);
+    setSelectedCarPark(null);
+    setSelectedCharge(chargeId);
+    setSelectedBus(null);
+    setSelectedTrain(null);
+    setSelectedEmergency(null);
+  }, []);
   const selectBusFromMap = useCallback((vehicleId: string) => {
     setFocusPoint(null);
     setSelected(null);
     setSelectedKind(null);
     setSelectedCorrelations([]);
     setSelectedDock(null);
+    setSelectedCarPark(null);
+    setSelectedCharge(null);
     setSelectedBus(vehicleId);
     setSelectedTrain(null);
   setSelectedEmergency(null);
@@ -121,6 +157,8 @@ export function App() {
     setSelectedCorrelations([]);
     setSelectedDock(null);
     setSelectedBus(null);
+    setSelectedCarPark(null);
+    setSelectedCharge(null);
     setSelectedTrain(trainId);
   setSelectedEmergency(null);
   }, []);
@@ -132,6 +170,8 @@ export function App() {
     setSelectedDock(null);
     setSelectedBus(null);
     setSelectedTrain(null);
+    setSelectedCarPark(null);
+    setSelectedCharge(null);
     setSelectedEmergency({ kind, id });
   }, []);
   // Raw map focus for events whose entity is not in the live snapshot
@@ -145,6 +185,8 @@ export function App() {
       if (point) {
         setSelected(null);
         setSelectedDock(null);
+        setSelectedCarPark(null);
+        setSelectedCharge(null);
         setSelectedBus(null);
         setSelectedTrain(null);
         setSelectedKind(null);
@@ -160,6 +202,8 @@ export function App() {
         setSelected(null);
         setSelectedBus(null);
         setSelectedTrain(null);
+        setSelectedCarPark(null);
+        setSelectedCharge(null);
         setSelectedKind(null);
         setSelectedCorrelations([]);
         setFocusPoint(null);
@@ -174,6 +218,8 @@ export function App() {
       setFocusPoint(null);
       setSelected(cameraId);
       setSelectedDock(null);
+      setSelectedCarPark(null);
+      setSelectedCharge(null);
       setSelectedBus(null);
       setSelectedTrain(null);
       setSelectedKind(kind ?? null);
@@ -199,6 +245,14 @@ export function App() {
   const selectedDockData: CityBikeDock | null = useMemo(
     () => snapshot?.bikes.find((d) => d.dock_id === selectedDock) ?? null,
     [snapshot, selectedDock],
+  );
+  const selectedCarParkData: CityCarPark | null = useMemo(
+    () => snapshot?.carParks?.find((park) => park.car_park_id === selectedCarPark) ?? null,
+    [snapshot, selectedCarPark],
+  );
+  const selectedChargeData: CityChargePoint | null = useMemo(
+    () => snapshot?.chargeAlerts?.find((point) => point.charge_id === selectedCharge) ?? null,
+    [snapshot, selectedCharge],
   );
 
   const selectedBusData: CityBus | null = useMemo(
@@ -327,6 +381,24 @@ export function App() {
         </span>
         <span
           className="context-chip"
+          title="TfL station car parks. Live bay occupancy is shown when the occupancy feed answers."
+        >
+          PARKS{" "}
+          {snapshot
+            ? `${(snapshot.carParks ?? []).filter((park) => !park.open).length} CLOSED / ${(snapshot.carParks ?? []).length}`
+            : "…"}
+        </span>
+        <span
+          className="context-chip"
+          title="London charge points from the Qwello open feed. In-use and blocked sites are drawn on the map."
+        >
+          CHARGE{" "}
+          {snapshot
+            ? `${snapshot.chargeAlerts?.length ?? 0} BUSY / ${snapshot.chargeTotal ?? 0}`
+            : "…"}
+        </span>
+        <span
+          className="context-chip"
           title="Live buses tracked at central interchange stops (TfL arrivals-derived positions)"
         >
           BUSES {snapshot ? snapshot.buses.length : "…"}
@@ -419,6 +491,8 @@ export function App() {
             focusFault={selectedKind === "infrastructure-fault"}
             focusWorkzones={focusWorkzones}
             bikes={snapshot?.bikes ?? []}
+            carParks={snapshot?.carParks ?? []}
+            chargeAlerts={snapshot?.chargeAlerts ?? []}
             buses={snapshot?.buses ?? []}
             busRoute={busRoute}
             responseRoute={openResponse?.points ?? null}
@@ -426,6 +500,8 @@ export function App() {
             trains={snapshot?.trains ?? []}
             railLines={railLines}
             onDockSelect={selectDockFromMap}
+            onCarParkSelect={selectCarParkFromMap}
+            onChargeSelect={selectChargeFromMap}
             focusDock={selectedDockData}
             focusPoint={focusPoint}
             onBusSelect={selectBusFromMap}
@@ -445,7 +521,7 @@ export function App() {
             />
           </aside>
         )}
-        {!selectedCamera && !selectedDockData && !selectedBusData && !selectedTrainData
+        {!selectedCamera && !selectedDockData && !selectedCarParkData && !selectedChargeData && !selectedBusData && !selectedTrainData
           && selectedApplianceData && (
           <aside className="detail">
             <EmergencyDetail
@@ -457,7 +533,7 @@ export function App() {
             />
           </aside>
         )}
-        {!selectedCamera && !selectedDockData && !selectedBusData && !selectedTrainData
+        {!selectedCamera && !selectedDockData && !selectedCarParkData && !selectedChargeData && !selectedBusData && !selectedTrainData
           && !selectedApplianceData && selectedIncidentData && (
           <aside className="detail">
             <EmergencyDetail
@@ -477,7 +553,23 @@ export function App() {
             />
           </aside>
         )}
-        {!selectedCamera && !selectedDockData && selectedBusData && (
+        {!selectedCamera && !selectedDockData && selectedCarParkData && (
+          <aside className="detail">
+            <CarParkDetail
+              park={selectedCarParkData}
+              onClose={() => setSelectedCarPark(null)}
+            />
+          </aside>
+        )}
+        {!selectedCamera && !selectedDockData && !selectedCarParkData && selectedChargeData && (
+          <aside className="detail">
+            <ChargeDetail
+              point={selectedChargeData}
+              onClose={() => setSelectedCharge(null)}
+            />
+          </aside>
+        )}
+        {!selectedCamera && !selectedDockData && !selectedCarParkData && !selectedChargeData && selectedBusData && (
           <aside className="detail">
             <BusDetail
               bus={selectedBusData}
@@ -487,7 +579,7 @@ export function App() {
             />
           </aside>
         )}
-        {!selectedCamera && !selectedDockData && !selectedBusData && selectedTrainData && (
+        {!selectedCamera && !selectedDockData && !selectedCarParkData && !selectedChargeData && !selectedBusData && selectedTrainData && (
           <aside className="detail">
             <TrainDetail
               train={selectedTrainData}

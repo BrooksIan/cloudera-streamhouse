@@ -1,7 +1,8 @@
 /**
  * Multi-domain fusion ingest: TfL road disruptions, line and station
- * disruptions, London weather and the city air-quality index, produced to
- * the `city.*` Kafka topics alongside the JamCam observation stream.
+ * disruptions, car parks, charge points, London weather and the city
+ * air-quality index, produced to the `city.*` Kafka topics alongside the
+ * JamCam observation stream.
  *
  * Field names are the contract with the Flink SQL state job (flink/sql/job.sql)
  * and the agent (agent/agent_job.py) — keep them in sync. Disruption records
@@ -276,6 +277,154 @@ const lineDisruptionsUrl = () =>
 const stationDisruptionsUrl = () =>
   process.env.TFL_STATION_DISRUPTIONS_URL ??
   "https://api.tfl.gov.uk/StopPoint/Mode/tube,overground,dlr,elizabeth-line/Disruption";
+const carParksUrl = () =>
+  process.env.TFL_CARPARKS_URL ?? "https://api.tfl.gov.uk/Place/Type/CarPark";
+const carParkOccupancyUrl = () =>
+  process.env.TFL_CARPARK_OCCUPANCY_URL ?? "https://api.tfl.gov.uk/Occupancy/CarPark";
+const chargeLocationsUrl = () =>
+  process.env.CHARGE_LOCATIONS_URL ??
+  "https://api.qwello.eu/springspinne/v1/locations_groups?format=PUBLIC_DATA_FORMAT_FULL&country=gbr";
+
+interface TfLPlace {
+  id?: string;
+  commonName?: string;
+  lat?: number;
+  lon?: number;
+  additionalProperties?: { key?: string; value?: string }[];
+}
+
+interface TfLCarParkOccupancy {
+  id?: string;
+  bays?: { bayType?: string; bayCount?: number; free?: number; occupied?: number }[];
+}
+
+export interface CarParkEvent {
+  car_park_id: string;
+  name: string;
+  lat: number | null;
+  lon: number | null;
+  spaces: number | null;
+  disabled_bays: number | null;
+  open: boolean;
+  free: number | null;
+  occupied: number | null;
+  occupancy_known: boolean;
+  ingested_at: string;
+}
+
+interface QwelloFeed {
+  groupsFull?: {
+    uuid?: string;
+    latitude?: number;
+    longitude?: number;
+    address?: { city?: string; street?: string };
+    locations?: { name?: string; evses?: { status?: string; updateAt?: string }[] }[];
+  }[];
+}
+
+export interface ChargePointEvent {
+  charge_id: string;
+  name: string;
+  borough: string;
+  lat: number;
+  lon: number;
+  status: string;
+  busy_evses: number;
+  total_evses: number;
+  updated_at: string | null;
+  ingested_at: string;
+}
+
+function placeProp(place: TfLPlace, key: string): string | undefined {
+  return place.additionalProperties?.find((row) => row.key === key)?.value;
+}
+
+function bayTotal(occupancy: TfLCarParkOccupancy | undefined, field: "free" | "occupied"): number | null {
+  if (!occupancy?.bays?.length) return null;
+  let total = 0;
+  let seen = false;
+  for (const bay of occupancy.bays) {
+    const value = bay[field];
+    if (typeof value === "number" && Number.isFinite(value)) {
+      total += value;
+      seen = true;
+    }
+  }
+  return seen ? total : null;
+}
+
+/** Station car parks. Live bay counts join when the occupancy feed answers. */
+export function transformCarParks(
+  places: TfLPlace[],
+  occupancy: TfLCarParkOccupancy[] = [],
+  ingestedAt: Date = new Date(),
+): CarParkEvent[] {
+  const byId = new Map(occupancy.filter((row) => row.id).map((row) => [row.id!, row]));
+  return places
+    .filter((place) => place.id)
+    .map((place) => {
+      const live = byId.get(place.id!);
+      const spaces = Number(placeProp(place, "NumberOfSpaces"));
+      const disabled = Number(placeProp(place, "NumberOfDisabledBays"));
+      const free = bayTotal(live, "free");
+      const occupied = bayTotal(live, "occupied");
+      return {
+        car_park_id: place.id!,
+        name: place.commonName ?? place.id!,
+        lat: typeof place.lat === "number" ? place.lat : null,
+        lon: typeof place.lon === "number" ? place.lon : null,
+        spaces: Number.isFinite(spaces) ? spaces : null,
+        disabled_bays: Number.isFinite(disabled) ? disabled : null,
+        open: (placeProp(place, "Open") ?? "True").toLowerCase() === "true",
+        free,
+        occupied,
+        occupancy_known: free !== null || occupied !== null,
+        ingested_at: ingestedAt.toISOString(),
+      };
+    });
+}
+
+const LONDON = { south: 51.28, north: 51.7, west: -0.52, east: 0.34 };
+
+function chargeStatus(raw: string | undefined): "AVAILABLE" | "IN_USE" | "BLOCKED" {
+  const status = (raw ?? "").toUpperCase();
+  if (status.includes("BLOCKED") || status.includes("UNAVAILABLE") || status.includes("FAULTED")) return "BLOCKED";
+  if (status.includes("CHARGING") || status.includes("OCCUPIED") || status.includes("RESERVED")) return "IN_USE";
+  return "AVAILABLE";
+}
+
+/** One Qwello location group. Busy means charging, occupied, or blocked. */
+export function transformChargePoints(
+  raw: QwelloFeed,
+  ingestedAt: Date = new Date(),
+): ChargePointEvent[] {
+  const out: ChargePointEvent[] = [];
+  for (const group of raw.groupsFull ?? []) {
+    const lat = Number(group.latitude);
+    const lon = Number(group.longitude);
+    if (!group.uuid || !Number.isFinite(lat) || !Number.isFinite(lon)) continue;
+    if (lat < LONDON.south || lat > LONDON.north || lon < LONDON.west || lon > LONDON.east) continue;
+    const evses = (group.locations ?? []).flatMap((location) => location.evses ?? []);
+    const states = evses.map((evse) => chargeStatus(evse.status));
+    const blocked = states.filter((status) => status === "BLOCKED").length;
+    const busy = states.filter((status) => status !== "AVAILABLE").length;
+    const updated = evses.map((evse) => evse.updateAt).filter(Boolean).sort().at(-1) ?? null;
+    const name = group.locations?.[0]?.name || group.address?.street || group.uuid;
+    out.push({
+      charge_id: group.uuid,
+      name,
+      borough: group.address?.city ?? "",
+      lat,
+      lon,
+      status: blocked > 0 ? "BLOCKED" : busy > 0 ? "IN_USE" : "AVAILABLE",
+      busy_evses: busy,
+      total_evses: evses.length,
+      updated_at: updated,
+      ingested_at: ingestedAt.toISOString(),
+    });
+  }
+  return out;
+}
 
 export interface TfLLineDisruption {
   category?: string;
@@ -415,7 +564,10 @@ async function fetchJson<T>(url: string): Promise<T> {
     headers: { Accept: "application/json" },
     signal: AbortSignal.timeout(30_000),
   });
-  if (!response.ok) throw new Error(`${url} returned HTTP ${response.status}`);
+  if (!response.ok) {
+    const safeUrl = url.replace(/([?&]app_(?:id|key)=)[^&]*/g, "$1redacted");
+    throw new Error(`${safeUrl} returned HTTP ${response.status}`);
+  }
   return (await response.json()) as T;
 }
 
@@ -426,7 +578,7 @@ export async function pollFusion(
   produce: (records: { topic: string; key: string; value: unknown }[]) => Promise<void>,
   feeds: { lineDisruptionsOk: boolean; stationDisruptionsOk: boolean } = { lineDisruptionsOk: false, stationDisruptionsOk: false },
 ): Promise<void> {
-  const [disruptions, weather, air, bikes, transit, lineDisruptions, stationDisruptions] = await Promise.allSettled([
+  const [disruptions, weather, air, bikes, transit, lineDisruptions, stationDisruptions, carParks, carParkOccupancy, chargePoints] = await Promise.allSettled([
     fetchJson<TfLDisruption[]>(disruptionsUrl() + tflAuthParams()),
     fetchJson<Parameters<typeof transformWeather>[0]>(weatherUrl()),
     fetchJson<TfLAirForecast>(airUrl()),
@@ -434,6 +586,9 @@ export async function pollFusion(
     fetchJson<TfLLineStatus[]>(transitUrl() + tflAuthParams()),
     fetchJson<TfLLineDisruption[]>(lineDisruptionsUrl() + tflAuthParams()),
     fetchJson<TfLStationDisruption[]>(stationDisruptionsUrl() + tflAuthParams()),
+    fetchJson<TfLPlace[]>(carParksUrl() + tflAuthParams()),
+    fetchJson<TfLCarParkOccupancy[]>(carParkOccupancyUrl() + tflAuthParams()),
+    fetchJson<QwelloFeed>(chargeLocationsUrl()),
   ]);
 
   const records: { topic: string; key: string; value: unknown }[] = [];
@@ -486,6 +641,28 @@ export async function pollFusion(
     console.error(`[fusion] station disruptions fetch failed: ${stationDisruptions.reason}`);
   } else {
     console.error("[fusion] station disruptions feed malformed (non-array response)");
+  }
+  if (carParks.status === "fulfilled" && Array.isArray(carParks.value)) {
+    const occupancy = carParkOccupancy.status === "fulfilled" && Array.isArray(carParkOccupancy.value)
+      ? carParkOccupancy.value
+      : [];
+    if (carParkOccupancy.status === "rejected") {
+      console.error(`[fusion] car park occupancy fetch failed: ${carParkOccupancy.reason}`);
+    }
+    const events = transformCarParks(carParks.value, occupancy);
+    records.push(...events.map((e) => ({ topic: "city.car-parks", key: e.car_park_id, value: e })));
+  } else if (carParks.status === "rejected") {
+    console.error(`[fusion] car parks fetch failed: ${carParks.reason}`);
+  } else {
+    console.error("[fusion] car parks feed malformed (non-array response)");
+  }
+  if (chargePoints.status === "fulfilled" && Array.isArray(chargePoints.value.groupsFull)) {
+    const events = transformChargePoints(chargePoints.value);
+    records.push(...events.map((e) => ({ topic: "city.charge-points", key: e.charge_id, value: e })));
+  } else if (chargePoints.status === "rejected") {
+    console.error(`[fusion] charge points fetch failed: ${chargePoints.reason}`);
+  } else {
+    console.error("[fusion] charge points feed malformed (missing groupsFull)");
   }
   feeds.lineDisruptionsOk = lineDisruptions.status === "fulfilled" && Array.isArray(lineDisruptions.value);
   feeds.stationDisruptionsOk = stationDisruptions.status === "fulfilled" && Array.isArray(stationDisruptions.value);

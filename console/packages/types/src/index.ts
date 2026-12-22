@@ -88,6 +88,35 @@ export interface CityBikeDock {
   ingested_at: string;
 }
 
+/** TfL station car park. Bay counts are present only when occupancy answers. */
+export interface CityCarPark {
+  car_park_id: string;
+  name: string;
+  lat: number | null;
+  lon: number | null;
+  spaces: number | null;
+  disabled_bays: number | null;
+  open: boolean;
+  free: number | null;
+  occupied: number | null;
+  occupancy_known: boolean;
+  ingested_at: string;
+}
+
+/** One public charge location. Status is AVAILABLE, IN_USE, or BLOCKED. */
+export interface CityChargePoint {
+  charge_id: string;
+  name: string;
+  borough: string;
+  lat: number;
+  lon: number;
+  status: string;
+  busy_evses: number;
+  total_evses: number;
+  updated_at: string | null;
+  ingested_at: string;
+}
+
 /** Transit line current status (tube/overground/DLR/Elizabeth/bus). */
 export interface CityTransitLine {
   line_id: string;
@@ -205,6 +234,10 @@ export interface StateSnapshot {
   transit: CityTransitLine[];
   lineDisruptions: CityLineDisruption[];
   stationDisruptions: CityStationDisruption[];
+  carParks: CityCarPark[];
+  chargeAlerts: CityChargePoint[];
+  chargeTotal: number;
+  chargeAvailable: number;
   buses: CityBus[];
   trains: CityTrain[];
   appliances: CityAppliance[];

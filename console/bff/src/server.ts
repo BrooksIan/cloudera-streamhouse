@@ -30,6 +30,8 @@ import type {
   CityTransitLine,
   CityLineDisruption,
   CityStationDisruption,
+  CityCarPark,
+  CityChargePoint,
   CityWeather,
   FleetStats,
   RailLine,
@@ -63,6 +65,8 @@ const INCIDENTS_TOPIC = "city.incidents";
 const RAIL_GEOMETRY_TOPIC = "city.transit-geometry";
 const LINE_DISRUPTIONS_TOPIC = "city.line-disruptions";
 const STATION_DISRUPTIONS_TOPIC = "city.station-disruptions";
+const CAR_PARKS_TOPIC = "city.car-parks";
+const CHARGE_POINTS_TOPIC = "city.charge-points";
 /** Buses not seen again within this window drop off the map. */
 const BUS_GPS_TTL_MS = 3 * 60_000;
 const AGENT_ACTIONS_TOPIC = "agent.actions";
@@ -100,6 +104,8 @@ const cityBikes = new Map<string, CityBikeDock>();
 const cityTransit = new Map<string, CityTransitLine>();
 const cityLineDisruptions = new Map<string, CityLineDisruption>();
 const cityStationDisruptions = new Map<string, CityStationDisruption>();
+const cityCarParks = new Map<string, CityCarPark>();
+const cityChargePoints = new Map<string, CityChargePoint>();
 const cityBuses = new Map<string, CityBus>();
 const cityTrains = new Map<string, CityTrain>();
 const cityAppliances = new Map<string, CityAppliance>();
@@ -175,6 +181,8 @@ async function startConsumer(): Promise<void> {
       // These notices are not Fluss tables. Both profiles read them from Kafka.
       await consumer.subscribe({ topic: LINE_DISRUPTIONS_TOPIC, fromBeginning: true });
       await consumer.subscribe({ topic: STATION_DISRUPTIONS_TOPIC, fromBeginning: true });
+      await consumer.subscribe({ topic: CAR_PARKS_TOPIC, fromBeginning: true });
+      await consumer.subscribe({ topic: CHARGE_POINTS_TOPIC, fromBeginning: true });
       await consumer.run({
         eachMessage: async ({ topic, message }) => {
           if (!message.value) return;
@@ -227,6 +235,16 @@ async function startConsumer(): Promise<void> {
               if (line.line_id) {
                 railLines.set(line.line_id, line);
               }
+              return;
+            }
+            if (topic === CAR_PARKS_TOPIC) {
+              const park = JSON.parse(message.value.toString()) as CityCarPark;
+              if (park.car_park_id) cityCarParks.set(park.car_park_id, park);
+              return;
+            }
+            if (topic === CHARGE_POINTS_TOPIC) {
+              const point = JSON.parse(message.value.toString()) as CityChargePoint;
+              if (point.charge_id) cityChargePoints.set(point.charge_id, point);
               return;
             }
             if (topic === LINE_DISRUPTIONS_TOPIC || topic === STATION_DISRUPTIONS_TOPIC) {
@@ -522,6 +540,7 @@ function currentGeneration<T extends { ingested_at: string }>(rows: Map<string, 
 function snapshot(): StateSnapshot {
   const now = Date.now();
   const views = [...cameras.values()].map((c) => freshnessView(c, now));
+  const chargePoints = currentGeneration(cityChargePoints);
   return {
     cameras: views,
     stats: computeStats(views, now),
@@ -534,6 +553,10 @@ function snapshot(): StateSnapshot {
     transit: [...cityTransit.values()],
     lineDisruptions: currentGeneration(cityLineDisruptions),
     stationDisruptions: currentGeneration(cityStationDisruptions),
+    carParks: currentGeneration(cityCarParks),
+    chargeAlerts: chargePoints.filter((point) => point.status !== "AVAILABLE"),
+    chargeTotal: chargePoints.length,
+    chargeAvailable: chargePoints.filter((point) => point.status === "AVAILABLE").length,
     buses: [...cityBuses.values()],
     trains: [...cityTrains.values()],
     appliances: [...cityAppliances.values()].map((appliance) => ({

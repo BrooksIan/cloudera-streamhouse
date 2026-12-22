@@ -3,6 +3,8 @@ import maplibregl, { type Map as MapLibreMap } from "maplibre-gl";
 import type {
   CameraView,
   CityBikeDock,
+  CityCarPark,
+  CityChargePoint,
   CityAppliance,
   CityBus,
   CityDisruption,
@@ -160,6 +162,8 @@ export function MapPanel({
   focusFault,
   focusWorkzones,
   bikes,
+  carParks,
+  chargeAlerts,
   buses,
   busRoute,
   responseRoute,
@@ -169,6 +173,8 @@ export function MapPanel({
   incidents,
   railLines,
   onDockSelect,
+  onCarParkSelect,
+  onChargeSelect,
   focusDock,
   focusPoint,
   onBusSelect,
@@ -194,6 +200,8 @@ export function MapPanel({
   focusWorkzones?: CityDisruption[];
   /** Citizen mobility: cycle-hire dock occupancy. */
   bikes?: CityBikeDock[];
+  carParks?: CityCarPark[];
+  chargeAlerts?: CityChargePoint[];
   /** Citizen mobility: live buses at central interchanges (pseudo-GPS). */
   buses?: CityBus[];
   /** Route geometry for the open bus line. Empty when no bus is selected. */
@@ -212,6 +220,8 @@ export function MapPanel({
   railLines?: RailLine[];
   /** Dock square clicked on the map. */
   onDockSelect?: (dockId: string) => void;
+  onCarParkSelect?: (carParkId: string) => void;
+  onChargeSelect?: (chargeId: string) => void;
   /** Dock the detail panel is showing; ringed on the map. */
   focusDock?: CityBikeDock | null;
   /** Raw coordinates from an agent event's evidence (used when the event's
@@ -235,6 +245,10 @@ export function MapPanel({
   // per render never re-tears the map (same discipline as onSelect).
   const onDockSelectRef = useRef(onDockSelect);
   onDockSelectRef.current = onDockSelect;
+  const onCarParkSelectRef = useRef(onCarParkSelect);
+  onCarParkSelectRef.current = onCarParkSelect;
+  const onChargeSelectRef = useRef(onChargeSelect);
+  onChargeSelectRef.current = onChargeSelect;
   const onBusSelectRef = useRef(onBusSelect);
   onBusSelectRef.current = onBusSelect;
   const onTrainSelectRef = useRef(onTrainSelect);
@@ -422,13 +436,55 @@ export function MapPanel({
           "line-width": 2.5,
         },
       });
+      const hitsLayer = (point: maplibregl.PointLike, layers: string[]) =>
+        map.queryRenderedFeatures(point, { layers }).length > 0;
+      // Sparse occupancy markers sit under the bus fleet in the centre, so a
+      // click on a park or charge point must win over the denser layers.
+      const emergencyUnderClick = (point: maplibregl.PointLike) =>
+        hitsLayer(point, ["incident-rings", "appliance-arrows"]);
+      const occupancyUnderClick = (point: maplibregl.PointLike) =>
+        hitsLayer(point, ["charge-fault-dots", "car-park-squares"]);
       map.on("click", "camera-dots", (event) => {
+        if (emergencyUnderClick(event.point) || occupancyUnderClick(event.point)) return;
         const id = event.features?.[0]?.properties?.camera_id;
         if (typeof id === "string") onSelect(id);
       });
       map.on("click", "bike-dock-squares", (event) => {
+        if (emergencyUnderClick(event.point) || occupancyUnderClick(event.point)) return;
         const id = event.features?.[0]?.properties?.dock_id;
         if (typeof id === "string") onDockSelectRef.current?.(id);
+      });
+      map.addSource("car-parks", { type: "geojson", data: emptyCollection() });
+      map.addLayer({
+        id: "car-park-squares",
+        type: "fill",
+        source: "car-parks",
+        paint: {
+          "fill-color": ["get", "color"],
+          "fill-opacity": 0.85,
+        },
+      });
+      map.addSource("charge-faults", { type: "geojson", data: emptyCollection() });
+      map.addLayer({
+        id: "charge-fault-dots",
+        type: "circle",
+        source: "charge-faults",
+        paint: {
+          "circle-radius": 5,
+          "circle-color": ["get", "color"],
+          "circle-stroke-width": 1,
+          "circle-stroke-color": "#0b0f14",
+        },
+      });
+      map.on("click", "car-park-squares", (event) => {
+        if (emergencyUnderClick(event.point) || hitsLayer(event.point, ["charge-fault-dots"])) return;
+        const id = event.features?.[0]?.properties?.car_park_id;
+        if (typeof id === "string") onCarParkSelectRef.current?.(id);
+      });
+      map.on("click", "charge-fault-dots", (event) => {
+        if (emergencyUnderClick(event.point)) return;
+        const id = event.features?.[0]?.properties?.charge_id;
+        if (typeof id === "string") onChargeSelectRef.current?.(id);
       });
       // Live buses: violet triangles pointing along their bearing. With
       // ~1000 GPS-positioned vehicles the line-number labels were noise,
@@ -452,6 +508,7 @@ export function MapPanel({
       // route stays readable once the map fits the whole line.
       map.moveLayer("bus-route-path", "bus-arrows");
       map.on("click", "bus-arrows", (event) => {
+        if (emergencyUnderClick(event.point) || occupancyUnderClick(event.point)) return;
         const id = event.features?.[0]?.properties?.vehicle_id;
         if (typeof id === "string") onBusSelectRef.current?.(id);
       });
@@ -469,6 +526,7 @@ export function MapPanel({
         },
       });
       map.on("click", "train-dots", (event) => {
+        if (emergencyUnderClick(event.point) || occupancyUnderClick(event.point)) return;
         const id = event.features?.[0]?.properties?.train_id;
         if (typeof id === "string") onTrainSelectRef.current?.(id);
       });
@@ -630,6 +688,55 @@ export function MapPanel({
       (source as maplibregl.GeoJSONSource).setData(bikeGeojson as never);
     }
   }, [bikeGeojson]);
+
+  const carParkGeojson = useMemo(
+    () => ({
+      type: "FeatureCollection" as const,
+      features: (carParks ?? [])
+        .filter((park) => park.lat !== null && park.lon !== null)
+        .map((park) => ({
+          type: "Feature" as const,
+          geometry: {
+            type: "Polygon" as const,
+            coordinates: dockSquare(park.lon!, park.lat!),
+          },
+          properties: {
+            car_park_id: park.car_park_id,
+            color: park.open ? "#c9a227" : "#e05555",
+          },
+        })),
+    }),
+    [carParks],
+  );
+
+  useEffect(() => {
+    const source = mapRef.current?.getSource("car-parks");
+    if (source && "setData" in source) {
+      (source as maplibregl.GeoJSONSource).setData(carParkGeojson as never);
+    }
+  }, [carParkGeojson]);
+
+  const chargeGeojson = useMemo(
+    () => ({
+      type: "FeatureCollection" as const,
+      features: (chargeAlerts ?? []).map((point) => ({
+        type: "Feature" as const,
+        geometry: { type: "Point" as const, coordinates: [point.lon, point.lat] },
+        properties: {
+          charge_id: point.charge_id,
+          color: point.status === "BLOCKED" ? "#e05555" : "#e0a83a",
+        },
+      })),
+    }),
+    [chargeAlerts],
+  );
+
+  useEffect(() => {
+    const source = mapRef.current?.getSource("charge-faults");
+    if (source && "setData" in source) {
+      (source as maplibregl.GeoJSONSource).setData(chargeGeojson as never);
+    }
+  }, [chargeGeojson]);
 
   const busGeojson = useMemo(
     () => ({

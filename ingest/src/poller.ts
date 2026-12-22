@@ -143,13 +143,19 @@ async function produceBatch(
   records: { key: string; value: unknown }[],
 ): Promise<void> {
   if (records.length === 0) return;
-  await producer.send({
-    topic,
-    messages: records.map((r) => ({
-      key: r.key,
-      value: JSON.stringify(r.value),
-    })),
-  });
+  // Charge-point polls are thousands of records. One send of the whole
+  // batch exceeds the broker message limit, so produce in chunks.
+  const chunkSize = 250;
+  for (let i = 0; i < records.length; i += chunkSize) {
+    const chunk = records.slice(i, i + chunkSize);
+    await producer.send({
+      topic,
+      messages: chunk.map((r) => ({
+        key: r.key,
+        value: JSON.stringify(r.value),
+      })),
+    });
+  }
 }
 
 export async function pollOnce(producer: Producer): Promise<{
