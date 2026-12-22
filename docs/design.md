@@ -136,6 +136,8 @@ Why this is the differentiator for the Cloudera story:
 3. **The Ratatoskr patterns carry over directly**: phased/gated actions with human-in-the-loop approval (recommend → approve → heal), agent catalog + manifest, Control API, and the Agent Designer/Studio dashboard — reuse as the streamhouse console.
 4. **Hybrid agents.** Both models coexist: Flink Agents act on streams (push); the governed chat agent (agentic-360 pattern) serves users on demand (pull) — over the same governed tables. The MCP lab from the community workshop is the pull-side sketch.
 
+Phase 2.5 landed the first cut: camera proposals rewrite through ReActAgent with Fluss lookups. The remaining Agents work — shared MCP tools, four-domain ReAct, Iceberg history, corridor vision for fire routing, `@action` graphs, and sub-agents — is the §11 build plan.
+
 **Lab translation map** (community workshop → this project):
 
 | Community lab (open source) | This project (Cloudera) |
@@ -637,7 +639,7 @@ The camera detail panel has one read-only button, **Ask about this camera**. The
 
 **Status:** Implemented
 
-Opening a bus draws that line only. BODS `LineRef` is the operator id and does not match the TfL route, so the GPS record stores `PublishedLineName` as `line_id`. When the GPS feed is on, the same poll also reads TfL arrivals at the eight interchange stops and copies `timeToStation` onto the GPS record with the same vehicle id. The position stays the GPS fix. A bus that is not approaching one of those stops keeps an empty countdown. The BFF calls TfL `Line/{id}/Route/Sequence` for inbound and outbound, caches the paths, and the map paints them in the bus colour above the camera fleet and under the bus triangles. The arrival countdown stays `time_to_station_s` from the arrivals feed. A line TfL does not publish shows "no route published". Closing the panel clears the line. Other bus routes stay off the map.
+Opening a bus draws that line only. The BODS poll asks for Greater London, so buses appear across the same city extent as the cameras. BODS `LineRef` is the operator id and does not match the TfL route, so the GPS record stores `PublishedLineName` as `line_id`. When the GPS feed is on, the same poll also reads TfL arrivals at the eight interchange stops and copies `timeToStation` onto the GPS record with the same vehicle id. The position stays the GPS fix. A bus that is not approaching one of those stops keeps an empty countdown. The BFF calls TfL `Line/{id}/Route/Sequence` for inbound and outbound, caches the paths, and the map paints them in the bus colour above the camera fleet and under the bus triangles. The arrival countdown stays `time_to_station_s` from the arrivals feed. A line TfL does not publish shows "no route published". Closing the panel clears the line. Other bus routes stay off the map.
 
 ### 10.14 Response route and camera stills
 

@@ -193,6 +193,7 @@ services:
       TFL_APP_ID: "${TFL_APP_ID:-}"
       TFL_APP_KEY: "${TFL_APP_KEY:-}"
       BODS_API_KEY: "${BODS_API_KEY:-}"
+      BODS_BBOX: "${BODS_BBOX:-}"
 
   # --------------------------------------------------- Watchdog agent (Flink)
   agent:

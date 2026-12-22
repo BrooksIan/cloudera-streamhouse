@@ -10,9 +10,9 @@ import { XMLParser } from "fast-xml-parser";
 const BODS_FEED_URL =
   process.env.BODS_FEED_URL ?? "https://data.bus-data.dft.gov.uk/api/v1/datafeed";
 
-/** Central London bounding box: minLon, minLat, maxLon, maxLat. */
+/** Greater London bounding box: minLon, minLat, maxLon, maxLat. */
 const BODS_BBOX =
-  process.env.BODS_BBOX ?? "-0.15,51.48,0.02,51.55";
+  process.env.BODS_BBOX?.trim() || "-0.54,51.26,0.27,51.75";
 
 export interface BodsVehicle {
   vehicle_id: string;
@@ -82,7 +82,7 @@ export function parseSiriVm(xml: string): BodsVehicle[] {
   return out;
 }
 
-/** One BODS poll: fetch the central-London SIRI-VM feed and return vehicles.
+/** One BODS poll: fetch the Greater London SIRI-VM feed and return vehicles.
  *  Returns null when the feed is unreachable (caller keeps previous state). */
 export async function fetchBodsVehicles(): Promise<BodsVehicle[] | null> {
   const apiKey = process.env.BODS_API_KEY?.trim();
