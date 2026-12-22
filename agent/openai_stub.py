@@ -227,6 +227,20 @@ def plan(body: dict) -> dict:
             "Fluss lookup confirms the current state; hold the ticket "
             "at the HITL gate for operator review."
         )
+        for payload in lookups:
+            try:
+                data = json.loads(payload)
+            except ValueError:
+                continue
+            if (
+                isinstance(data, dict)
+                and data.get("source") == "iceberg"
+                and data.get("ok")
+                and data.get("headline")
+                and str(data["headline"]) not in recommendation
+            ):
+                recommendation = f"{recommendation} Yesterday: {data['headline']}"
+                break
         used = _called_tools(messages) or (
             [_tool_order(messages)[0]] if lookups else []
         )

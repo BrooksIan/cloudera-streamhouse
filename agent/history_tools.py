@@ -11,6 +11,7 @@ import fcntl
 import json
 import os
 import re
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -19,12 +20,20 @@ from datetime import datetime, timedelta, timezone
 DEFAULT_HISTORY = "http://iceberg-query:8091"
 # Iceberg SQL client queries land around a minute; keep the tool above that.
 HISTORY_TIMEOUT_S = float(os.environ.get("HISTORY_TOOL_TIMEOUT_S", "100"))
+# ReAct is single-threaded. Wait briefly for a cache fill, then return so
+# camera tickets do not stall the join behind a Flink SQL client.
+FILL_WAIT_S = float(os.environ.get("HISTORY_TOOL_WAIT_S", "2"))
 CACHE_TTL_S = float(os.environ.get("HISTORY_TOOL_CACHE_S", "900"))
 LOCK_PATH = os.environ.get("HISTORY_TOOL_LOCK", "/tmp/streamhouse-history.lock")
+CACHE_DIR = os.environ.get(
+    "HISTORY_TOOL_CACHE_DIR", "/tmp/streamhouse-history-cache")
 CAMERA_ID_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 DAY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 ROW_ID_RE = re.compile(r"^[A-Za-z0-9._:-]+$")
 _CACHE: dict[str, tuple[float, dict]] = {}
+_INFLIGHT: dict[str, threading.Thread] = {}
+_LAST: dict[str, dict] = {}
+_INFLIGHT_GUARD = threading.Lock()
 
 
 def history_base() -> str:
@@ -35,20 +44,49 @@ def yesterday_utc() -> str:
     return (datetime.now(timezone.utc) - timedelta(days=1)).strftime("%Y-%m-%d")
 
 
+def _cache_file(path: str) -> str:
+    safe = re.sub(r"[^A-Za-z0-9._-]+", "_", path).strip("_") or "query"
+    return os.path.join(CACHE_DIR, f"{safe}.json")
+
+
+def _remember(path: str, payload: dict) -> None:
+    stamped = time.time()
+    stored = dict(payload)
+    _CACHE[path] = (stamped, stored)
+    try:
+        os.makedirs(CACHE_DIR, exist_ok=True)
+        with open(_cache_file(path), "w", encoding="utf-8") as handle:
+            json.dump({"stamped": stamped, "payload": stored}, handle)
+    except OSError:
+        return
+
+
 def _cached(path: str) -> dict | None:
     hit = _CACHE.get(path)
+    if not hit:
+        try:
+            with open(_cache_file(path), encoding="utf-8") as handle:
+                disk = json.load(handle)
+            hit = (float(disk.get("stamped") or 0), dict(disk.get("payload") or {}))
+            _CACHE[path] = hit
+        except (OSError, TypeError, ValueError):
+            hit = None
     if not hit:
         return None
     stamped, payload = hit
     if time.time() - stamped > CACHE_TTL_S:
         _CACHE.pop(path, None)
+        try:
+            os.remove(_cache_file(path))
+        except OSError:
+            pass
         return None
     cached = dict(payload)
     cached["cached"] = True
     return cached
 
 
-def _get(path: str, timeout_s: float | None = None) -> dict:
+def _query(path: str, timeout_s: float | None = None) -> dict:
     cached = _cached(path)
     if cached is not None:
         return cached
@@ -85,11 +123,62 @@ def _get(path: str, timeout_s: float | None = None) -> dict:
         else:
             payload = {"ok": True, "value": payload, "source": "iceberg"}
         if payload.get("ok", True) and not payload.get("error"):
-            _CACHE[path] = (time.time(), dict(payload))
+            _remember(path, payload)
         return payload
     finally:
         fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
         lock_file.close()
+
+
+def _fill(path: str, timeout_s: float | None = None) -> None:
+    try:
+        _LAST[path] = _query(path, timeout_s)
+    finally:
+        with _INFLIGHT_GUARD:
+            current = _INFLIGHT.get(path)
+            if current is threading.current_thread():
+                _INFLIGHT.pop(path, None)
+
+
+def _get(path: str, timeout_s: float | None = None) -> dict:
+    cached = _cached(path)
+    if cached is not None:
+        return cached
+    with _INFLIGHT_GUARD:
+        thread = _INFLIGHT.get(path)
+        busy_elsewhere = any(
+            other is not thread and other.is_alive()
+            for other in _INFLIGHT.values()
+        )
+        if (thread is None or not thread.is_alive()) and busy_elsewhere:
+            return {
+                "ok": False,
+                "error": "history sidecar busy",
+                "path": path,
+                "source": "iceberg",
+            }
+        if thread is None or not thread.is_alive():
+            thread = threading.Thread(
+                target=_fill, args=(path, timeout_s), daemon=True)
+            _INFLIGHT[path] = thread
+            thread.start()
+    thread.join(FILL_WAIT_S)
+    cached = _cached(path)
+    if cached is not None:
+        return cached
+    if thread.is_alive():
+        return {
+            "ok": False,
+            "error": "history lookup started",
+            "path": path,
+            "source": "iceberg",
+        }
+    return dict(_LAST.get(path) or {
+        "ok": False,
+        "error": "history lookup failed",
+        "path": path,
+        "source": "iceberg",
+    })
 
 
 def lookup_camera_history(camera_id: str, day: str = "") -> str:

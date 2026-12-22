@@ -1,4 +1,8 @@
 import json
+import os
+import shutil
+import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -395,17 +399,20 @@ class McpToolkitTest(unittest.TestCase):
         message = plan["choices"][0]["message"]
         self.assertEqual(plan["choices"][0]["finish_reason"], "tool_calls")
         self.assertEqual(message["tool_calls"][0]["function"]["name"], "city_camera_state")
-        body["messages"].extend([
-            {"role": "assistant", "tool_calls": [{"function": {"name": "city_camera_state"}}]},
-            {"role": "tool", "content": "{\"camera_id\":\"JamCams_1\"}"},
-        ])
-        history = openai_stub.plan(body)
+        args = json.loads(message["tool_calls"][0]["function"]["arguments"])
+        self.assertEqual(args["camera_id"], "JamCams_1")
+
+        history = openai_stub.plan({
+            "messages": body["messages"] + [
+                {"role": "assistant", "tool_calls": [{"function": {"name": "city_camera_state"}}]},
+                {"role": "tool", "content": "{\"camera_id\":\"JamCams_1\"}"},
+            ],
+            "tools": tools,
+        })
         self.assertEqual(
             history["choices"][0]["message"]["tool_calls"][0]["function"]["name"],
             "lookup_camera_history",
         )
-        args = json.loads(message["tool_calls"][0]["function"]["arguments"])
-        self.assertEqual(args["camera_id"], "JamCams_1")
 
     def test_stub_never_selects_agent_decide(self):
         body = {
@@ -430,12 +437,15 @@ class HistoryLookupTest(unittest.TestCase):
         fake.__enter__ = mock.Mock(return_value=fake)
         fake.__exit__ = mock.Mock(return_value=False)
         history_tools._CACHE.clear()
+        history_tools._LAST.clear()
         lock_path = os.path.join(tempfile.gettempdir(), "streamhouse-history-test.lock")
-        with mock.patch.dict(os.environ, {"HISTORY_TOOL_LOCK": lock_path}, clear=False):
-          with mock.patch("history_tools.LOCK_PATH", lock_path):
-            with mock.patch("history_tools.urllib.request.urlopen", return_value=fake) as opened:
-            with mock.patch("history_tools.yesterday_utc", return_value="2026-12-21"):
-                result = json.loads(history_tools.lookup_camera_history("JamCams_1"))
+        cache_dir = os.path.join(tempfile.gettempdir(), "streamhouse-history-test-cache")
+        shutil.rmtree(cache_dir, ignore_errors=True)
+        with mock.patch("history_tools.LOCK_PATH", lock_path):
+            with mock.patch("history_tools.CACHE_DIR", cache_dir):
+                with mock.patch("history_tools.urllib.request.urlopen", return_value=fake) as opened:
+                    with mock.patch("history_tools.yesterday_utc", return_value="2026-12-21"):
+                        result = json.loads(history_tools.lookup_camera_history("JamCams_1"))
         self.assertTrue(result["ok"])
         self.assertEqual(result["source"], "iceberg")
         self.assertEqual(result["count"], 1)
@@ -468,11 +478,47 @@ class HistoryLookupTest(unittest.TestCase):
         fake.__enter__ = mock.Mock(return_value=fake)
         fake.__exit__ = mock.Mock(return_value=False)
         history_tools._CACHE.clear()
-        with mock.patch("history_tools.urllib.request.urlopen", return_value=fake):
-            result = json.loads(history_tools.lookup_corridor_history("ICEBERG-SEED", "14:05"))
+        history_tools._LAST.clear()
+        lock_path = os.path.join(tempfile.gettempdir(), "streamhouse-history-test.lock")
+        cache_dir = os.path.join(tempfile.gettempdir(), "streamhouse-history-test-cache")
+        shutil.rmtree(cache_dir, ignore_errors=True)
+        with mock.patch("history_tools.LOCK_PATH", lock_path):
+            with mock.patch("history_tools.CACHE_DIR", cache_dir):
+                with mock.patch("history_tools.urllib.request.urlopen", return_value=fake):
+                    result = json.loads(history_tools.lookup_corridor_history("ICEBERG-SEED", "14:05"))
         self.assertTrue(result["ok"])
         self.assertEqual(result["count"], 1)
         self.assertIn("14:05", result["headline"])
+
+    def test_slow_history_returns_without_blocking_react(self):
+        started = time.time()
+
+        def slow_open(*_args, **_kwargs):
+            time.sleep(4)
+            fake = mock.Mock()
+            fake.read.return_value = json.dumps({
+                "headline": "late",
+                "rows": [],
+            }).encode()
+            fake.__enter__ = mock.Mock(return_value=fake)
+            fake.__exit__ = mock.Mock(return_value=False)
+            return fake
+
+        history_tools._CACHE.clear()
+        history_tools._LAST.clear()
+        lock_path = os.path.join(tempfile.gettempdir(), "streamhouse-history-slow.lock")
+        cache_dir = os.path.join(tempfile.gettempdir(), "streamhouse-history-slow-cache")
+        shutil.rmtree(cache_dir, ignore_errors=True)
+        with mock.patch("history_tools.LOCK_PATH", lock_path):
+            with mock.patch("history_tools.CACHE_DIR", cache_dir):
+                with mock.patch("history_tools.FILL_WAIT_S", 0.2):
+                    with mock.patch("history_tools.urllib.request.urlopen", side_effect=slow_open):
+                        with mock.patch("history_tools.yesterday_utc", return_value="2026-12-21"):
+                            result = json.loads(
+                                history_tools.lookup_camera_history("JamCams_slow"))
+        self.assertLess(time.time() - started, 2)
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["error"], "history lookup started")
 
     def test_replay_stub_looks_up_live_then_yesterday(self):
         tools = [

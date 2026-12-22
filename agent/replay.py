@@ -115,5 +115,5 @@ def replay_action(
         "ossieModel": ossie_model,
         "evidence": citation,
         "action": action,
-        "write_path": "iceberg camera observations → detector → agent.actions + fluss_agent_action",
+        "write_path": "iceberg camera observations → detector → agent.replay → ReAct join → agent.actions + fluss_agent_action",
     }

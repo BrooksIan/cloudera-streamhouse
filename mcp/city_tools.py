@@ -285,7 +285,7 @@ def city_camera_replay(
     built["camera_id"] = checked
     if not publish:
         return built
-    posted = poster(f"{bff_base()}/api/agent-actions/replay", {"action": built["action"]}, 15.0)
+    posted = poster(f"{bff_base()}/api/agent-actions/replay", {"action": built["action"]}, 30.0)
     if posted.get("ok") is False or posted.get("error"):
         return {
             "ok": False,
