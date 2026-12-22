@@ -24,6 +24,8 @@ import { AgentFeed } from "./components/AgentFeed";
 import { HistoryPanel } from "./components/HistoryPanel";
 import { RoadWatch } from "./components/RoadWatch";
 import { TransitWatch } from "./components/TransitWatch";
+import { AirWatch } from "./components/AirWatch";
+import { RoadStatusWatch } from "./components/RoadStatusWatch";
 import { askRoadWatch, fetchBusRoute, useConsoleState, type BusRoute, type RoadWatchReport } from "./api";
 import { camerasAlongPath, responsePath } from "./response";
 
@@ -51,6 +53,8 @@ export function App() {
   const [historyOpen, setHistoryOpen] = useState(false);
   const [roadWatchOpen, setRoadWatchOpen] = useState(false);
   const [transitOpen, setTransitOpen] = useState(false);
+  const [airOpen, setAirOpen] = useState(false);
+  const [roadStatusOpen, setRoadStatusOpen] = useState(false);
   const [roadWatchLoading, setRoadWatchLoading] = useState(false);
   const [roadWatch, setRoadWatch] = useState<RoadWatchReport | null>(null);
   const [busRoute, setBusRoute] = useState<BusRoute | null>(null);
@@ -349,12 +353,26 @@ export function App() {
             ? `${snapshot.weather.temperature_c?.toFixed(1) ?? "–"}°C · ${snapshot.weather.precipitation_mm?.toFixed(1) ?? "0"} mm/h · ${Math.round(snapshot.weather.wind_kph ?? 0)} km/h`
             : "weather …"}
         </span>
-        <span className="context-chip" title="TfL daily air-quality forecast band">
+        <button
+          className={`context-chip transit-toggle ${airOpen ? "active" : ""}`}
+          onClick={() => setAirOpen((open) => !open)}
+          title="Today and tomorrow pollutant bands from the TfL air-quality forecast"
+        >
           AIR {snapshot?.air?.forecast_band?.toUpperCase() ?? "…"}
-        </span>
+        </button>
         <span className="context-chip" title="Active TfL road disruptions in the current-state store">
           DISRUPTIONS {snapshot ? snapshot.disruptions.length : "…"}
         </span>
+        <button
+          className={`context-chip transit-toggle ${roadStatusOpen ? "active" : ""}`}
+          onClick={() => setRoadStatusOpen((open) => !open)}
+          title="TfL watched-road severity for the A roads, circulars, tunnels, and central red routes"
+        >
+          ROADS{" "}
+          {snapshot
+            ? `${(snapshot.roadStatus ?? []).filter((road) => road.disrupted).length} DISRUPTED / ${(snapshot.roadStatus ?? []).length}`
+            : "…"}
+        </button>
         <button
           className={`context-chip transit-toggle ${transitOpen ? "active" : ""}`}
           onClick={() => setTransitOpen((open) => !open)}
@@ -455,6 +473,8 @@ export function App() {
           stationDisruptions={snapshot?.stationDisruptions ?? []}
         />
       )}
+      {airOpen && <AirWatch air={snapshot?.air ?? null} />}
+      {roadStatusOpen && <RoadStatusWatch roads={snapshot?.roadStatus ?? []} />}
       {roadWatchOpen && (
         <RoadWatch
           loading={roadWatchLoading}
@@ -492,6 +512,7 @@ export function App() {
             focusWorkzones={focusWorkzones}
             bikes={snapshot?.bikes ?? []}
             carParks={snapshot?.carParks ?? []}
+            roadStatus={snapshot?.roadStatus ?? []}
             chargeAlerts={snapshot?.chargeAlerts ?? []}
             buses={snapshot?.buses ?? []}
             busRoute={busRoute}

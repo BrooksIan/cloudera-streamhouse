@@ -1,7 +1,7 @@
 /**
- * Multi-domain fusion ingest: TfL road disruptions, line and station
- * disruptions, car parks, charge points, London weather and the city
- * air-quality index, produced to the `city.*` Kafka topics alongside the
+ * Multi-domain fusion ingest: TfL road disruptions, road status, line and
+ * station disruptions, car parks, charge points, London weather and the city
+ * air-quality forecast, produced to the `city.*` Kafka topics alongside the
  * JamCam observation stream.
  *
  * Field names are the contract with the Flink SQL state job (flink/sql/job.sql)
@@ -60,6 +60,18 @@ export interface AirEvent {
   location: string;
   forecast_band: string | null;
   forecast_summary: string | null;
+  no2_band: string | null;
+  o3_band: string | null;
+  pm10_band: string | null;
+  pm25_band: string | null;
+  so2_band: string | null;
+  tomorrow_band: string | null;
+  tomorrow_summary: string | null;
+  tomorrow_no2_band: string | null;
+  tomorrow_o3_band: string | null;
+  tomorrow_pm10_band: string | null;
+  tomorrow_pm25_band: string | null;
+  tomorrow_so2_band: string | null;
   updated_at: string;
 }
 
@@ -240,24 +252,112 @@ export function transformWeather(
   };
 }
 
+interface TfLAirForecastRow {
+  forecastType?: string;
+  forecastBand?: string;
+  forecastSummary?: string;
+  nO2Band?: string;
+  o3Band?: string;
+  pM10Band?: string;
+  pM25Band?: string;
+  sO2Band?: string;
+}
+
 interface TfLAirForecast {
-  currentForecast?: {
-    forecastBand?: string;
-    forecastSummary?: string;
-  }[];
+  currentForecast?: TfLAirForecastRow[];
+}
+
+function airRow(
+  rows: TfLAirForecastRow[] | undefined,
+  kind: "Current" | "Future",
+): TfLAirForecastRow {
+  const list = rows ?? [];
+  return list.find((row) => row.forecastType === kind)
+    ?? (kind === "Current" ? list[0] : list[1])
+    ?? {};
 }
 
 export function transformAir(
   raw: TfLAirForecast,
   updatedAt: Date = new Date(),
 ): AirEvent {
-  const current = raw.currentForecast?.[0] ?? {};
+  const current = airRow(raw.currentForecast, "Current");
+  const tomorrow = airRow(raw.currentForecast, "Future");
   return {
     location: "london",
     forecast_band: current.forecastBand ?? null,
     forecast_summary: current.forecastSummary ?? null,
+    no2_band: current.nO2Band ?? null,
+    o3_band: current.o3Band ?? null,
+    pm10_band: current.pM10Band ?? null,
+    pm25_band: current.pM25Band ?? null,
+    so2_band: current.sO2Band ?? null,
+    tomorrow_band: tomorrow.forecastBand ?? null,
+    tomorrow_summary: tomorrow.forecastSummary ?? null,
+    tomorrow_no2_band: tomorrow.nO2Band ?? null,
+    tomorrow_o3_band: tomorrow.o3Band ?? null,
+    tomorrow_pm10_band: tomorrow.pM10Band ?? null,
+    tomorrow_pm25_band: tomorrow.pM25Band ?? null,
+    tomorrow_so2_band: tomorrow.sO2Band ?? null,
     updated_at: updatedAt.toISOString(),
   };
+}
+
+interface TfLRoadCorridor {
+  id?: string;
+  displayName?: string;
+  group?: string;
+  statusSeverity?: string;
+  statusSeverityDescription?: string;
+  envelope?: string;
+}
+
+export interface RoadStatusEvent {
+  road_id: string;
+  name: string;
+  group: string | null;
+  severity: string;
+  severity_description: string | null;
+  envelope: [number, number][];
+  disrupted: boolean;
+  ingested_at: string;
+}
+
+function parseEnvelope(raw: string | undefined): [number, number][] {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return parsed.flatMap((pair) => {
+      if (!Array.isArray(pair) || pair.length < 2) return [];
+      const lon = Number(pair[0]);
+      const lat = Number(pair[1]);
+      return Number.isFinite(lon) && Number.isFinite(lat) ? [[lon, lat] as [number, number]] : [];
+    });
+  } catch {
+    return [];
+  }
+}
+
+export function transformRoadStatus(
+  raw: TfLRoadCorridor[],
+  ingestedAt: Date = new Date(),
+): RoadStatusEvent[] {
+  return raw
+    .filter((road) => road.id)
+    .map((road) => {
+      const severity = road.statusSeverity ?? "Unknown";
+      return {
+        road_id: road.id!,
+        name: road.displayName ?? road.id!,
+        group: road.group ?? null,
+        severity,
+        severity_description: road.statusSeverityDescription ?? null,
+        envelope: parseEnvelope(road.envelope),
+        disrupted: severity.toLowerCase() !== "good",
+        ingested_at: ingestedAt.toISOString(),
+      };
+    });
 }
 
 // Read at poll time (not module load) so tests can redirect the feeds.
@@ -284,6 +384,8 @@ const carParkOccupancyUrl = () =>
 const chargeLocationsUrl = () =>
   process.env.CHARGE_LOCATIONS_URL ??
   "https://api.qwello.eu/springspinne/v1/locations_groups?format=PUBLIC_DATA_FORMAT_FULL&country=gbr";
+const roadStatusUrl = () =>
+  process.env.TFL_ROAD_STATUS_URL ?? "https://api.tfl.gov.uk/Road/all/Status";
 
 interface TfLPlace {
   id?: string;
@@ -578,7 +680,7 @@ export async function pollFusion(
   produce: (records: { topic: string; key: string; value: unknown }[]) => Promise<void>,
   feeds: { lineDisruptionsOk: boolean; stationDisruptionsOk: boolean } = { lineDisruptionsOk: false, stationDisruptionsOk: false },
 ): Promise<void> {
-  const [disruptions, weather, air, bikes, transit, lineDisruptions, stationDisruptions, carParks, carParkOccupancy, chargePoints] = await Promise.allSettled([
+  const [disruptions, weather, air, bikes, transit, lineDisruptions, stationDisruptions, carParks, carParkOccupancy, chargePoints, roadStatus] = await Promise.allSettled([
     fetchJson<TfLDisruption[]>(disruptionsUrl() + tflAuthParams()),
     fetchJson<Parameters<typeof transformWeather>[0]>(weatherUrl()),
     fetchJson<TfLAirForecast>(airUrl()),
@@ -589,6 +691,7 @@ export async function pollFusion(
     fetchJson<TfLPlace[]>(carParksUrl() + tflAuthParams()),
     fetchJson<TfLCarParkOccupancy[]>(carParkOccupancyUrl() + tflAuthParams()),
     fetchJson<QwelloFeed>(chargeLocationsUrl()),
+    fetchJson<TfLRoadCorridor[]>(roadStatusUrl() + tflAuthParams()),
   ]);
 
   const records: { topic: string; key: string; value: unknown }[] = [];
@@ -663,6 +766,14 @@ export async function pollFusion(
     console.error(`[fusion] charge points fetch failed: ${chargePoints.reason}`);
   } else {
     console.error("[fusion] charge points feed malformed (missing groupsFull)");
+  }
+  if (roadStatus.status === "fulfilled" && Array.isArray(roadStatus.value)) {
+    const events = transformRoadStatus(roadStatus.value);
+    records.push(...events.map((e) => ({ topic: "city.road-status", key: e.road_id, value: e })));
+  } else if (roadStatus.status === "rejected") {
+    console.error(`[fusion] road status fetch failed: ${roadStatus.reason}`);
+  } else {
+    console.error("[fusion] road status feed malformed (non-array response)");
   }
   feeds.lineDisruptionsOk = lineDisruptions.status === "fulfilled" && Array.isArray(lineDisruptions.value);
   feeds.stationDisruptionsOk = stationDisruptions.status === "fulfilled" && Array.isArray(stationDisruptions.value);

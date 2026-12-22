@@ -32,6 +32,7 @@ import type {
   CityStationDisruption,
   CityCarPark,
   CityChargePoint,
+  CityRoadStatus,
   CityWeather,
   FleetStats,
   RailLine,
@@ -67,6 +68,8 @@ const LINE_DISRUPTIONS_TOPIC = "city.line-disruptions";
 const STATION_DISRUPTIONS_TOPIC = "city.station-disruptions";
 const CAR_PARKS_TOPIC = "city.car-parks";
 const CHARGE_POINTS_TOPIC = "city.charge-points";
+const ROAD_STATUS_TOPIC = "city.road-status";
+const AIR_RAW_TOPIC = "city.air";
 /** Buses not seen again within this window drop off the map. */
 const BUS_GPS_TTL_MS = 3 * 60_000;
 const AGENT_ACTIONS_TOPIC = "agent.actions";
@@ -100,12 +103,14 @@ function pruneAgentActions(): void {
 const cityDisruptions = new Map<string, CityDisruption>();
 let cityWeather: CityWeather | null = null;
 let cityAir: CityAir | null = null;
+let kafkaAir: CityAir | null = null;
 const cityBikes = new Map<string, CityBikeDock>();
 const cityTransit = new Map<string, CityTransitLine>();
 const cityLineDisruptions = new Map<string, CityLineDisruption>();
 const cityStationDisruptions = new Map<string, CityStationDisruption>();
 const cityCarParks = new Map<string, CityCarPark>();
 const cityChargePoints = new Map<string, CityChargePoint>();
+const cityRoadStatus = new Map<string, CityRoadStatus>();
 const cityBuses = new Map<string, CityBus>();
 const cityTrains = new Map<string, CityTrain>();
 const cityAppliances = new Map<string, CityAppliance>();
@@ -183,6 +188,9 @@ async function startConsumer(): Promise<void> {
       await consumer.subscribe({ topic: STATION_DISRUPTIONS_TOPIC, fromBeginning: true });
       await consumer.subscribe({ topic: CAR_PARKS_TOPIC, fromBeginning: true });
       await consumer.subscribe({ topic: CHARGE_POINTS_TOPIC, fromBeginning: true });
+      await consumer.subscribe({ topic: ROAD_STATUS_TOPIC, fromBeginning: true });
+      // Raw air keeps the pollutant bands. Flink and Fluss store the overall band.
+      await consumer.subscribe({ topic: AIR_RAW_TOPIC, fromBeginning: true });
       await consumer.run({
         eachMessage: async ({ topic, message }) => {
           if (!message.value) return;
@@ -245,6 +253,16 @@ async function startConsumer(): Promise<void> {
             if (topic === CHARGE_POINTS_TOPIC) {
               const point = JSON.parse(message.value.toString()) as CityChargePoint;
               if (point.charge_id) cityChargePoints.set(point.charge_id, point);
+              return;
+            }
+            if (topic === ROAD_STATUS_TOPIC) {
+              const road = JSON.parse(message.value.toString()) as CityRoadStatus;
+              if (road.road_id) cityRoadStatus.set(road.road_id, road);
+              return;
+            }
+            if (topic === AIR_RAW_TOPIC) {
+              const air = JSON.parse(message.value.toString()) as CityAir;
+              if (air.location) kafkaAir = air;
               return;
             }
             if (topic === LINE_DISRUPTIONS_TOPIC || topic === STATION_DISRUPTIONS_TOPIC) {
@@ -548,12 +566,13 @@ function snapshot(): StateSnapshot {
     freshnessSlaMs: FRESHNESS_SLA_MS,
     disruptions: [...cityDisruptions.values()].filter((d) => d.active),
     weather: cityWeather,
-    air: cityAir,
+    air: kafkaAir ?? cityAir,
     bikes: [...cityBikes.values()],
     transit: [...cityTransit.values()],
     lineDisruptions: currentGeneration(cityLineDisruptions),
     stationDisruptions: currentGeneration(cityStationDisruptions),
     carParks: currentGeneration(cityCarParks),
+    roadStatus: currentGeneration(cityRoadStatus),
     chargeAlerts: chargePoints.filter((point) => point.status !== "AVAILABLE"),
     chargeTotal: chargePoints.length,
     chargeAvailable: chargePoints.filter((point) => point.status === "AVAILABLE").length,

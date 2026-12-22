@@ -656,3 +656,9 @@ The fusion poll reads TfL line disruptions and station disruptions for tube, Ove
 **Status:** Implemented
 
 The fusion poll reads TfL `Place/Type/CarPark` and publishes the station car parks on `city.car-parks`. It also calls `Occupancy/CarPark` and joins free and occupied bays when that feed answers. The occupancy endpoint currently returns HTTP 500, so the board shows capacity and open or closed, and the park panel says the occupancy feed is unavailable. TfL retired `Occupancy/ChargeConnector`, so charge-point status comes from the Qwello open dataset, filtered to Greater London, on `city.charge-points`. That feed reports available, charging, occupied, and blocked. The map draws every car park and the charge points that are in use or blocked. A click on those markers opens the park or charge panel even when a bus or camera sits on the same pixel. The PARKS and CHARGE chips carry the counts. These feeds are not Fluss tables, so the BFF reads them from Kafka in both profiles.
+
+### 10.17 Road status and air pollutant bands
+
+**Status:** Implemented
+
+The fusion poll reads TfL `Road/all/Status` and publishes one record per watched corridor on `city.road-status`. `GET /Road` can lag that status, so the board uses the Status feed. The ROADS chip counts corridors whose severity is not Good. Opening it lists every watched road, disrupted first. The map draws the published envelope of each disrupted corridor. The same fusion poll already reads `AirQuality`. The air record now keeps NO2, ozone, PM10, PM2.5, and SO2 for today and tomorrow. The AIR chip still shows today's overall band. Opening it shows both days and the pollutant bands. Flink and Fluss keep the overall band and summary. The BFF reads the raw `city.air` record in both profiles so the pollutant bands stay on the board. Road status is not a Fluss table, so the BFF reads `city.road-status` from Kafka in both profiles.

@@ -50,6 +50,8 @@ body {
 .semantics-banner p { margin: 6px 0 0; color: var(--text-dim); }
 .road-watch { width: 100%; }
 .transit-watch { width: 100%; }
+.air-watch { width: 100%; }
+.road-status-watch { width: 100%; }
 .header .transit-toggle {
   font: inherit;
   background: none;

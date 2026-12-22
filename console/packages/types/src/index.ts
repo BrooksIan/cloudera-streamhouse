@@ -72,7 +72,31 @@ export interface CityAir {
   location: string;
   forecast_band: string | null;
   forecast_summary: string | null;
+  no2_band?: string | null;
+  o3_band?: string | null;
+  pm10_band?: string | null;
+  pm25_band?: string | null;
+  so2_band?: string | null;
+  tomorrow_band?: string | null;
+  tomorrow_summary?: string | null;
+  tomorrow_no2_band?: string | null;
+  tomorrow_o3_band?: string | null;
+  tomorrow_pm10_band?: string | null;
+  tomorrow_pm25_band?: string | null;
+  tomorrow_so2_band?: string | null;
   updated_at: string;
+}
+
+/** TfL watched-road corridor status. Envelope is [lon, lat] pairs. */
+export interface CityRoadStatus {
+  road_id: string;
+  name: string;
+  group: string | null;
+  severity: string;
+  severity_description: string | null;
+  envelope: [number, number][];
+  disrupted: boolean;
+  ingested_at: string;
 }
 
 /** Cycle-hire dock current state (live occupancy). */
@@ -235,6 +259,7 @@ export interface StateSnapshot {
   lineDisruptions: CityLineDisruption[];
   stationDisruptions: CityStationDisruption[];
   carParks: CityCarPark[];
+  roadStatus: CityRoadStatus[];
   chargeAlerts: CityChargePoint[];
   chargeTotal: number;
   chargeAvailable: number;

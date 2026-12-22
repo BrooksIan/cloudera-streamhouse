@@ -5,6 +5,7 @@ import type {
   CityBikeDock,
   CityCarPark,
   CityChargePoint,
+  CityRoadStatus,
   CityAppliance,
   CityBus,
   CityDisruption,
@@ -163,6 +164,7 @@ export function MapPanel({
   focusWorkzones,
   bikes,
   carParks,
+  roadStatus,
   chargeAlerts,
   buses,
   busRoute,
@@ -201,6 +203,7 @@ export function MapPanel({
   /** Citizen mobility: cycle-hire dock occupancy. */
   bikes?: CityBikeDock[];
   carParks?: CityCarPark[];
+  roadStatus?: CityRoadStatus[];
   chargeAlerts?: CityChargePoint[];
   /** Citizen mobility: live buses at central interchanges (pseudo-GPS). */
   buses?: CityBus[];
@@ -276,6 +279,26 @@ export function MapPanel({
           PENTAGON_COLORS.add(color);
         }
       }
+      map.addSource("road-status", { type: "geojson", data: emptyCollection() });
+      map.addLayer({
+        id: "road-status-fill",
+        type: "fill",
+        source: "road-status",
+        paint: {
+          "fill-color": ["get", "color"],
+          "fill-opacity": 0.12,
+        },
+      });
+      map.addLayer({
+        id: "road-status-outline",
+        type: "line",
+        source: "road-status",
+        paint: {
+          "line-color": ["get", "color"],
+          "line-width": 1.5,
+          "line-opacity": 0.7,
+        },
+      });
       // Rail network drawn first so every marker layer stacks above it.
       map.addSource("rail-lines", { type: "geojson", data: emptyCollection() });
       map.addLayer({
@@ -688,6 +711,32 @@ export function MapPanel({
       (source as maplibregl.GeoJSONSource).setData(bikeGeojson as never);
     }
   }, [bikeGeojson]);
+
+  const roadStatusGeojson = useMemo(
+    () => ({
+      type: "FeatureCollection" as const,
+      features: (roadStatus ?? [])
+        .filter((road) => road.disrupted && road.envelope.length >= 4)
+        .map((road) => ({
+          type: "Feature" as const,
+          geometry: { type: "Polygon" as const, coordinates: [road.envelope] },
+          properties: {
+            road_id: road.road_id,
+            color: road.severity.toLowerCase() === "serious" || road.severity.toLowerCase() === "severe"
+              ? "#e05555"
+              : "#e0a83a",
+          },
+        })),
+    }),
+    [roadStatus],
+  );
+
+  useEffect(() => {
+    const source = mapRef.current?.getSource("road-status");
+    if (source && "setData" in source) {
+      (source as maplibregl.GeoJSONSource).setData(roadStatusGeojson as never);
+    }
+  }, [roadStatusGeojson]);
 
   const carParkGeojson = useMemo(
     () => ({

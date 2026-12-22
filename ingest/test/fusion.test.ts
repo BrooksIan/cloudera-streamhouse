@@ -16,6 +16,7 @@ import {
   transformStationDisruptions,
   transformCarParks,
   transformChargePoints,
+  transformRoadStatus,
   transformWeather,
   type BusGpsEvent,
 } from "../src/fusion.js";
@@ -95,12 +96,63 @@ test("transformAir takes the current forecast band", () => {
   assert.equal(a.location, "london");
   assert.equal(a.forecast_band, "Moderate");
   assert.equal(a.forecast_summary, "Dirty air");
-  assert.deepEqual(transformAir({}), {
-    location: "london",
-    forecast_band: null,
-    forecast_summary: null,
-    updated_at: a.updated_at,
+  assert.equal(transformAir({}).forecast_band, null);
+  assert.equal(transformAir({}).forecast_summary, null);
+  assert.equal(transformAir({}).no2_band, null);
+});
+
+test("transformAir keeps pollutant bands for today and tomorrow", () => {
+  const a = transformAir({
+    currentForecast: [
+      {
+        forecastType: "Current",
+        forecastBand: "Low",
+        forecastSummary: "Today",
+        nO2Band: "Low",
+        o3Band: "Low",
+        pM10Band: "Moderate",
+        pM25Band: "Low",
+        sO2Band: "Low",
+      },
+      {
+        forecastType: "Future",
+        forecastBand: "Moderate",
+        forecastSummary: "Tomorrow",
+        nO2Band: "Moderate",
+        o3Band: "Low",
+        pM10Band: "Low",
+        pM25Band: "Low",
+        sO2Band: "Low",
+      },
+    ],
   });
+  assert.equal(a.pm10_band, "Moderate");
+  assert.equal(a.tomorrow_band, "Moderate");
+  assert.equal(a.tomorrow_no2_band, "Moderate");
+  assert.equal(a.tomorrow_summary, "Tomorrow");
+});
+
+test("transformRoadStatus marks a serious corridor and keeps its envelope", () => {
+  const roads = transformRoadStatus([
+    {
+      id: "a10",
+      displayName: "A10",
+      statusSeverity: "Serious",
+      statusSeverityDescription: "Serious",
+      envelope: "[[-0.08703,51.52719],[-0.08703,51.68256],[-0.04999,51.68256],[-0.04999,51.52719],[-0.08703,51.52719]]",
+    },
+    {
+      id: "a13",
+      displayName: "A13",
+      statusSeverity: "Good",
+      statusSeverityDescription: "No Exceptional Delays",
+      envelope: "[[-0.07,51.5],[-0.07,51.53],[0.23,51.53],[0.23,51.5],[-0.07,51.5]]",
+    },
+  ]);
+  assert.equal(roads.length, 2);
+  assert.equal(roads[0].disrupted, true);
+  assert.equal(roads[0].envelope.length, 5);
+  assert.equal(roads[1].disrupted, false);
 });
 
 test("transformBikeDocks reads occupancy from additionalProperties", () => {
