@@ -373,6 +373,7 @@ export interface BusGpsEvent {
   lon: number;
   bearing: number | null;
   time_to_station_s: number | null;
+  source: "arrivals";
   timestamp: string;
 }
 
@@ -391,7 +392,7 @@ export const BUS_STOPS: { id: string; name: string; lat: number; lon: number }[]
 const arrivalsUrl = (stopId: string) =>
   `https://api.tfl.gov.uk/StopPoint/${stopId}/Arrivals`;
 
-async function fetchBusArrivals(): Promise<TfLBusArrival[]> {
+export async function fetchBusArrivals(): Promise<TfLBusArrival[]> {
   const settled = await Promise.allSettled(
     BUS_STOPS.map((s) => fetchJson<TfLBusArrival[]>(arrivalsUrl(s.id) + tflAuthParams())),
   );
@@ -434,10 +435,32 @@ export function transformBusGps(
       lon: stop.lon,
       bearing,
       time_to_station_s: tts,
+      source: "arrivals",
       timestamp: ingestedAt.toISOString(),
     });
   }
   return [...byVehicle.values()];
+}
+
+/** Copy the soonest TfL countdown onto a GPS vehicle with the same id.
+ *  Position stays the GPS fix. Vehicles with no arrival keep a null countdown. */
+export function joinBusArrivals<T extends {
+  vehicle_id: string;
+  stop_id: string | null;
+  stop_name: string | null;
+  time_to_station_s: number | null;
+}>(vehicles: T[], arrivals: BusGpsEvent[]): T[] {
+  const byVehicle = new Map(arrivals.map((row) => [row.vehicle_id.trim().toUpperCase(), row]));
+  return vehicles.map((vehicle) => {
+    const hit = byVehicle.get(vehicle.vehicle_id.trim().toUpperCase());
+    if (!hit) return vehicle;
+    return {
+      ...vehicle,
+      stop_id: hit.stop_id,
+      stop_name: hit.stop_name,
+      time_to_station_s: hit.time_to_station_s,
+    };
+  });
 }
 
 /** One bus-GPS poll: fetch arrivals for the curated stops and produce one

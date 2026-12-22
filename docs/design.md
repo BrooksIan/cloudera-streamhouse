@@ -637,7 +637,7 @@ The camera detail panel has one read-only button, **Ask about this camera**. The
 
 **Status:** Implemented
 
-Opening a bus draws that line only. BODS `LineRef` is the operator id and does not match the TfL route, so the GPS record stores `PublishedLineName` as `line_id`. The BFF calls TfL `Line/{id}/Route/Sequence` for inbound and outbound, caches the paths, and the map paints them in the bus colour above the camera fleet and under the bus triangles. The arrival countdown stays `time_to_station_s` from the arrivals feed. A line TfL does not publish shows "no route published". Closing the panel clears the line. Other bus routes stay off the map.
+Opening a bus draws that line only. BODS `LineRef` is the operator id and does not match the TfL route, so the GPS record stores `PublishedLineName` as `line_id`. When the GPS feed is on, the same poll also reads TfL arrivals at the eight interchange stops and copies `timeToStation` onto the GPS record with the same vehicle id. The position stays the GPS fix. A bus that is not approaching one of those stops keeps an empty countdown. The BFF calls TfL `Line/{id}/Route/Sequence` for inbound and outbound, caches the paths, and the map paints them in the bus colour above the camera fleet and under the bus triangles. The arrival countdown stays `time_to_station_s` from the arrivals feed. A line TfL does not publish shows "no route published". Closing the panel clears the line. Other bus routes stay off the map.
 
 ### 10.14 Response route and camera stills
 

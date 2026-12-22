@@ -8,7 +8,7 @@
 
 import { Kafka, type Producer } from "kafkajs";
 import { transformPlaces, type TfLPlace } from "./transform.js";
-import { pollBusGps, pollFusion, pollRailGeometry, pollTrains, tflAuthParams, tombstonesFor } from "./fusion.js";
+import { fetchBusArrivals, joinBusArrivals, pollBusGps, pollFusion, pollRailGeometry, pollTrains, tflAuthParams, tombstonesFor, transformBusGps } from "./fusion.js";
 import { fetchBodsVehicles } from "./bods.js";
 import { startEmergencyFeed } from "./emergency.js";
 
@@ -196,25 +196,39 @@ export async function runLoop(): Promise<void> {
       const vehicles = await fetchBodsVehicles();
       if (!vehicles) return;
       const now = new Date().toISOString();
-      await produceRecords(
+      // GPS stays the position. The countdown is TfL timeToStation at the
+      // eight interchange stops, joined back by vehicle id.
+      let arrivals: ReturnType<typeof transformBusGps> = [];
+      try {
+        arrivals = transformBusGps(await fetchBusArrivals());
+      } catch (error) {
+        console.error(`[bus-gps] arrival join failed: ${String(error).slice(0, 160)}`);
+      }
+      const joined = joinBusArrivals(
         vehicles.map((v) => ({
+          vehicle_id: v.vehicle_id,
+          line_id: v.line_id,
+          destination: v.destination,
+          stop_id: null as string | null,
+          stop_name: null as string | null,
+          lat: v.lat,
+          lon: v.lon,
+          bearing: v.bearing,
+          time_to_station_s: null as number | null,
+          source: "bods" as const,
+          timestamp: v.recorded_at || now,
+        })),
+        arrivals,
+      );
+      await produceRecords(
+        joined.map((v) => ({
           topic: "city.bus-gps",
           key: v.vehicle_id,
-          value: {
-            vehicle_id: v.vehicle_id,
-            line_id: v.line_id,
-            destination: v.destination,
-            stop_id: null,
-            stop_name: null,
-            lat: v.lat,
-            lon: v.lon,
-            bearing: v.bearing,
-            time_to_station_s: null,
-            timestamp: v.recorded_at || now,
-          },
+          value: v,
         })),
       );
-      console.log(`[bus-gps] produced ${vehicles.length} vehicles (BODS GPS)`);
+      const withEta = joined.filter((v) => v.time_to_station_s !== null).length;
+      console.log(`[bus-gps] produced ${joined.length} vehicles (BODS GPS, ${withEta} with countdown)`);
     } catch (error) {
       console.error(`[bus-gps] BODS poll failed: ${String(error).slice(0, 160)}`);
     }

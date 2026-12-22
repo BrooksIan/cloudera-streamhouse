@@ -53,9 +53,11 @@ export function BusDetail({
       </div>
       <div className="kv" style={{ marginTop: 8 }}>
         <span className="k" style={{ fontSize: 10 }}>
-          {bus.time_to_station_s !== null
+          {bus.source === "arrivals" || (bus.source !== "bods" && bus.time_to_station_s !== null)
             ? "Position derived from TfL bus arrivals at central interchanges (not raw GPS)"
-            : "Real GPS position via the DfT Bus Open Data Service (SIRI-VM)"}{" "}
+            : bus.time_to_station_s !== null
+              ? "Real GPS position via the DfT Bus Open Data Service (SIRI-VM). Countdown is TfL time to the named stop"
+              : "Real GPS position via the DfT Bus Open Data Service (SIRI-VM)"}{" "}
           · Contains TfL Open Data
         </span>
       </div>

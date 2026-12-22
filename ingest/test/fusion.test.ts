@@ -8,6 +8,7 @@ import {
   tombstonesFor,
   transformAir,
   transformBikeDocks,
+  joinBusArrivals,
   transformBusGps,
   transformDisruptions,
   transformTransitLines,
@@ -220,6 +221,23 @@ test("transformBusGps keeps the soonest arrival per vehicle", () => {
   assert.equal(events[0].stop_id, BUS_STOPS[1].id);
   assert.equal(events[0].time_to_station_s, 30);
   assert.equal(events[0].bearing, 10);
+});
+
+test("joinBusArrivals copies the countdown and keeps the GPS fix", () => {
+  const arrivals = transformBusGps([
+    { vehicleId: "bv23zzb", naptanId: BUS_STOPS[0].id, stationName: "Waterloo Station",
+      lineId: "c10", destinationName: "Canada Water", timeToStation: 90, bearing: "90" },
+  ]);
+  const joined = joinBusArrivals([
+    { vehicle_id: "BV23ZZB", stop_id: null, stop_name: null, time_to_station_s: null,
+      lat: 51.49, lon: -0.12 },
+    { vehicle_id: "OTHER", stop_id: null, stop_name: null, time_to_station_s: null,
+      lat: 51.5, lon: -0.1 },
+  ], arrivals);
+  assert.equal(joined[0].time_to_station_s, 90);
+  assert.equal(joined[0].stop_name, "Waterloo Station");
+  assert.equal(joined[0].lat, 51.49);
+  assert.equal(joined[1].time_to_station_s, null);
 });
 
 test("pollBusGps produces to city.bus-gps and survives a failing stop", async () => {

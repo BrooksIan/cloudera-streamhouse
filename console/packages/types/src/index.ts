@@ -111,6 +111,8 @@ export interface CityBus {
   lon: number;
   bearing: number | null;
   time_to_station_s: number | null;
+  /** "bods" is a GPS fix. "arrivals" is the stop-anchored fallback. */
+  source?: "bods" | "arrivals";
   timestamp: string;
 }
 
