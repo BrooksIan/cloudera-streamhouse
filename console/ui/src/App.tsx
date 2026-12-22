@@ -6,6 +6,7 @@ import type {
   CityBus,
   CityCarPark,
   CityChargePoint,
+  CityCorridorCase,
   CityTrain,
   RailLine,
   OssieSemantics,
@@ -26,6 +27,7 @@ import { RoadWatch } from "./components/RoadWatch";
 import { TransitWatch } from "./components/TransitWatch";
 import { AirWatch } from "./components/AirWatch";
 import { RoadStatusWatch } from "./components/RoadStatusWatch";
+import { CaseInbox } from "./components/CaseInbox";
 import { askRoadWatch, fetchBusRoute, useConsoleState, type BusRoute, type RoadWatchReport } from "./api";
 import { camerasAlongPath, responsePath } from "./response";
 
@@ -55,6 +57,8 @@ export function App() {
   const [transitOpen, setTransitOpen] = useState(false);
   const [airOpen, setAirOpen] = useState(false);
   const [roadStatusOpen, setRoadStatusOpen] = useState(false);
+  const [casesOpen, setCasesOpen] = useState(false);
+  const [selectedCase, setSelectedCase] = useState<string | null>(null);
   const [roadWatchLoading, setRoadWatchLoading] = useState(false);
   const [roadWatch, setRoadWatch] = useState<RoadWatchReport | null>(null);
   const [busRoute, setBusRoute] = useState<BusRoute | null>(null);
@@ -364,6 +368,13 @@ export function App() {
           DISRUPTIONS {snapshot ? snapshot.disruptions.length : "…"}
         </span>
         <button
+          className={`context-chip transit-toggle ${casesOpen ? "active" : ""}`}
+          onClick={() => setCasesOpen((open) => !open)}
+          title="Open duty cases for watched roads that are not Good"
+        >
+          CASES {snapshot ? (snapshot.cases ?? []).length : "…"}
+        </button>
+        <button
           className={`context-chip transit-toggle ${roadStatusOpen ? "active" : ""}`}
           onClick={() => setRoadStatusOpen((open) => !open)}
           title="TfL watched-road severity for the A roads, circulars, tunnels, and central red routes"
@@ -475,6 +486,17 @@ export function App() {
       )}
       {airOpen && <AirWatch air={snapshot?.air ?? null} />}
       {roadStatusOpen && <RoadStatusWatch roads={snapshot?.roadStatus ?? []} />}
+      {casesOpen && (
+        <CaseInbox
+          cases={snapshot?.cases ?? []}
+          selectedId={selectedCase}
+          onOpen={(row: CityCorridorCase) => {
+            setSelectedCase(row.case_id);
+            setFocusPoint(null);
+          }}
+          onCamera={(cameraId) => selectFromMap(cameraId)}
+        />
+      )}
       {roadWatchOpen && (
         <RoadWatch
           loading={roadWatchLoading}
@@ -513,6 +535,9 @@ export function App() {
             bikes={snapshot?.bikes ?? []}
             carParks={snapshot?.carParks ?? []}
             roadStatus={snapshot?.roadStatus ?? []}
+            focusEnvelope={
+              (snapshot?.cases ?? []).find((row) => row.case_id === selectedCase)?.envelope ?? null
+            }
             chargeAlerts={snapshot?.chargeAlerts ?? []}
             buses={snapshot?.buses ?? []}
             busRoute={busRoute}

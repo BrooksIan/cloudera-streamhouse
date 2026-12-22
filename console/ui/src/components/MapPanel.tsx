@@ -179,6 +179,7 @@ export function MapPanel({
   onChargeSelect,
   focusDock,
   focusPoint,
+  focusEnvelope,
   onBusSelect,
   onTrainSelect,
   onApplianceSelect,
@@ -230,6 +231,8 @@ export function MapPanel({
   /** Raw coordinates from an agent event's evidence (used when the event's
    *  entity is not in the live snapshot); the map flies to and rings it. */
   focusPoint?: { lat: number; lon: number } | null;
+  /** Envelope of the open duty case. The map fits to it once per case. */
+  focusEnvelope?: [number, number][] | null;
   /** Bus dot clicked on the map. */
   onBusSelect?: (vehicleId: string) => void;
   /** Train dot clicked on the map. */
@@ -1034,6 +1037,26 @@ export function MapPanel({
       });
     }
   }, [focusPoint]);
+
+  const focusEnvelopeSigRef = useRef("");
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+    if (!focusEnvelope || focusEnvelope.length < 4) {
+      focusEnvelopeSigRef.current = "";
+      return;
+    }
+    const sig = focusEnvelope.map((pair) => pair.join(",")).join(";");
+    if (sig === focusEnvelopeSigRef.current) return;
+    focusEnvelopeSigRef.current = sig;
+    const bounds = new maplibregl.LngLatBounds();
+    for (const [lon, lat] of focusEnvelope) {
+      if (Number.isFinite(lon) && Number.isFinite(lat)) bounds.extend([lon, lat]);
+    }
+    if (!bounds.isEmpty()) {
+      map.fitBounds(bounds, { padding: 48, maxZoom: 13, duration: 600 });
+    }
+  }, [focusEnvelope]);
 
   // Fly to and mark the focused camera (agent-card click → map location).
   useEffect(() => {    const map = mapRef.current;

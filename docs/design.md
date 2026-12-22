@@ -662,3 +662,9 @@ The fusion poll reads TfL `Place/Type/CarPark` and publishes the station car par
 **Status:** Implemented
 
 The fusion poll reads TfL `Road/all/Status` and publishes one record per watched corridor on `city.road-status`. `GET /Road` can lag that status, so the board uses the Status feed. The ROADS chip counts corridors whose severity is not Good. Opening it lists every watched road, disrupted first. The map draws the published envelope of each disrupted corridor. The same fusion poll already reads `AirQuality`. The air record now keeps NO2, ozone, PM10, PM2.5, and SO2 for today and tomorrow. The AIR chip still shows today's overall band. Opening it shows both days and the pollutant bands. Flink and Fluss keep the overall band and summary. The BFF reads the raw `city.air` record in both profiles so the pollutant bands stay on the board. Road status is not a Fluss table, so the BFF reads `city.road-status` from Kafka in both profiles.
+
+### 10.18 Corridor duty cases
+
+**Status:** Implemented
+
+When a watched road leaves Good, the BFF opens one duty case for that corridor. The case joins TIMS works whose road label carries the same A-road token, such as `[A10]`. A10 does not pick up A1010 or A102. Cameras join when the JamCam name carries that A-road token. The case is blind when no joined camera is fresh. It records a fire crossing when an open incident, an assigned appliance, or that appliance’s route is within 750 m of a linked camera or worksite. The CASES chip opens the inbox. Opening a case fits the map to the corridor and lists the linked works and cameras. A camera name in the case opens the camera panel. The inbox is read-only. Writes stay on the HITL gate.

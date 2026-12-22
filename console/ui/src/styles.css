@@ -52,6 +52,19 @@ body {
 .transit-watch { width: 100%; }
 .air-watch { width: 100%; }
 .road-status-watch { width: 100%; }
+.case-inbox { width: 100%; }
+.case-list, .case-detail ul { margin: 6px 0 0; padding-left: 18px; color: var(--text-dim); }
+.case-list li, .case-detail li { margin: 0 0 4px; }
+.case-open, .case-camera {
+  font: inherit;
+  background: none;
+  border: none;
+  color: inherit;
+  cursor: pointer;
+  padding: 0;
+  text-align: left;
+}
+.case-open.active { color: var(--accent); }
 .header .transit-toggle {
   font: inherit;
   background: none;

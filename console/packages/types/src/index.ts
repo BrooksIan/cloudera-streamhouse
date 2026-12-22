@@ -87,6 +87,25 @@ export interface CityAir {
   updated_at: string;
 }
 
+/** Open duty case for a watched road that is not Good. */
+export interface CityCorridorCase {
+  case_id: string;
+  road_id: string;
+  name: string;
+  severity: string;
+  blind: boolean;
+  fire_crossing: boolean;
+  disruption_count: number;
+  closure_count: number;
+  camera_count: number;
+  fresh_camera_count: number;
+  dead_camera_count: number;
+  disruptions: { disruption_id: string; road: string | null; severity: string | null; has_closures: boolean }[];
+  cameras: { camera_id: string; common_name: string; freshness: FreshnessState }[];
+  fire_ids: string[];
+  envelope: [number, number][];
+}
+
 /** TfL watched-road corridor status. Envelope is [lon, lat] pairs. */
 export interface CityRoadStatus {
   road_id: string;
@@ -260,6 +279,7 @@ export interface StateSnapshot {
   stationDisruptions: CityStationDisruption[];
   carParks: CityCarPark[];
   roadStatus: CityRoadStatus[];
+  cases: CityCorridorCase[];
   chargeAlerts: CityChargePoint[];
   chargeTotal: number;
   chargeAvailable: number;

@@ -39,6 +39,7 @@ import type {
   StateSnapshot,
 } from "@streamhouse/types";
 import { loadOssieSummary } from "./ossie.js";
+import { corridorCases } from "./cases.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT ?? 8200);
@@ -559,12 +560,19 @@ function snapshot(): StateSnapshot {
   const now = Date.now();
   const views = [...cameras.values()].map((c) => freshnessView(c, now));
   const chargePoints = currentGeneration(cityChargePoints);
+  const disruptions = [...cityDisruptions.values()].filter((d) => d.active);
+  const roadStatus = currentGeneration(cityRoadStatus);
+  const appliances = [...cityAppliances.values()].map((appliance) => ({
+    ...appliance,
+    route: applianceRoutes.get(appliance.appliance_id) ?? appliance.route ?? null,
+  }));
+  const incidents = [...cityIncidents.values()].filter((i) => i.status === "open");
   return {
     cameras: views,
     stats: computeStats(views, now),
     serverTime: new Date(now).toISOString(),
     freshnessSlaMs: FRESHNESS_SLA_MS,
-    disruptions: [...cityDisruptions.values()].filter((d) => d.active),
+    disruptions,
     weather: cityWeather,
     air: kafkaAir ?? cityAir,
     bikes: [...cityBikes.values()],
@@ -572,17 +580,15 @@ function snapshot(): StateSnapshot {
     lineDisruptions: currentGeneration(cityLineDisruptions),
     stationDisruptions: currentGeneration(cityStationDisruptions),
     carParks: currentGeneration(cityCarParks),
-    roadStatus: currentGeneration(cityRoadStatus),
+    roadStatus,
+    cases: corridorCases(roadStatus, disruptions, views, appliances, incidents),
     chargeAlerts: chargePoints.filter((point) => point.status !== "AVAILABLE"),
     chargeTotal: chargePoints.length,
     chargeAvailable: chargePoints.filter((point) => point.status === "AVAILABLE").length,
     buses: [...cityBuses.values()],
     trains: [...cityTrains.values()],
-    appliances: [...cityAppliances.values()].map((appliance) => ({
-      ...appliance,
-      route: applianceRoutes.get(appliance.appliance_id) ?? appliance.route ?? null,
-    })),
-    incidents: [...cityIncidents.values()].filter((i) => i.status === "open"),
+    appliances,
+    incidents,
   };
 }
 
