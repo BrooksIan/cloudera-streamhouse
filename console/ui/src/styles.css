@@ -26,10 +26,21 @@ body {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 16px;
+  gap: 10px 16px;
   padding: 8px 16px;
   background: var(--panel);
   border-bottom: 1px solid var(--panel-edge);
+}
+.header-group {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.header-group-label {
+  font-size: 10px;
+  letter-spacing: 0.1em;
+  color: var(--text-dim);
 }
 .header h1 { font-size: 14px; margin: 0; font-weight: 600; letter-spacing: 0.08em; }
 .header .sla-clock { color: var(--text-dim); }
@@ -71,6 +82,7 @@ body {
   cursor: pointer;
 }
 .header .transit-toggle.active { color: var(--accent); border-color: var(--accent); }
+.header .transit-toggle.off { opacity: 0.45; }
 .transit-stations { margin-top: 8px; max-height: 220px; overflow-y: auto; }
 .transit-stations ul { margin: 6px 0 0; padding-left: 18px; color: var(--text-dim); }
 .transit-stations li { margin: 0 0 4px; }
@@ -87,8 +99,42 @@ body {
   top: 10px;
   left: 10px;
   z-index: 2;
-  max-width: min(280px, calc(100% - 20px));
+  max-width: min(320px, calc(100% - 20px));
   font-size: 11px;
+}
+.map-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 6px;
+  margin-top: 6px;
+  padding: 4px 6px;
+  background: rgba(17, 22, 29, 0.88);
+  border: 1px solid var(--panel-edge);
+  border-radius: 4px;
+  color: var(--text-dim);
+  max-width: 100%;
+  font-size: 10px;
+}
+.map-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  white-space: nowrap;
+}
+.map-hover {
+  position: absolute;
+  z-index: 3;
+  pointer-events: none;
+  padding: 4px 8px;
+  background: rgba(17, 22, 29, 0.94);
+  border: 1px solid var(--panel-edge);
+  border-radius: 3px;
+  color: var(--text);
+  font-size: 11px;
+  white-space: nowrap;
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .map-layers-bar {
   display: flex;
@@ -305,7 +351,8 @@ body {
 
 .freshness-strip {
   display: flex;
-  gap: 32px;
+  flex-wrap: wrap;
+  gap: 16px 28px;
   padding: 10px 16px;
   background: var(--panel);
   border-top: 1px solid var(--panel-edge);

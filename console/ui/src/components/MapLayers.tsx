@@ -92,6 +92,16 @@ export function MapLayers({
           ALL
         </button>
       </div>
+      {!open && (
+        <div className="map-legend" aria-label="Visible map layers">
+          {ROWS.filter((row) => layers[row.key]).map((row) => (
+            <span key={row.key} className="map-legend-item" title={row.label}>
+              <span className="map-layers-swatch" style={{ background: row.swatch }} />
+              {row.label}
+            </span>
+          ))}
+        </div>
+      )}
       {open && (
         <div className="map-layers-panel">
           {ROWS.map((row) => (

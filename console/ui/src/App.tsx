@@ -358,92 +358,108 @@ export function App() {
     <>
       <header className="header">
         <h1>STREAMHOUSE · CITY CURRENT-STATE BOARD</h1>
-        <span className="context-chip" title="Open-Meteo current conditions, fused into the streamhouse">
-          {snapshot?.weather
-            ? `${snapshot.weather.temperature_c?.toFixed(1) ?? "–"}°C · ${snapshot.weather.precipitation_mm?.toFixed(1) ?? "0"} mm/h · ${Math.round(snapshot.weather.wind_kph ?? 0)} km/h`
-            : "weather …"}
-        </span>
-        <button
-          className={`context-chip transit-toggle ${drawer === "air" ? "active" : ""}`}
-          onClick={() => toggleDrawer("air")}
-          title="Today and tomorrow pollutant bands from the TfL air-quality forecast"
-        >
-          AIR {snapshot?.air?.forecast_band?.toUpperCase() ?? "…"}
-        </button>
-        <span className="context-chip" title="Active TfL road disruptions in the current-state store">
-          DISRUPTIONS {snapshot ? snapshot.disruptions.length : "…"}
-        </span>
-        <button
-          className={`context-chip transit-toggle ${drawer === "cases" ? "active" : ""}`}
-          onClick={() => toggleDrawer("cases")}
-          title="Open duty cases for watched roads that are not Good"
-        >
-          CASES {snapshot ? (snapshot.cases ?? []).length : "…"}
-        </button>
-        <button
-          className={`context-chip transit-toggle ${drawer === "roads" ? "active" : ""}`}
-          onClick={() => toggleDrawer("roads")}
-          title="TfL watched-road severity for the A roads, circulars, tunnels, and central red routes"
-        >
-          ROADS{" "}
-          {snapshot
-            ? `${(snapshot.roadStatus ?? []).filter((road) => road.disrupted).length} DISRUPTED / ${(snapshot.roadStatus ?? []).length}`
-            : "…"}
-        </button>
-        <button
-          className={`context-chip transit-toggle ${drawer === "transit" ? "active" : ""}`}
-          onClick={() => toggleDrawer("transit")}
-          title="Line status, line notices, and station closures"
-        >
-          TRANSIT{" "}
-          {snapshot
-            ? snapshot.transit.filter((l) => l.disrupted).length > 0
-              ? `${snapshot.transit.filter((l) => l.disrupted).length} DISRUPTED`
-              : "OK"
-            : "…"}
-          {snapshot && (snapshot.stationDisruptions?.length ?? 0) > 0
-            ? ` · ${snapshot.stationDisruptions.length} STATIONS`
-            : ""}
-        </button>
-        <span
-          className="context-chip"
-          title="Cycle-hire docks with no bikes (red) or no free docks (red), amber = near extremes"
-        >
-          DOCKS{" "}
-          {snapshot
-            ? `${snapshot.bikes.filter((b) => b.bikes !== null && (b.bikes === 0 || b.empty_docks === 0)).length} EXTREME / ${snapshot.bikes.length}`
-            : "…"}
-        </span>
-        <span
-          className="context-chip"
-          title="TfL station car parks. Live bay occupancy is shown when the occupancy feed answers."
-        >
-          PARKS{" "}
-          {snapshot
-            ? `${(snapshot.carParks ?? []).filter((park) => !park.open).length} CLOSED / ${(snapshot.carParks ?? []).length}`
-            : "…"}
-        </span>
-        <span
-          className="context-chip"
-          title="London charge points from the Qwello open feed. In-use and blocked sites are drawn on the map."
-        >
-          CHARGE{" "}
-          {snapshot
-            ? `${snapshot.chargeAlerts?.length ?? 0} BUSY / ${snapshot.chargeTotal ?? 0}`
-            : "…"}
-        </span>
-        <span
-          className="context-chip"
-          title="Live buses tracked at central interchange stops (TfL arrivals-derived positions)"
-        >
-          BUSES {snapshot ? snapshot.buses.length : "…"}
-        </span>
-        <span
-          className="context-chip"
-          title="Live trains tracked at rail interchange stations (TfL arrivals-derived positions)"
-        >
-          TRAINS {snapshot ? snapshot.trains.length : "…"}
-        </span>
+        <div className="header-group">
+          <span className="header-group-label">DUTY</span>
+          <button
+            className={`context-chip transit-toggle ${drawer === "cases" ? "active" : ""}`}
+            onClick={() => toggleDrawer("cases")}
+            title="Open duty cases for watched roads that are not Good"
+          >
+            CASES {snapshot ? (snapshot.cases ?? []).length : "…"}
+          </button>
+          <button
+            className={`context-chip transit-toggle ${drawer === "roads" ? "active" : ""}`}
+            onClick={() => toggleDrawer("roads")}
+            title="TfL watched-road severity for the A roads, circulars, tunnels, and central red routes"
+          >
+            ROADS{" "}
+            {snapshot
+              ? `${(snapshot.roadStatus ?? []).filter((road) => road.disrupted).length} DISRUPTED / ${(snapshot.roadStatus ?? []).length}`
+              : "…"}
+          </button>
+          <button
+            className={`context-chip transit-toggle ${mapLayers.disruptions ? "" : "off"}`}
+            onClick={() => updateMapLayers({ ...mapLayers, disruptions: !mapLayers.disruptions })}
+            title="Show or hide road works on the map"
+          >
+            DISRUPTIONS {snapshot ? snapshot.disruptions.length : "…"}
+          </button>
+          <button
+            className={`context-chip transit-toggle ${drawer === "transit" ? "active" : ""}`}
+            onClick={() => toggleDrawer("transit")}
+            title="Rail delays, disrupted bus routes, and station notices"
+          >
+            TRANSIT{" "}
+            {snapshot
+              ? `${snapshot.transit.filter((line) => line.disrupted && line.mode !== "bus").length} RAIL · ${snapshot.transit.filter((line) => line.disrupted && line.mode === "bus").length} BUS`
+              : "…"}
+            {snapshot && (snapshot.stationDisruptions?.length ?? 0) > 0
+              ? ` · ${snapshot.stationDisruptions.length} STATIONS`
+              : ""}
+          </button>
+        </div>
+        <div className="header-group">
+          <span className="header-group-label">MOBILITY</span>
+          <button
+            className={`context-chip transit-toggle ${mapLayers.bikes ? "" : "off"}`}
+            onClick={() => updateMapLayers({ ...mapLayers, bikes: !mapLayers.bikes })}
+            title="Show or hide cycle-hire docks on the map"
+          >
+            DOCKS{" "}
+            {snapshot
+              ? `${snapshot.bikes.filter((b) => b.bikes !== null && (b.bikes === 0 || b.empty_docks === 0)).length} EXTREME / ${snapshot.bikes.length}`
+              : "…"}
+          </button>
+          <button
+            className={`context-chip transit-toggle ${mapLayers.carParks ? "" : "off"}`}
+            onClick={() => updateMapLayers({ ...mapLayers, carParks: !mapLayers.carParks })}
+            title="Show or hide station car parks on the map"
+          >
+            PARKS{" "}
+            {snapshot
+              ? `${(snapshot.carParks ?? []).filter((park) => !park.open).length} CLOSED / ${(snapshot.carParks ?? []).length}`
+              : "…"}
+          </button>
+          <button
+            className={`context-chip transit-toggle ${mapLayers.charge ? "" : "off"}`}
+            onClick={() => updateMapLayers({ ...mapLayers, charge: !mapLayers.charge })}
+            title="Show or hide busy and blocked charge points on the map"
+          >
+            CHARGE{" "}
+            {snapshot
+              ? `${snapshot.chargeAlerts?.length ?? 0} BUSY / ${snapshot.chargeTotal ?? 0}`
+              : "…"}
+          </button>
+          <button
+            className={`context-chip transit-toggle ${mapLayers.buses ? "" : "off"}`}
+            onClick={() => updateMapLayers({ ...mapLayers, buses: !mapLayers.buses })}
+            title="Show or hide live buses on the map"
+          >
+            BUSES {snapshot ? snapshot.buses.length : "…"}
+          </button>
+          <button
+            className={`context-chip transit-toggle ${mapLayers.trains ? "" : "off"}`}
+            onClick={() => updateMapLayers({ ...mapLayers, trains: !mapLayers.trains })}
+            title="Show or hide live trains on the map"
+          >
+            TRAINS {snapshot ? snapshot.trains.length : "…"}
+          </button>
+        </div>
+        <div className="header-group">
+          <span className="header-group-label">AIR</span>
+          <span className="context-chip" title="Open-Meteo current conditions, fused into the streamhouse">
+            {snapshot?.weather
+              ? `${snapshot.weather.temperature_c?.toFixed(1) ?? "–"}°C · ${snapshot.weather.precipitation_mm?.toFixed(1) ?? "0"} mm/h · ${Math.round(snapshot.weather.wind_kph ?? 0)} km/h`
+              : "weather …"}
+          </span>
+          <button
+            className={`context-chip transit-toggle ${drawer === "air" ? "active" : ""}`}
+            onClick={() => toggleDrawer("air")}
+            title="Today and tomorrow pollutant bands from the TfL air-quality forecast"
+          >
+            AIR {snapshot?.air?.forecast_band?.toUpperCase() ?? "…"}
+          </button>
+        </div>
         <button
           className={`sla-clock semantics-toggle ${drawer === "semantics" ? "active" : ""}`}
           onClick={() => toggleDrawer("semantics")}
@@ -683,7 +699,12 @@ export function App() {
         )}
       </div>
       <footer className="freshness-strip">
-        <FreshnessStrip stats={snapshot?.stats ?? null} />
+        <FreshnessStrip
+          stats={snapshot?.stats ?? null}
+          cases={(snapshot?.cases ?? []).length}
+          disruptedRoads={(snapshot?.roadStatus ?? []).filter((road) => road.disrupted).length}
+          pending={pendingCameraIds.length}
+        />
       </footer>
     </>
   );

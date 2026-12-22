@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import maplibregl, { type Map as MapLibreMap } from "maplibre-gl";
 import type {
   CameraView,
@@ -159,6 +159,25 @@ function coordinateRing(lon: number, lat: number, points = 20): number[][][] {
 const LONDON_STYLE = "https://tiles.openfreemap.org/styles/liberty";
 const LONDON_CENTER: [number, number] = [-0.105, 51.507];
 const LONDON_ZOOM = 10.2;
+const CLUSTER_MAX_ZOOM = 13;
+const CLUSTER_RADIUS = 48;
+const HOVER_LAYERS = [
+  "camera-dots",
+  "camera-clusters",
+  "camera-cluster-count",
+  "bike-dock-squares",
+  "bike-dock-clusters",
+  "bike-dock-cluster-count",
+  "car-park-squares",
+  "charge-fault-dots",
+  "bus-arrows",
+  "bus-clusters",
+  "bus-cluster-count",
+  "train-dots",
+  "appliance-arrows",
+  "incident-rings",
+  "disruption-marks",
+];
 
 export function MapPanel({
   cameras,
@@ -275,6 +294,7 @@ export function MapPanel({
   const lastFocusSigRef = useRef("");
   const layersRef = useRef(layers);
   layersRef.current = layers;
+  const [hover, setHover] = useState<{ x: number; y: number; label: string } | null>(null);
 
   useEffect(() => {
     if (!container.current || mapRef.current) return;
@@ -347,11 +367,19 @@ export function MapPanel({
           "line-opacity": 0.95,
         },
       });
-      map.addSource("cameras", { type: "geojson", data: emptyCollection() });
+      map.addSource("cameras", {
+        type: "geojson",
+        data: emptyCollection(),
+        cluster: true,
+        clusterRadius: CLUSTER_RADIUS,
+        clusterMaxZoom: CLUSTER_MAX_ZOOM,
+      });
+      addClusterLayers(map, "cameras", "camera-clusters", "camera-cluster-count", "#e05555");
       map.addLayer({
         id: "camera-dots",
         type: "symbol",
         source: "cameras",
+        filter: ["!", ["has", "point_count"]],
         layout: {
           "icon-image": ["concat", "camera-pentagon-", ["get", "color"]],
           "icon-allow-overlap": true,
@@ -433,10 +461,19 @@ export function MapPanel({
       // Citizen mobility: cycle-hire docks as occupancy-colored squares
       // (squares read as "docking stations", distinct from camera dots).
       map.addSource("bike-docks", { type: "geojson", data: emptyCollection() });
+      map.addSource("bike-dock-points", {
+        type: "geojson",
+        data: emptyCollection(),
+        cluster: true,
+        clusterRadius: CLUSTER_RADIUS,
+        clusterMaxZoom: CLUSTER_MAX_ZOOM,
+      });
+      addClusterLayers(map, "bike-dock-points", "bike-dock-clusters", "bike-dock-cluster-count", "#4da3ff");
       map.addLayer({
         id: "bike-dock-squares",
         type: "fill",
         source: "bike-docks",
+        minzoom: CLUSTER_MAX_ZOOM + 0.1,
         paint: {
           "fill-color": ["get", "color"],
           "fill-opacity": 0.75,
@@ -446,6 +483,7 @@ export function MapPanel({
         id: "bike-dock-outline",
         type: "line",
         source: "bike-docks",
+        minzoom: CLUSTER_MAX_ZOOM + 0.1,
         paint: {
           "line-color": "#0b0f14",
           "line-width": 1,
@@ -491,6 +529,8 @@ export function MapPanel({
         const id = event.features?.[0]?.properties?.dock_id;
         if (typeof id === "string") onDockSelectRef.current?.(id);
       });
+      bindClusterZoom(map, "camera-clusters", "cameras");
+      bindClusterZoom(map, "bike-dock-clusters", "bike-dock-points");
       map.addSource("car-parks", { type: "geojson", data: emptyCollection() });
       map.addLayer({
         id: "car-park-squares",
@@ -527,11 +567,19 @@ export function MapPanel({
       // ~1000 GPS-positioned vehicles the line-number labels were noise,
       // so direction now carries the information.
       map.addImage("bus-triangle", busTriangleIcon());
-      map.addSource("bus-gps", { type: "geojson", data: emptyCollection() });
+      map.addSource("bus-gps", {
+        type: "geojson",
+        data: emptyCollection(),
+        cluster: true,
+        clusterRadius: CLUSTER_RADIUS,
+        clusterMaxZoom: CLUSTER_MAX_ZOOM,
+      });
+      addClusterLayers(map, "bus-gps", "bus-clusters", "bus-cluster-count", "#b07cff");
       map.addLayer({
         id: "bus-arrows",
         type: "symbol",
         source: "bus-gps",
+        filter: ["!", ["has", "point_count"]],
         layout: {
           "icon-image": "bus-triangle",
           "icon-size": 0.85,
@@ -541,6 +589,7 @@ export function MapPanel({
           "icon-ignore-placement": true,
         },
       });
+      bindClusterZoom(map, "bus-clusters", "bus-gps");
       // Above the camera fleet, under the bus triangles, so the open
       // route stays readable once the map fits the whole line.
       map.moveLayer("bus-route-path", "bus-arrows");
@@ -607,6 +656,34 @@ export function MapPanel({
         const id = event.features?.[0]?.properties?.incident_id;
         if (typeof id === "string") onIncidentSelectRef.current?.(id);
       });
+      map.on("mousemove", (event) => {
+        const layers = HOVER_LAYERS.filter((id) => {
+          if (!map.getLayer(id)) return false;
+          return map.getLayoutProperty(id, "visibility") !== "none";
+        });
+        if (layers.length === 0) {
+          setHover(null);
+          map.getCanvas().style.cursor = "";
+          return;
+        }
+        const features = map.queryRenderedFeatures(event.point, { layers });
+        const feature = features[0];
+        const label = feature ? hoverLabel((feature.properties ?? {}) as Record<string, unknown>, feature.layer.id) : "";
+        if (!label) {
+          setHover(null);
+          map.getCanvas().style.cursor = "";
+          return;
+        }
+        map.getCanvas().style.cursor = "pointer";
+        setHover({ x: event.point.x + 12, y: event.point.y + 12, label });
+      });
+      const clearHover = () => {
+        setHover(null);
+        map.getCanvas().style.cursor = "";
+      };
+      map.on("mouseout", clearHover);
+      const canvas = map.getCanvas();
+      canvas.addEventListener("mouseleave", clearHover);
       // Drive the pulses by animating ring radii; paint-property updates
       // are cheap and independent of React re-renders.
       const animate = (time: number) => {
@@ -649,7 +726,11 @@ export function MapPanel({
         .map((c) => ({
           type: "Feature" as const,
           geometry: { type: "Point" as const, coordinates: [c.lon!, c.lat!] },
-          properties: { camera_id: c.camera_id, color: STATE_COLOR[c.freshness] },
+          properties: {
+            camera_id: c.camera_id,
+            name: c.common_name,
+            color: STATE_COLOR[c.freshness],
+          },
         })),
     }),
     [cameras, layers],
@@ -699,6 +780,7 @@ export function MapPanel({
           geometry: { type: "Point" as const, coordinates: [d.lon!, d.lat!] },
           properties: {
             disruption_id: d.disruption_id,
+            name: d.road ?? d.disruption_id,
             color: SEVERITY_COLOR[d.severity ?? ""] ?? "#e0a83a",
           },
         })),
@@ -724,7 +806,7 @@ export function MapPanel({
             type: "Polygon" as const,
             coordinates: dockSquare(d.lon!, d.lat!),
           },
-          properties: { dock_id: d.dock_id, color: dockColor(d) },
+          properties: { dock_id: d.dock_id, name: d.common_name, color: dockColor(d) },
         })),
     }),
     [bikes],
@@ -736,6 +818,27 @@ export function MapPanel({
       (source as maplibregl.GeoJSONSource).setData(bikeGeojson as never);
     }
   }, [bikeGeojson]);
+
+  const bikePointGeojson = useMemo(
+    () => ({
+      type: "FeatureCollection" as const,
+      features: (bikes ?? [])
+        .filter((d) => d.lat !== null && d.lon !== null)
+        .map((d) => ({
+          type: "Feature" as const,
+          geometry: { type: "Point" as const, coordinates: [d.lon!, d.lat!] },
+          properties: { dock_id: d.dock_id, name: d.common_name, color: dockColor(d) },
+        })),
+    }),
+    [bikes],
+  );
+
+  useEffect(() => {
+    const source = mapRef.current?.getSource("bike-dock-points");
+    if (source && "setData" in source) {
+      (source as maplibregl.GeoJSONSource).setData(bikePointGeojson as never);
+    }
+  }, [bikePointGeojson]);
 
   const roadStatusGeojson = useMemo(
     () => ({
@@ -776,6 +879,7 @@ export function MapPanel({
           },
           properties: {
             car_park_id: park.car_park_id,
+            name: park.name,
             color: park.open ? "#c9a227" : "#e05555",
           },
         })),
@@ -798,6 +902,7 @@ export function MapPanel({
         geometry: { type: "Point" as const, coordinates: [point.lon, point.lat] },
         properties: {
           charge_id: point.charge_id,
+          name: point.name,
           color: point.status === "BLOCKED" ? "#e05555" : "#e0a83a",
         },
       })),
@@ -818,7 +923,7 @@ export function MapPanel({
       features: (buses ?? []).map((b) => ({
         type: "Feature" as const,
         geometry: { type: "Point" as const, coordinates: [b.lon, b.lat] },
-        properties: { vehicle_id: b.vehicle_id, line: b.line_id },
+        properties: { vehicle_id: b.vehicle_id, line: b.line_id, name: `Bus ${b.line_id}` },
       })),
     }),
     [buses],
@@ -932,6 +1037,7 @@ export function MapPanel({
         geometry: { type: "Point" as const, coordinates: [t.lon, t.lat] },
         properties: {
           train_id: t.train_id,
+          name: `${t.line_id} · ${t.station_name}`,
           color: railLineColor(railLines ?? [], t.line_id),
         },
       })),
@@ -978,7 +1084,7 @@ export function MapPanel({
         .map((i) => ({
           type: "Feature" as const,
           geometry: { type: "Point" as const, coordinates: [i.lon, i.lat] },
-          properties: { incident_id: i.incident_id, type: i.type },
+          properties: { incident_id: i.incident_id, type: i.type, name: i.address || i.type },
         })),
     }),
     [incidents],
@@ -1144,7 +1250,89 @@ export function MapPanel({
     }
   }, [focusCamera, focusFault, focusWorkzones]);
 
-  return <div ref={container} className="maplibregl-map" aria-label="Camera current-state map" />;
+  return (
+    <>
+      <div ref={container} className="maplibregl-map" aria-label="Camera current-state map" />
+      {hover ? (
+        <div className="map-hover" style={{ left: hover.x, top: hover.y }}>
+          {hover.label}
+        </div>
+      ) : null}
+    </>
+  );
+}
+
+function addClusterLayers(
+  map: MapLibreMap,
+  source: string,
+  clusterId: string,
+  countId: string,
+  color: string,
+) {
+  map.addLayer({
+    id: clusterId,
+    type: "circle",
+    source,
+    filter: ["has", "point_count"],
+    maxzoom: CLUSTER_MAX_ZOOM + 0.1,
+    paint: {
+      "circle-color": color,
+      "circle-radius": ["step", ["get", "point_count"], 14, 25, 18, 80, 24],
+      "circle-opacity": 0.82,
+      "circle-stroke-width": 1.5,
+      "circle-stroke-color": "#0b0f14",
+    },
+  });
+  map.addLayer({
+    id: countId,
+    type: "symbol",
+    source,
+    filter: ["has", "point_count"],
+    maxzoom: CLUSTER_MAX_ZOOM + 0.1,
+    layout: {
+      "text-field": ["get", "point_count_abbreviated"],
+      "text-font": ["Noto Sans Regular"],
+      "text-size": 11,
+    },
+    paint: {
+      "text-color": "#ffffff",
+      "text-halo-color": "#0b0f14",
+      "text-halo-width": 1,
+    },
+  });
+}
+
+function bindClusterZoom(map: MapLibreMap, layerId: string, sourceId: string) {
+  map.on("click", layerId, (event) => {
+    const feature = event.features?.[0];
+    const clusterId = feature?.properties?.cluster_id;
+    const source = map.getSource(sourceId);
+    if (!feature || feature.geometry.type !== "Point" || typeof clusterId !== "number") return;
+    if (!source || !("getClusterExpansionZoom" in source)) return;
+    const center = feature.geometry.coordinates as [number, number];
+    void (source as maplibregl.GeoJSONSource).getClusterExpansionZoom(clusterId).then((zoom) => {
+      map.easeTo({
+        center,
+        zoom,
+      });
+    });
+  });
+}
+
+function hoverLabel(properties: Record<string, unknown>, layerId: string): string {
+  if (typeof properties.point_count === "number") {
+    if (layerId.startsWith("camera")) return `${properties.point_count} cameras`;
+    if (layerId.startsWith("bus")) return `${properties.point_count} buses`;
+    if (layerId.startsWith("bike")) return `${properties.point_count} docks`;
+    return `${properties.point_count} sites`;
+  }
+  if (typeof properties.name === "string" && properties.name) return properties.name;
+  if (typeof properties.common_name === "string" && properties.common_name) return properties.common_name;
+  if (typeof properties.call_sign === "string" && properties.call_sign) return properties.call_sign;
+  if (typeof properties.disruption_id === "string") return properties.disruption_id;
+  if (typeof properties.incident_id === "string") return properties.incident_id;
+  if (typeof properties.train_id === "string") return properties.train_id;
+  return "";
 }
 
 function applyLayerVisibility(map: MapLibreMap, layers: MapLayerState) {

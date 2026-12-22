@@ -89,14 +89,14 @@ export const MOBILITY_LAYERS: MapLayerState = {
 };
 
 export const LAYER_MAP_IDS: Record<Exclude<keyof MapLayerState, "cameraFreshness">, string[]> = {
-  cameras: ["camera-dots"],
+  cameras: ["camera-dots", "camera-clusters", "camera-cluster-count"],
   pending: ["camera-pending"],
   disruptions: ["disruption-marks"],
   roadStatus: ["road-status-fill", "road-status-outline"],
-  bikes: ["bike-dock-squares", "bike-dock-outline"],
+  bikes: ["bike-dock-squares", "bike-dock-outline", "bike-dock-clusters", "bike-dock-cluster-count"],
   carParks: ["car-park-squares"],
   charge: ["charge-fault-dots"],
-  buses: ["bus-arrows"],
+  buses: ["bus-arrows", "bus-clusters", "bus-cluster-count"],
   busRoute: ["bus-route-path"],
   rail: ["rail-line-paths"],
   trains: ["train-dots"],

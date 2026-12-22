@@ -676,3 +676,11 @@ When a watched road leaves Good, the BFF opens one duty case for that corridor. 
 The map carries a LAYERS control. Each city feature can be turned off: cameras, pending rings, road works, disrupted-road envelopes, bike docks, car parks, charge points, buses, the open bus route, rail lines, trains, fire appliances, open incidents, and the open response route. A hidden layer leaves the map and stops taking clicks. Focus rings and the open case envelope stay visible. Camera state can be limited to fresh, stale, or dead. DUTY shows stale and dead cameras, pending rings, works, road envelopes, appliances, and incidents. MOBILITY shows docks, parks, charge points, buses, rail, and trains. ALL restores every layer. The last choice is kept in the browser.
 
 AIR, CASES, ROADS, TRANSIT, ROAD WATCH, HISTORY, and the Ossie SLA note open in a side drawer in place of the agent feed. The map stays on screen while a watch is open. Closing the drawer returns the feed. One watch is open at a time.
+
+### 10.20 Header chips, clusters, and hover names
+
+**Status:** Implemented
+
+The header groups chips as DUTY, MOBILITY, and AIR. CASES, ROADS, TRANSIT, and AIR still open the watch drawer. DISRUPTIONS, DOCKS, PARKS, CHARGE, BUSES, and TRAINS toggle the matching map layer. A chip for a hidden layer is dimmed. TRANSIT counts disrupted rail lines and disrupted bus routes separately, then station notices. The freshness strip adds open cases, disrupted watched roads, and pending HITL rings.
+
+At city zoom, cameras, buses, and bike docks cluster. Clicking a cluster zooms in until the individual markers appear. Dock squares draw after the cluster zoom. A compact legend under LAYERS lists the layers that are currently on. Hovering a marker shows its name, or the cluster count.
