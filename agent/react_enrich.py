@@ -3,7 +3,7 @@
 The detector still classifies and throttles. When the Agents runtime is on,
 camera, dock, route, corridor, and replay tickets enter a built-in ReActAgent
 whose tools are Fluss point lookups, Iceberg history lookups, the TfL Journey
-Planner, and the read-only city MCP toolkit. Arrival records stay
+Planner, JamCam vision labels, and the read-only city MCP toolkit. Arrival records stay
 informational and skip the join. A timer falls back to the detector text if
 the ReAct turn does not return.
 """
@@ -33,8 +33,10 @@ DOMAIN_REACT_TOOLS = [
 ]
 HISTORY_REACT_TOOLS = ["lookup_camera_history", "lookup_corridor_history"]
 JOURNEY_REACT_TOOLS = ["lookup_journey"]
+VISION_REACT_TOOLS = ["lookup_vision"]
 FLUSS_REACT_TOOLS = (
-    CAMERA_REACT_TOOLS + DOMAIN_REACT_TOOLS + HISTORY_REACT_TOOLS + JOURNEY_REACT_TOOLS
+    CAMERA_REACT_TOOLS + DOMAIN_REACT_TOOLS + HISTORY_REACT_TOOLS
+    + JOURNEY_REACT_TOOLS + VISION_REACT_TOOLS
 )
 CAMERA_REACT_ALL_TOOLS = mcp_tools.react_tool_names(
     CAMERA_REACT_TOOLS + ["lookup_camera_history"]
@@ -116,7 +118,7 @@ def tools_for_kind(kind: str | None) -> list[str]:
     if name in ("corridor-blocked", "corridor-degraded"):
         return [
             "lookup_appliance", "lookup_incident", "lookup_disruption",
-            "lookup_weather", "lookup_corridor_history",
+            "lookup_weather", "lookup_corridor_history", "lookup_vision",
         ]
     if name == "replay-freshness":
         return ["lookup_camera", "lookup_camera_history", "lookup_weather"]
@@ -259,8 +261,10 @@ def build_react_agent():
                     "For corridor-blocked or "
                     "corridor-degraded: call lookup_appliance with appliance_id, "
                     "lookup_incident with incident_id, lookup_disruption when "
-                    "disruption_id is set, lookup_weather, and "
-                    "lookup_corridor_history with appliance_id. Do not approve "
+                    "disruption_id is set, lookup_weather, "
+                    "lookup_corridor_history with appliance_id, and "
+                    "lookup_vision with appliance_id so the draft can cite a "
+                    "JamCam still label and capture age. Do not approve "
                     "or reject any action. Copy action_id into the answer. "
                     "Reply with JSON only: "
                     '{"action_id":"...","recommendation":"...","tools":["lookup_camera"]}. '
@@ -342,6 +346,7 @@ def register_react_resources(agents_env) -> None:
     import fluss_tools
     import history_tools
     import journey_tools
+    import vision_tools
 
     agents_env.get_config().set(AgentExecutionOptions.NUM_ASYNC_THREADS, 4)
     configure_action_state_store(agents_env)
@@ -389,6 +394,10 @@ def register_react_resources(agents_env) -> None:
         "lookup_journey",
         ResourceType.TOOL,
         Tool.from_callable(journey_tools.lookup_journey),
+    ).add_resource(
+        "lookup_vision",
+        ResourceType.TOOL,
+        Tool.from_callable(vision_tools.lookup_vision),
     ).add_resource(
         "city_mcp",
         ResourceType.MCP_SERVER,

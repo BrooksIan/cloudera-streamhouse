@@ -240,6 +240,30 @@ print(a["action_id"]+" "+a["kind"]+" "+a["status"])')
   corridor_status=$(echo "$corridor_json" | awk '{print $3}')
   step "agent raised a corridor verdict ($corridor_id $corridor_kind $corridor_status)"
 
+  if [ "${VISION_CORRIDOR:-1}" != "0" ]; then
+    vision_ok=0
+    for _ in $(seq 1 24); do
+      if curl -sf http://localhost:8200/api/agent-events | CORRIDOR_ID="$corridor_id" python3 -c '
+import json,sys,os
+want=os.environ["CORRIDOR_ID"]
+for action in json.load(sys.stdin).get("actions") or []:
+    if action.get("action_id") != want:
+        continue
+    evidence=action.get("evidence") or "{}"
+    payload=json.loads(evidence) if isinstance(evidence,str) else evidence
+    vision=(payload or {}).get("vision") or {}
+    raise SystemExit(0 if vision.get("label") and vision.get("capture_age_ms") is not None else 1)
+raise SystemExit(1)
+'; then
+        vision_ok=1
+        break
+      fi
+      sleep 5
+    done
+    [ "$vision_ok" = "1" ] || { echo "FAIL: corridor event carried no vision label and capture age"; exit 1; }
+    step "corridor event carries a vision label and capture age"
+  fi
+
   if [ "$corridor_status" = "PENDING_APPROVAL" ]; then
     curl -sf -X POST "http://localhost:8200/api/agent-actions/$corridor_id/decision" \
       -H 'Content-Type: application/json' \

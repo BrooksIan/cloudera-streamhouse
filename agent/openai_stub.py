@@ -27,11 +27,11 @@ KIND_TOOL_ORDER = {
     "route-advisory": ("lookup_transit", "lookup_journey", "lookup_weather"),
     "corridor-blocked": (
         "lookup_appliance", "lookup_incident", "lookup_disruption",
-        "lookup_weather", "lookup_corridor_history",
+        "lookup_weather", "lookup_corridor_history", "lookup_vision",
     ),
     "corridor-degraded": (
         "lookup_appliance", "lookup_incident", "lookup_disruption",
-        "lookup_weather", "lookup_corridor_history",
+        "lookup_weather", "lookup_corridor_history", "lookup_vision",
     ),
     "replay-freshness": (
         "lookup_camera", "lookup_camera_history", "lookup_weather",
@@ -181,6 +181,8 @@ def _next_tool(messages: list[dict], available: list[str]) -> str | None:
             continue
         if name == "lookup_corridor_history" and not appliance_id:
             continue
+        if name == "lookup_vision" and not appliance_id and not _camera_id(messages).startswith("JamCams_"):
+            continue
         return name
     if not called and available:
         return available[0]
@@ -217,6 +219,12 @@ def _tool_args(name: str, messages: list[dict]) -> dict:
         return {"camera_id": _camera_id(messages)}
     if name == "lookup_corridor_history":
         return {"appliance_id": _appliance_id(messages)}
+    if name == "lookup_vision":
+        camera_id = _camera_id(messages)
+        return {
+            "camera_id": camera_id if str(camera_id).startswith("JamCams_") else "",
+            "appliance_id": _appliance_id(messages) or "",
+        }
     if name == "city_camera_history":
         return {"camera_id": _camera_id(messages)}
     if name == "agent_audit_tail":
@@ -278,6 +286,18 @@ def plan(body: dict) -> dict:
                 and data.get("planner")
             ):
                 recommendation = str(data["recommendation"])
+                break
+            if (
+                isinstance(data, dict)
+                and data.get("label") in ("clear", "queued", "blocked", "unreadable")
+                and data.get("capture_age_ms") is not None
+                and str(data["label"]) not in recommendation
+            ):
+                age_s = int(data["capture_age_ms"]) // 1000
+                recommendation = (
+                    f"{recommendation} Vision {data['label']} "
+                    f"({age_s}s old)."
+                )
                 break
         used = _called_tools(messages) or (
             [_tool_order(messages)[0]] if lookups else []

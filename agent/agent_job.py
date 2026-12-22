@@ -50,6 +50,7 @@ import journey
 import mistral
 import ossie
 import react_enrich
+import vision
 
 KAFKA = "kafka:9092"
 FLUSS_SINK = os.environ.get("FLUSS_SINK", "") == "1"
@@ -408,6 +409,16 @@ class EmergencyDetector(KeyedBroadcastProcessFunction):
             "disruption_lat": (disruption or {}).get("lat"),
             "disruption_lon": (disruption or {}).get("lon"),
         }
+        if react_enrich.agents_enabled():
+            try:
+                ev = vision.attach_corridor_vision(ev)
+            except Exception:  # noqa: BLE001 - vision must not drop the ticket
+                ev = dict(ev)
+                ev["vision"] = {
+                    "label": "unreadable",
+                    "caption": "vision spike failed",
+                    "confidence": 0.0,
+                }
         action = detector.make_action(
             value[0], appliance.get("call_sign") or value[0], verdict, ev,
             datetime.now(timezone.utc).isoformat(timespec="milliseconds"),

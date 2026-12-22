@@ -139,6 +139,9 @@ services:
       HISTORY_QUERY_URL: "${HISTORY_QUERY_URL:-http://iceberg-query:8091}"
       ACTION_STATE_STORE_BACKEND: "${ACTION_STATE_STORE_BACKEND:-kafka}"
       KAFKA_ACTION_STATE_TOPIC: "${KAFKA_ACTION_STATE_TOPIC:-streamhouse-agent-action-state}"
+      VISION_CORRIDOR: "${VISION_CORRIDOR:-1}"
+      VISION_MODEL: "${VISION_MODEL:-}"
+      VISION_STATE_URL: "${VISION_STATE_URL:-http://bff:8200/api/state}"
     volumes:
       - flink-lib:/opt/flink/lib
       - flink-checkpoints:/opt/flink/checkpoints

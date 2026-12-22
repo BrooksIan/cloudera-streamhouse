@@ -386,6 +386,8 @@ class McpToolkitTest(unittest.TestCase):
         self.assertIn("lookup_appliance", react_enrich.REACT_ALL_TOOLS)
         self.assertIn("lookup_camera_history", react_enrich.REACT_ALL_TOOLS)
         self.assertIn("lookup_journey", react_enrich.REACT_ALL_TOOLS)
+        self.assertIn("lookup_vision", react_enrich.REACT_ALL_TOOLS)
+        self.assertIn("lookup_vision", react_enrich.tools_for_kind("corridor-blocked"))
         self.assertIn("city_camera_history", react_enrich.REACT_ALL_TOOLS)
         self.assertEqual(
             react_enrich.tools_for_kind("route-advisory"),
