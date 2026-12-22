@@ -64,9 +64,13 @@ export function parseSiriVm(xml: string): BodsVehicle[] {
       const bearing = Number(bearingText);
       const vehicleRef = text(journey.VehicleRef).trim();
       if (!vehicleRef) continue;
+      // LineRef is the operator's internal id and collides with unrelated TfL
+      // routes. PublishedLineName is the route number the bus is running.
+      const published = text(journey.PublishedLineName).trim();
+      const lineRef = text(journey.LineRef).trim();
       out.push({
         vehicle_id: vehicleRef,
-        line_id: text(journey.LineRef).trim(),
+        line_id: published || lineRef,
         destination: text(journey.DestinationName).trim(),
         lat,
         lon,

@@ -12,7 +12,8 @@ const SAMPLE = `<?xml version="1.0" encoding="UTF-8"?>
       <VehicleActivity>
         <RecordedAtTime>2026-12-17T08:59:58Z</RecordedAtTime>
         <MonitoredVehicleJourney>
-          <LineRef>155</LineRef>
+          <LineRef>901</LineRef>
+          <PublishedLineName>155</PublishedLineName>
           <DestinationName>Elephant &amp; Castle</DestinationName>
           <VehicleLocation>
             <Longitude>-0.10523</Longitude>
@@ -56,6 +57,7 @@ test("parseSiriVm extracts vehicles with GPS, tolerating missing location", () =
   assert.equal(first.recorded_at, "2026-12-17T08:59:58Z");
   const second = vehicles.find((v) => v.vehicle_id === "LA19JZX")!;
   assert.equal(second.bearing, null);
+  assert.equal(second.line_id, "214");
 });
 
 test("parseSiriVm survives malformed XML", () => {
