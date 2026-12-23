@@ -46,6 +46,67 @@ class LookupCameraTest(unittest.TestCase):
         self.assertEqual(result["status"], 404)
 
 
+class LookupModeTest(unittest.TestCase):
+    def test_host_default_is_sidecar(self):
+        with mock.patch.dict(os.environ, {"FLUSS_LOOKUP_MODE": "", "FLUSS_SINK": ""}, clear=False):
+            self.assertEqual(fluss_tools.lookup_mode(), "sidecar")
+
+    def test_fluss_sink_without_client_stays_sidecar(self):
+        with mock.patch.dict(os.environ, {"FLUSS_LOOKUP_MODE": "", "FLUSS_SINK": "1"}, clear=False):
+            self.assertEqual(fluss_tools.lookup_mode(), "sidecar")
+
+    def test_sidecar_rollback_uses_http(self):
+        payload = {"camera_id": "JamCams_1", "available": True}
+        fake = mock.Mock()
+        fake.read.return_value = json.dumps(payload).encode()
+        fake.__enter__ = mock.Mock(return_value=fake)
+        fake.__exit__ = mock.Mock(return_value=False)
+        env = {"FLUSS_LOOKUP_MODE": "sidecar", "FLUSS_SINK": "1"}
+        with mock.patch.dict(os.environ, env, clear=False):
+            with mock.patch("fluss_tools.urllib.request.urlopen", return_value=fake) as urlopen:
+                with mock.patch("fluss_tools._native_get") as native:
+                    result = json.loads(fluss_tools.lookup_camera("JamCams_1"))
+        urlopen.assert_called_once()
+        native.assert_not_called()
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["camera_id"], "JamCams_1")
+
+    def test_native_mode_skips_sidecar(self):
+        native_row = {"ok": True, "camera_id": "JamCams_1", "available": True}
+        env = {"FLUSS_LOOKUP_MODE": "native"}
+        with mock.patch.dict(os.environ, env, clear=False):
+            with mock.patch("fluss_tools._native_get", return_value=native_row) as native:
+                with mock.patch("fluss_tools.urllib.request.urlopen") as urlopen:
+                    result = json.loads(fluss_tools.lookup_camera("JamCams_1"))
+        native.assert_called_once_with("cameras", "JamCams_1", "/tables/cameras/JamCams_1")
+        urlopen.assert_not_called()
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["camera_id"], "JamCams_1")
+
+    def test_native_missing_row_is_model_visible(self):
+        missing = {
+            "ok": False,
+            "status": 404,
+            "error": '{"detail":"unknown cameras id"}',
+            "path": "/tables/cameras/missing",
+        }
+        with mock.patch.dict(os.environ, {"FLUSS_LOOKUP_MODE": "native"}, clear=False):
+            with mock.patch("fluss_tools._native_get", return_value=missing):
+                result = json.loads(fluss_tools.lookup_camera("missing"))
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["status"], 404)
+
+    def test_row_json_matches_sidecar_shape(self):
+        from datetime import datetime, timezone
+        row = fluss_tools._row_json({
+            "camera_id": "JamCams_1",
+            "available": 1,
+            "capture_ts": datetime(2026, 12, 23, 19, 23, 5, tzinfo=timezone.utc),
+        })
+        self.assertIs(row["available"], True)
+        self.assertEqual(row["capture_ts"], "2026-12-23T19:23:05+00:00")
+
+
 class StubPlannerTest(unittest.TestCase):
     def test_first_turn_requests_camera_lookup(self):
         body = {

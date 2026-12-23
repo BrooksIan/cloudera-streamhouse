@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Collect the phase 6.0 Fluss/Flink serving and checkpoint numbers.
+# Collect Fluss/Flink serving and checkpoint numbers, including the
+# TaskManager native lookup path added in phase 6.1.
 # Does not restart jobs. Agent and BFF restart timings stay manual.
 # Usage: ./tools/fluss-baseline.sh
 set -euo pipefail
@@ -99,6 +100,37 @@ tm_xs = json.loads(sh([
     "python3", "-c", tm_code,
 ]))
 
+print("timing TaskManager native Fluss lookup...", flush=True)
+native = {"ok": False, "error": "native lookup not measured"}
+try:
+    subprocess.check_call([
+        "docker", "compose", "--profile", "fluss", "cp",
+        "agent/fluss_tools.py", "flink-taskmanager:/tmp/fluss_tools.py",
+    ])
+    native_code = r"""
+import json, os, sys, time
+sys.path.insert(0, "/tmp")
+os.environ["FLUSS_LOOKUP_MODE"] = "native"
+os.environ.setdefault("FLUSS_SINK", "1")
+os.environ.setdefault("FLUSS_BOOTSTRAP", "fluss-coordinator:9123")
+import fluss_tools
+warm = json.loads(fluss_tools.lookup_camera("JamCams_00001.01403"))
+xs = []
+ok = bool(warm.get("ok"))
+for _ in range(15):
+    t0 = time.perf_counter()
+    payload = json.loads(fluss_tools.lookup_camera("JamCams_00001.01403"))
+    xs.append((time.perf_counter() - t0) * 1000)
+    ok = ok and bool(payload.get("ok"))
+print(json.dumps({"ok": ok, "ms": xs, "mode": fluss_tools.lookup_mode()}))
+"""
+    native = json.loads(sh([
+        "docker", "compose", "--profile", "fluss", "exec", "-T", "flink-taskmanager",
+        "python3", "-c", native_code,
+    ]))
+except Exception as error:  # noqa: BLE001 — baseline still reports sidecar numbers
+    native = {"ok": False, "error": str(error)[:200]}
+
 lookup_code = r"""
 import json, time, urllib.request
 base = "http://127.0.0.1:8088"
@@ -189,6 +221,15 @@ result = {
         "p95_ms": pct(tm_xs, 95),
         "n": len(tm_xs),
     },
+    "native_lookup_from_tm": (
+        {
+            "ok": native.get("ok"),
+            "mode": native.get("mode"),
+            "p50_ms": pct(native["ms"], 50),
+            "p95_ms": pct(native["ms"], 95),
+            "n": len(native["ms"]),
+        } if native.get("ms") else native
+    ),
     "bff": {
         "poll_runs": bff["runs"],
         "state_ms": state_ms,

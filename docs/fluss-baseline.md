@@ -1,6 +1,6 @@
 # Fluss / Flink performance baseline (phase 6.0)
 
-Measured 23 Dec 2026 on the warm Fluss profile (`FLUSS_SINK=1`, `CAMERA_STATE_SOURCE=fluss`). Later phases cite these numbers. No serving or compute path changed in 6.0.
+Measured 23 Dec 2026 on the warm Fluss profile (`FLUSS_SINK=1`, `CAMERA_STATE_SOURCE=fluss`). Later phases cite these numbers. No serving or compute path changed in 6.0. Phase 6.1 numbers are at the end of this page.
 
 Stack at measurement: 889 cameras, ~5,500–6,000 live buses, `fluss_agent_action` 233,766 keys, `jamcam.observations` 2.11 million records, `city.bus-gps` 21.2 million records. BFF poll interval is `FLUSS_POLL_MS=10000`.
 
@@ -53,3 +53,18 @@ SQL replay of 2.1 million observations finished in about 1–2 minutes when the 
 - **6.5** SQL dual-write busy time (camera Kafka path 862 ms/s during replay) and the missing SQL checkpoint.
 
 Re-measure with `./tools/fluss-baseline.sh`. Restart timings stay manual: cancel/resubmit the agent, then recreate the BFF.
+
+## Phase 6.1 — native Fluss lookups in the agent
+
+Measured 23 Dec 2026 after the TaskManager Python image gained `pyfluss==1.0.0`. ReAct tools look up Fluss from the TaskManager. `FLUSS_LOOKUP_MODE=sidecar` restores the HTTP hop. The BFF, MCP, and pull agent still use the lookup sidecar. Host tests stay stdlib-only (126 tests). `pyfluss` declares `pandas>=2.3.1`; the Flink image restores `pandas==2.2.3` so Apache Flink 2.3.1 keeps its pandas pin.
+
+| Path | Result |
+|---|---|
+| Native `lookup_camera` from TaskManager, 20 warm samples, BFF polling | p50 **102 ms** · p95 **104 ms** |
+| Native `lookup_camera` over 25 s covering BFF polls (n=229) | p50 **105 ms** · **p95 133 ms** · max 242 ms |
+| Sidecar hop TaskManager → lookup over the same 25 s window (n=54) | p50 106 ms · **p95 2.45 s** · max 4.38 s |
+| 6.0 ReAct hop under poll | p95 **0.74–2.17 s** |
+
+Pending camera cards still showed `lookup_camera`. HITL approve of `act-64e817692836` reached `EXECUTED`. Sidecar rollback on the TaskManager still returned the camera row.
+
+`./tools/e2e-check.sh` reached the ReAct `lookup_camera` and HITL execute steps on each run. Full `E2E PASS` did not land: the TaskManager OOMKilled (exit 137) during earliest-offset agent replay plus Iceberg history queries, the same 4-slot / 6 GB cluster limit recorded in 6.0.
