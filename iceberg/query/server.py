@@ -78,9 +78,12 @@ def parse_tableau(text: str) -> list[dict[str, str]]:
 
 
 def run_sql(select_sql: str) -> list[dict[str, str]]:
-    sql_path = Path("/tmp/history-query.sql")
-    sql_path.write_text(CATALOG_SQL + "\n" + select_sql.strip() + "\n", encoding="utf-8")
+    # ThreadingHTTPServer handles camera, post-mortem, and audit requests
+    # together. Write the SQL file under the same lock as the client so a
+    # concurrent lookup cannot swap the statement out from under this query.
     with _query_lock:
+        sql_path = Path(f"/tmp/history-query-{threading.get_ident()}.sql")
+        sql_path.write_text(CATALOG_SQL + "\n" + select_sql.strip() + "\n", encoding="utf-8")
         proc = subprocess.run(
             [SQL_CLIENT, "-f", str(sql_path)],
             capture_output=True,
