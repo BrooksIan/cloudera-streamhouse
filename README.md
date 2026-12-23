@@ -138,8 +138,8 @@ On Cloudera, the same topology maps to Cloudera Flow Management (NiFi) for captu
 | `chat/` | Keyless pull agent over the MCP city tools |
 | `agent/` | Watchdog agent: detector, Flink Agents ReAct tools, HITL gate, executor (+ Dockerfile, tests) |
 | `console/` | TypeScript console: React + MapLibre UI, Express BFF, shared types (+ Dockerfile) |
-| `tools/` | `e2e-check.sh`, `iceberg-timetravel.sh`, `validate-ossie.sh`, `mcp-call.sh`, and `ask-city.sh` |
-| `docs/` | Extended design documentation (`design.md` — full architecture, Cloudera mapping, next-phase plan) |
+| `tools/` | `e2e-check.sh`, `iceberg-timetravel.sh`, `validate-ossie.sh`, `mcp-call.sh`, `ask-city.sh`, and `fluss-baseline.sh` |
+| `docs/` | Extended design documentation (`design.md` — full architecture, Cloudera mapping, next-phase plan) and the Fluss/Flink baseline (`fluss-baseline.md`) |
 | `assets/` | Diagrams and screenshots |
 | `docker-compose.yml` | Full local stack: Kafka, Flink, ingest, agent, console |
 | `METADATA.yaml` | Catalog metadata for the Cloudera blueprint website |
@@ -164,6 +164,7 @@ On Cloudera, the same topology maps to Cloudera Flow Management (NiFi) for captu
 ## Documentation
 
 - [`docs/design.md`](docs/design.md) — full design: Streamhouse definition distilled, gap analysis, Cloudera pillar mapping, reference architecture, Flink-Agents framing, demo program, run guide, Ossie semantic layer, the project MCP server, and the §11 Flink Agents next-phase plan.
+- [`docs/fluss-baseline.md`](docs/fluss-baseline.md) — phase 6.0 Fluss/Flink serving, checkpoint, and restart numbers. Re-measure with `./tools/fluss-baseline.sh`.
 - Data sources: [TfL JamCams](https://www.tfl.gov.uk/info-for/open-data-users/), [BODS](https://data.bus-data.dft.gov.uk/), [TfL Open Data licence](https://tfl.gov.uk/corporate/terms-and-conditions/open-data-policy) — console displays *Contains TfL Open Data (JamCams)* attribution.
 
 ## License

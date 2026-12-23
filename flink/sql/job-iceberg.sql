@@ -5,8 +5,9 @@
 -- has no real yesterday, so submit-iceberg.sh seeds yesterday's corridor
 -- verdicts before this streaming job starts.
 -- Iceberg streaming sinks commit on checkpoint; SQL client jobs do not
--- inherit the JobManager interval, so enable it here.
-SET 'execution.checkpointing.interval' = '10s';
+-- inherit the JobManager interval, so enable it here. 60s keeps snapshot
+-- metadata from growing as fast as the cluster-wide 10s interval.
+SET 'execution.checkpointing.interval' = '60s';
 SET 'execution.checkpointing.mode' = 'EXACTLY_ONCE';
 
 CREATE CATALOG iceberg WITH (
@@ -40,7 +41,8 @@ CREATE TABLE observations (
   'topic' = 'jamcam.observations',
   'properties.bootstrap.servers' = 'kafka:9092',
   'properties.group.id' = 'flink-iceberg-observations',
-  'scan.startup.mode' = 'earliest-offset',
+  'properties.auto.offset.reset' = 'earliest',
+  'scan.startup.mode' = 'group-offsets',
   'format' = 'json',
   'json.timestamp-format.standard' = 'ISO-8601',
   'json.ignore-parse-errors' = 'true'
@@ -60,7 +62,8 @@ CREATE TABLE agent_actions (
   'topic' = 'agent.actions',
   'properties.bootstrap.servers' = 'kafka:9092',
   'properties.group.id' = 'flink-iceberg-corridor',
-  'scan.startup.mode' = 'earliest-offset',
+  'properties.auto.offset.reset' = 'earliest',
+  'scan.startup.mode' = 'group-offsets',
   'format' = 'json',
   'json.ignore-parse-errors' = 'true'
 );
@@ -77,7 +80,8 @@ CREATE TABLE agent_audit (
   'topic' = 'agent.audit',
   'properties.bootstrap.servers' = 'kafka:9092',
   'properties.group.id' = 'flink-iceberg-audit',
-  'scan.startup.mode' = 'earliest-offset',
+  'properties.auto.offset.reset' = 'earliest',
+  'scan.startup.mode' = 'group-offsets',
   'format' = 'json',
   'json.ignore-parse-errors' = 'true'
 );

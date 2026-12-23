@@ -262,6 +262,7 @@ services:
       - flink-lib:/opt/flink/lib
       - ./flink/sql:/sql:ro
       - ./flink/submit-iceberg.sh:/scripts/submit-iceberg.sh:ro
+      - ./flink/purge-iceberg-prefix.py:/scripts/purge-iceberg-prefix.py:ro
     command: ["bash", "/scripts/submit-iceberg.sh"]
     environment:
       FLINK_PROPERTIES: "rest.address: flink-jobmanager\nrest.port: 8081"

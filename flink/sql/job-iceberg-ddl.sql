@@ -1,5 +1,7 @@
--- Phase 3 Iceberg history tables. Day partitions, 7-day snapshot retention.
+-- Phase 3 Iceberg history tables. Day partitions, short snapshot retention.
 -- Iceberg consumes Kafka; it never serves the live console.
+-- submit-iceberg.sh rewrites each table down to yesterday+today so 10s
+-- streaming commits cannot accumulate hundreds of metadata snapshots.
 
 SET 'sql-client.execution.result-mode' = 'tableau';
 
@@ -35,8 +37,11 @@ CREATE TABLE IF NOT EXISTS iceberg.history.iceberg_camera_observations (
 ) PARTITIONED BY (dt) WITH (
   'format-version' = '2',
   'write.format.default' = 'parquet',
-  'history.expire.max-snapshot-age-ms' = '604800000',
-  'history.expire.min-snapshots-to-keep' = '1'
+  'write.target-file-size-bytes' = '134217728',
+  'history.expire.max-snapshot-age-ms' = '3600000',
+  'history.expire.min-snapshots-to-keep' = '2',
+  'write.metadata.delete-after-commit.enabled' = 'true',
+  'write.metadata.previous-versions-max' = '2'
 );
 
 CREATE TABLE IF NOT EXISTS iceberg.history.iceberg_corridor_history (
@@ -48,8 +53,11 @@ CREATE TABLE IF NOT EXISTS iceberg.history.iceberg_corridor_history (
 ) PARTITIONED BY (dt) WITH (
   'format-version' = '2',
   'write.format.default' = 'parquet',
-  'history.expire.max-snapshot-age-ms' = '604800000',
-  'history.expire.min-snapshots-to-keep' = '1'
+  'write.target-file-size-bytes' = '134217728',
+  'history.expire.max-snapshot-age-ms' = '3600000',
+  'history.expire.min-snapshots-to-keep' = '2',
+  'write.metadata.delete-after-commit.enabled' = 'true',
+  'write.metadata.previous-versions-max' = '2'
 );
 
 CREATE TABLE IF NOT EXISTS iceberg.history.iceberg_agent_audit (
@@ -63,6 +71,9 @@ CREATE TABLE IF NOT EXISTS iceberg.history.iceberg_agent_audit (
 ) PARTITIONED BY (dt) WITH (
   'format-version' = '2',
   'write.format.default' = 'parquet',
-  'history.expire.max-snapshot-age-ms' = '604800000',
-  'history.expire.min-snapshots-to-keep' = '1'
+  'write.target-file-size-bytes' = '134217728',
+  'history.expire.max-snapshot-age-ms' = '3600000',
+  'history.expire.min-snapshots-to-keep' = '2',
+  'write.metadata.delete-after-commit.enabled' = 'true',
+  'write.metadata.previous-versions-max' = '2'
 );

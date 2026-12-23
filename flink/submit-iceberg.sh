@@ -58,9 +58,187 @@ echo 'creating Iceberg history tables'
 /opt/flink/bin/sql-client.sh -f /sql/job-iceberg-ddl.sql
 
 YESTERDAY=$(date -u -d yesterday +%Y-%m-%d)
+# Keep yesterday+today and rewrite the tables so old snapshots, tiny files,
+# and earlier day partitions leave the warehouse before the append job starts.
+# Flink DROP TABLE leaves MinIO files behind, so purge those prefixes too.
+ICEBERG_CATALOG_SQL="
+CREATE CATALOG iceberg WITH (
+  'type' = 'iceberg',
+  'catalog-impl' = 'org.apache.iceberg.jdbc.JdbcCatalog',
+  'uri' = 'jdbc:postgresql://iceberg-catalog:5432/iceberg',
+  'jdbc.user' = 'iceberg',
+  'jdbc.password' = 'iceberg',
+  'warehouse' = 's3://iceberg/warehouse',
+  'io-impl' = 'org.apache.iceberg.aws.s3.S3FileIO',
+  's3.endpoint' = 'http://minio:9000',
+  's3.path-style-access' = 'true',
+  's3.access-key-id' = 'minioadmin',
+  's3.secret-access-key' = 'minioadmin',
+  'client.region' = 'us-east-1'
+);
+"
+COPY_SQL=/tmp/iceberg-maintain-copy.sql
+cat > "$COPY_SQL" <<EOF
+SET 'execution.runtime-mode' = 'batch';
+SET 'table.dml-sync' = 'true';
+SET 'sql-client.execution.result-mode' = 'tableau';
+${ICEBERG_CATALOG_SQL}
+
+DROP TABLE IF EXISTS iceberg.history.iceberg_camera_observations_keep;
+DROP TABLE IF EXISTS iceberg.history.iceberg_corridor_history_keep;
+DROP TABLE IF EXISTS iceberg.history.iceberg_agent_audit_keep;
+
+CREATE TABLE iceberg.history.iceberg_camera_observations_keep (
+  camera_id STRING,
+  common_name STRING,
+  lat DOUBLE,
+  lon DOUBLE,
+  available BOOLEAN,
+  \`view\` STRING,
+  image_url STRING,
+  video_url STRING,
+  capture_ts TIMESTAMP_LTZ(3),
+  ingested_at TIMESTAMP_LTZ(3),
+  dt STRING
+) PARTITIONED BY (dt) WITH (
+  'format-version' = '2',
+  'write.format.default' = 'parquet',
+  'write.target-file-size-bytes' = '134217728'
+);
+INSERT INTO iceberg.history.iceberg_camera_observations_keep
+SELECT camera_id, common_name, lat, lon, available, \`view\`, image_url, video_url,
+       capture_ts, ingested_at, dt
+FROM iceberg.history.iceberg_camera_observations
+WHERE dt >= '${YESTERDAY}';
+
+CREATE TABLE iceberg.history.iceberg_corridor_history_keep (
+  appliance_id STRING,
+  verdict STRING,
+  evidence STRING,
+  updated_ts STRING,
+  dt STRING
+) PARTITIONED BY (dt) WITH (
+  'format-version' = '2',
+  'write.format.default' = 'parquet',
+  'write.target-file-size-bytes' = '134217728'
+);
+INSERT INTO iceberg.history.iceberg_corridor_history_keep
+SELECT appliance_id, verdict, evidence, updated_ts, dt
+FROM iceberg.history.iceberg_corridor_history
+WHERE dt >= '${YESTERDAY}';
+
+CREATE TABLE iceberg.history.iceberg_agent_audit_keep (
+  action_id STRING,
+  camera_id STRING,
+  decision STRING,
+  actor STRING,
+  outcome STRING,
+  updated_ts STRING,
+  dt STRING
+) PARTITIONED BY (dt) WITH (
+  'format-version' = '2',
+  'write.format.default' = 'parquet',
+  'write.target-file-size-bytes' = '134217728'
+);
+INSERT INTO iceberg.history.iceberg_agent_audit_keep
+SELECT action_id, camera_id, decision, actor, outcome, updated_ts, dt
+FROM iceberg.history.iceberg_agent_audit
+WHERE dt >= '${YESTERDAY}';
+
+DROP TABLE IF EXISTS iceberg.history.iceberg_camera_observations;
+DROP TABLE IF EXISTS iceberg.history.iceberg_corridor_history;
+DROP TABLE IF EXISTS iceberg.history.iceberg_agent_audit;
+EOF
+
+RESTORE_SQL=/tmp/iceberg-maintain-restore.sql
+cat > "$RESTORE_SQL" <<EOF
+SET 'execution.runtime-mode' = 'batch';
+SET 'table.dml-sync' = 'true';
+SET 'sql-client.execution.result-mode' = 'tableau';
+${ICEBERG_CATALOG_SQL}
+
+CREATE TABLE iceberg.history.iceberg_camera_observations (
+  camera_id STRING,
+  common_name STRING,
+  lat DOUBLE,
+  lon DOUBLE,
+  available BOOLEAN,
+  \`view\` STRING,
+  image_url STRING,
+  video_url STRING,
+  capture_ts TIMESTAMP_LTZ(3),
+  ingested_at TIMESTAMP_LTZ(3),
+  dt STRING
+) PARTITIONED BY (dt) WITH (
+  'format-version' = '2',
+  'write.format.default' = 'parquet',
+  'write.target-file-size-bytes' = '134217728',
+  'history.expire.max-snapshot-age-ms' = '3600000',
+  'history.expire.min-snapshots-to-keep' = '2',
+  'write.metadata.delete-after-commit.enabled' = 'true',
+  'write.metadata.previous-versions-max' = '2'
+);
+INSERT INTO iceberg.history.iceberg_camera_observations
+SELECT * FROM iceberg.history.iceberg_camera_observations_keep;
+DROP TABLE iceberg.history.iceberg_camera_observations_keep;
+
+CREATE TABLE iceberg.history.iceberg_corridor_history (
+  appliance_id STRING,
+  verdict STRING,
+  evidence STRING,
+  updated_ts STRING,
+  dt STRING
+) PARTITIONED BY (dt) WITH (
+  'format-version' = '2',
+  'write.format.default' = 'parquet',
+  'write.target-file-size-bytes' = '134217728',
+  'history.expire.max-snapshot-age-ms' = '3600000',
+  'history.expire.min-snapshots-to-keep' = '2',
+  'write.metadata.delete-after-commit.enabled' = 'true',
+  'write.metadata.previous-versions-max' = '2'
+);
+INSERT INTO iceberg.history.iceberg_corridor_history
+SELECT * FROM iceberg.history.iceberg_corridor_history_keep;
+DROP TABLE iceberg.history.iceberg_corridor_history_keep;
+
+CREATE TABLE iceberg.history.iceberg_agent_audit (
+  action_id STRING,
+  camera_id STRING,
+  decision STRING,
+  actor STRING,
+  outcome STRING,
+  updated_ts STRING,
+  dt STRING
+) PARTITIONED BY (dt) WITH (
+  'format-version' = '2',
+  'write.format.default' = 'parquet',
+  'write.target-file-size-bytes' = '134217728',
+  'history.expire.max-snapshot-age-ms' = '3600000',
+  'history.expire.min-snapshots-to-keep' = '2',
+  'write.metadata.delete-after-commit.enabled' = 'true',
+  'write.metadata.previous-versions-max' = '2'
+);
+INSERT INTO iceberg.history.iceberg_agent_audit
+SELECT * FROM iceberg.history.iceberg_agent_audit_keep;
+DROP TABLE iceberg.history.iceberg_agent_audit_keep;
+EOF
+
+echo "compacting Iceberg history to ${YESTERDAY} and today"
+/opt/flink/bin/sql-client.sh -f "$COPY_SQL"
+python3 /scripts/purge-iceberg-prefix.py \
+  warehouse/history/iceberg_camera_observations/ \
+  warehouse/history/iceberg_corridor_history/ \
+  warehouse/history/iceberg_agent_audit/
+/opt/flink/bin/sql-client.sh -f "$RESTORE_SQL"
+python3 /scripts/purge-iceberg-prefix.py \
+  warehouse/history/iceberg_camera_observations_keep/ \
+  warehouse/history/iceberg_corridor_history_keep/ \
+  warehouse/history/iceberg_agent_audit_keep/
+
 SEED_SQL=/tmp/iceberg-seed-yesterday.sql
 cat > "$SEED_SQL" <<EOF
 SET 'execution.runtime-mode' = 'batch';
+SET 'table.dml-sync' = 'true';
 SET 'sql-client.execution.result-mode' = 'tableau';
 
 CREATE CATALOG iceberg WITH (

@@ -6,7 +6,7 @@ queries and returns JSON:
   GET /health
   GET /corridor              — last 24 h of corridor verdicts
   GET /corridor/postmortem   — yesterday + today, including the 14:05 seed
-  GET /audit                 — approved HITL decisions from the last 7 days
+  GET /audit                 — approved HITL decisions from yesterday and today
   GET /camera/{id}           — one camera's observations, last 24 h
 """
 
@@ -158,7 +158,7 @@ def postmortem_rows() -> dict[str, object]:
 
 
 def audit_rows() -> dict[str, object]:
-    start = utc_day(-6)
+    start = utc_day(-1)
     rows = run_sql(
         "SELECT action_id, camera_id, decision, actor, outcome, updated_ts, dt "
         "FROM iceberg.history.iceberg_agent_audit "
