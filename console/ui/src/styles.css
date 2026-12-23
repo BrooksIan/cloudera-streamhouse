@@ -331,6 +331,9 @@ body {
   background: #0e1319;
 }
 .agent-card .evidence { color: var(--text-dim); }
+.agent-card .corridor-still { margin: 8px 0 0; }
+.agent-card .corridor-still img { width: 100%; max-width: 220px; border-radius: 4px; display: block; }
+.agent-card .corridor-still figcaption { font-size: 10px; opacity: 0.8; margin-top: 2px; }
 .agent-card .react-trace { color: var(--accent); }
 .agent-card .governance {
   margin-top: 4px;

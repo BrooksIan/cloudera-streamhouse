@@ -85,6 +85,27 @@ function reactTrace(evidenceJson: string): string {
   }
 }
 
+function corridorVision(evidenceJson: string): {
+  camera_id?: string; label?: string; caption?: string; capture_age_ms?: number;
+  visually_blind?: boolean; view?: string;
+} | null {
+  try {
+    const ev = JSON.parse(evidenceJson) as { vision?: Record<string, unknown> };
+    const vision = ev.vision;
+    if (!vision || typeof vision !== "object") return null;
+    return {
+      camera_id: typeof vision.camera_id === "string" ? vision.camera_id : undefined,
+      label: typeof vision.label === "string" ? vision.label : undefined,
+      caption: typeof vision.caption === "string" ? vision.caption : undefined,
+      capture_age_ms: typeof vision.capture_age_ms === "number" ? vision.capture_age_ms : undefined,
+      visually_blind: Boolean(vision.visually_blind),
+      view: typeof vision.view === "string" ? vision.view : undefined,
+    };
+  } catch {
+    return null;
+  }
+}
+
 function evidenceSummary(evidenceJson: string): string {
   try {
     const ev = JSON.parse(evidenceJson) as {
@@ -92,7 +113,16 @@ function evidenceSummary(evidenceJson: string): string {
       bikes?: number; empty_docks?: number; total_docks?: number;
       from?: string; to?: string; duration_min?: number;
       legs?: { mode?: string; line?: string; duration_min?: number }[];
+      vision?: { label?: string; capture_age_ms?: number; visually_blind?: boolean };
     };
+    if (ev.vision?.visually_blind) {
+      return "visually blind · no fresh JamCam ahead";
+    }
+    if (ev.vision?.label) {
+      const age = ev.vision.capture_age_ms;
+      const ageLabel = age === undefined ? "age unknown" : `${Math.max(0, Math.round(age / 1000))}s old`;
+      return `vision ${ev.vision.label} · ${ageLabel}`;
+    }
     if (ev.legs !== undefined && ev.from !== undefined) {
       const via = (ev.legs ?? [])
         .filter((leg) => leg.mode !== "walking")
@@ -171,6 +201,30 @@ function AgentCard({
         {action.common_name} ⌖
       </button>
       <div className="evidence">{evidenceSummary(action.evidence)}</div>
+      {(() => {
+        const vision = corridorVision(action.evidence);
+        if (!vision) return null;
+        if (vision.visually_blind) {
+          return <div className="evidence">visually blind · no fresh JamCam ahead</div>;
+        }
+        if (!vision.camera_id) return null;
+        const bucket = Math.floor(Date.now() / 30_000);
+        const age = vision.capture_age_ms;
+        return (
+          <figure className="corridor-still" onClick={(e) => e.stopPropagation()}>
+            <img
+              src={`/api/camera-image/${encodeURIComponent(vision.camera_id)}?t=${bucket}`}
+              alt={`JamCam still ${vision.camera_id}`}
+            />
+            <figcaption>
+              {vision.label ?? "unlabeled"}
+              {age !== undefined ? ` · ${Math.max(0, Math.round(age / 1000))}s` : ""}
+              {vision.view ? ` · ${vision.view}` : ""}
+              {vision.caption ? ` · ${vision.caption}` : ""}
+            </figcaption>
+          </figure>
+        );
+      })()}
       {reactTrace(action.evidence) && (
         <div className="evidence react-trace">{reactTrace(action.evidence)}</div>
       )}

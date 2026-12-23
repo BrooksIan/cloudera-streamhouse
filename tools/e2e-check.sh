@@ -252,7 +252,9 @@ for action in json.load(sys.stdin).get("actions") or []:
     evidence=action.get("evidence") or "{}"
     payload=json.loads(evidence) if isinstance(evidence,str) else evidence
     vision=(payload or {}).get("vision") or {}
-    raise SystemExit(0 if vision.get("label") and vision.get("capture_age_ms") is not None else 1)
+    blind=bool(vision.get("visually_blind"))
+    labeled=bool(vision.get("label") and (blind or vision.get("capture_age_ms") is not None or vision.get("camera_id")))
+    raise SystemExit(0 if labeled else 1)
 raise SystemExit(1)
 '; then
         vision_ok=1
@@ -261,7 +263,7 @@ raise SystemExit(1)
       sleep 5
     done
     [ "$vision_ok" = "1" ] || { echo "FAIL: corridor event carried no vision label and capture age"; exit 1; }
-    step "corridor event carries a vision label and capture age"
+    step "corridor event carries a vision label, capture age, or visually blind mark"
   fi
 
   if [ "$corridor_status" = "PENDING_APPROVAL" ]; then

@@ -90,13 +90,16 @@ class CorridorAttachTest(unittest.TestCase):
             "clip": {"ok": True},
             "distance_m": 80,
         }
-        with mock.patch.object(vision, "label_for_corridor", return_value=labeled):
+        with mock.patch.object(vision, "label_for_corridor", return_value=labeled), \
+             mock.patch.object(vision, "city_extra", return_value={"roadStatus": [], "weather": {}, "appliances": []}):
             evidence = vision.attach_corridor_vision({
                 "lat": 51.52, "lon": -0.08, "disruption_id": "TIMS-9",
+                "kind": "corridor-degraded",
             })
         self.assertEqual(evidence["vision"]["label"], "queued")
         self.assertEqual(evidence["vision"]["capture_age_ms"], 120000)
         self.assertEqual(evidence["vision_camera_id"], "JamCams_00001.01403")
+        self.assertFalse(evidence["vision"]["visually_blind"])
 
     def test_prefers_fresh_camera_over_stale_neighbor(self):
         cameras = [
@@ -136,6 +139,68 @@ class CorridorAttachTest(unittest.TestCase):
              mock.patch.object(vision, "list_cameras", return_value=[live]):
             row = vision.camera_row("JamCams_00001.01403")
         self.assertEqual(row["capture_ts"], live["capture_ts"])
+
+    def test_cameras_ahead_skips_behind_and_stale(self):
+        now = vision._now().isoformat(timespec="seconds")
+        cameras = [
+            {
+                "camera_id": "JamCams_behind",
+                "available": True,
+                "image_url": "https://s3-eu-west-1.amazonaws.com/jamcams.tfl.gov.uk/behind.jpg",
+                "lat": 51.5000,
+                "lon": -0.1000,
+                "view": "North Facing",
+                "capture_ts": now,
+            },
+            {
+                "camera_id": "JamCams_ahead",
+                "available": True,
+                "image_url": "https://s3-eu-west-1.amazonaws.com/jamcams.tfl.gov.uk/ahead.jpg",
+                "lat": 51.5120,
+                "lon": -0.1000,
+                "view": "North Facing",
+                "capture_ts": now,
+            },
+            {
+                "camera_id": "JamCams_stale_ahead",
+                "available": True,
+                "image_url": "https://s3-eu-west-1.amazonaws.com/jamcams.tfl.gov.uk/stale.jpg",
+                "lat": 51.5130,
+                "lon": -0.1000,
+                "view": "North Facing",
+                "capture_ts": "2026-12-21T22:05:46+00:00",
+            },
+        ]
+        route = [[-0.1000, 51.5000], [-0.1000, 51.5080], [-0.1000, 51.5140]]
+        ahead = vision.cameras_ahead(51.5080, -0.1000, route=route, bearing=0, cameras=cameras)
+        self.assertEqual([row["camera_id"] for row in ahead], ["JamCams_ahead"])
+
+    def test_no_fresh_camera_ahead_is_visually_blind(self):
+        with mock.patch.object(vision, "cameras_ahead", return_value=[]):
+            labeled = vision.label_for_corridor(51.51, -0.10, route=[[-0.10, 51.51], [-0.10, 51.52]])
+        self.assertTrue(labeled["visually_blind"])
+        self.assertEqual(labeled["label"], "unreadable")
+        self.assertIn("visually blind", labeled["caption"])
+
+    def test_fuse_raises_blockage_and_notes_passable_works(self):
+        fused, notes = vision.fuse_corridor(
+            "corridor-degraded",
+            {"label": "blocked"},
+            {"precipitation_mm": 1.2},
+            [],
+            51.51, -0.10,
+        )
+        self.assertEqual(fused, "corridor-blocked")
+        self.assertTrue(any("blockage TIMS missed" in note for note in notes))
+        fused, notes = vision.fuse_corridor(
+            "corridor-blocked",
+            {"label": "clear"},
+            {},
+            [],
+            51.51, -0.10,
+        )
+        self.assertEqual(fused, "corridor-blocked")
+        self.assertTrue(any("look passable" in note for note in notes))
 
     def test_tool_returns_json_label(self):
         labeled = {

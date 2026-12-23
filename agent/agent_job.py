@@ -400,6 +400,7 @@ class EmergencyDetector(KeyedBroadcastProcessFunction):
         ev = {
             "incident_id": incident.get("incident_id"),
             "incident_type": incident.get("type"),
+            "appliance_id": value[0],
             "appliance_status": appliance.get("status"),
             "disruption_id": disruption_id,
             "disruption_road": (disruption or {}).get("road"),
@@ -408,17 +409,29 @@ class EmergencyDetector(KeyedBroadcastProcessFunction):
             "lat": appliance.get("lat"), "lon": appliance.get("lon"),
             "disruption_lat": (disruption or {}).get("lat"),
             "disruption_lon": (disruption or {}).get("lon"),
+            "kind": verdict,
+            "tims_kind": verdict,
         }
+        weather = bstate.get("weather")
+        if isinstance(weather, str):
+            try:
+                weather = json.loads(weather)
+            except ValueError:
+                weather = {}
         if react_enrich.agents_enabled():
             try:
-                ev = vision.attach_corridor_vision(ev)
+                ev = vision.attach_corridor_vision(ev, appliance=appliance, weather=weather)
             except Exception:  # noqa: BLE001 - vision must not drop the ticket
                 ev = dict(ev)
                 ev["vision"] = {
                     "label": "unreadable",
                     "caption": "vision spike failed",
                     "confidence": 0.0,
+                    "visually_blind": True,
                 }
+            fused = str(ev.get("fused_kind") or verdict)
+            if fused in (detector.KIND_CORRIDOR_BLOCKED, detector.KIND_CORRIDOR_DEGRADED):
+                verdict = fused
         action = detector.make_action(
             value[0], appliance.get("call_sign") or value[0], verdict, ev,
             datetime.now(timezone.utc).isoformat(timespec="milliseconds"),

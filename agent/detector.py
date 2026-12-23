@@ -292,10 +292,25 @@ def emergency_next_state(kind: str, incident_id: str | None,
 
 def emergency_recommendation(kind: str, ev: dict) -> str:
     if kind == KIND_CORRIDOR_BLOCKED:
-        return (f"Corridor blocked ahead: {ev.get('disruption_road')} works "
+        text = (f"Corridor blocked ahead: {ev.get('disruption_road')} works "
                 f"({ev.get('disruption_category')}), {ev.get('blockage_distance_m')} m ahead with closures. "
                 "Do NOT commit — approve an alternative route via the nearest through-corridor.")
-    if kind == KIND_CORRIDOR_DEGRADED:
-        return (f"Corridor degraded: {ev.get('disruption_road')} works "
+    elif kind == KIND_CORRIDOR_DEGRADED:
+        text = (f"Corridor degraded: {ev.get('disruption_road')} works "
                 f"{ev.get('blockage_distance_m')} m ahead, passable but slow. Expect delay on approach.")
-    return "No action required."
+    else:
+        return "No action required."
+    vision = ev.get("vision") or {}
+    if vision.get("visually_blind"):
+        text += " Corridor is visually blind: no fresh JamCam ahead."
+    elif vision.get("label"):
+        age = vision.get("capture_age_ms")
+        age_s = None if age is None else int(age) // 1000
+        text += (f" JamCam {vision.get('camera_id')} is {vision.get('label')}"
+                 f"{'' if age_s is None else f' ({age_s}s old)'}.")
+        if vision.get("caption"):
+            text += f" {vision.get('caption')}"
+    for note in ev.get("vision_notes") or []:
+        if note and note not in text:
+            text += f" {note}."
+    return text

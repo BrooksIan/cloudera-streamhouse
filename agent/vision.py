@@ -25,8 +25,17 @@ CAMERA_CACHE_S = float(os.environ.get("VISION_CAMERA_CACHE_S", "60"))
 NEAR_M = float(os.environ.get("VISION_NEAR_M", "750"))
 FRESH_MS = float(os.environ.get("VISION_FRESH_MS", "600000"))
 _CAMERA_CACHE: tuple[float, list[dict]] | None = None
+_STATE_EXTRA: dict = {"appliances": [], "roadStatus": [], "weather": None}
 CAMERA_CACHE_PATH = os.environ.get(
     "VISION_CAMERA_CACHE", "/tmp/streamhouse-vision-cameras.json")
+VIEW_ALIGN_DEG = 100.0
+COMPASS_HEADING = (
+    ("north east", 45.0), ("northeast", 45.0),
+    ("south east", 135.0), ("southeast", 135.0),
+    ("south west", 225.0), ("southwest", 225.0),
+    ("north west", 315.0), ("northwest", 315.0),
+    ("north", 0.0), ("east", 90.0), ("south", 180.0), ("west", 270.0),
+)
 
 
 def vision_enabled() -> bool:
@@ -166,6 +175,9 @@ def list_cameras() -> list[dict]:
             state = json.loads(response.read().decode())
         if isinstance(state, dict):
             rows = list(state.get("cameras") or [])
+            _STATE_EXTRA["appliances"] = list(state.get("appliances") or [])
+            _STATE_EXTRA["roadStatus"] = list(state.get("roadStatus") or [])
+            _STATE_EXTRA["weather"] = state.get("weather")
     except Exception:  # noqa: BLE001 - fall back to the Fluss scan
         rows = []
     if not rows:
@@ -207,6 +219,168 @@ def nearest_camera(lat, lon, cameras: list[dict] | None = None) -> dict | None:
     chosen = dict(best)
     chosen["distance_m"] = round(best_dist)
     return chosen
+
+
+def city_extra() -> dict:
+    list_cameras()
+    if not _STATE_EXTRA.get("appliances"):
+        try:
+            with urllib.request.urlopen(STATE_URL, timeout=8) as response:
+                state = json.loads(response.read().decode())
+            if isinstance(state, dict):
+                _STATE_EXTRA["appliances"] = list(state.get("appliances") or [])
+                _STATE_EXTRA["roadStatus"] = list(state.get("roadStatus") or [])
+                _STATE_EXTRA["weather"] = state.get("weather")
+        except Exception:  # noqa: BLE001
+            pass
+    return dict(_STATE_EXTRA)
+
+
+def appliance_from_state(appliance_id: str) -> dict:
+    for appliance in city_extra().get("appliances") or []:
+        if str(appliance.get("appliance_id") or "") == appliance_id:
+            return dict(appliance)
+    return {}
+
+
+def view_heading(view: str | None) -> float | None:
+    text = str(view or "").strip().lower()
+    if not text:
+        return None
+    for name, heading in COMPASS_HEADING:
+        if name in text:
+            return heading
+    return None
+
+
+def heading_delta(left: float, right: float) -> float:
+    return abs((left - right + 180.0) % 360.0 - 180.0)
+
+
+def view_aligns(view: str | None, bearing) -> bool:
+    heading = view_heading(view)
+    if heading is None or bearing is None:
+        return True
+    try:
+        travel = float(bearing)
+    except (TypeError, ValueError):
+        return True
+    delta = heading_delta(heading, travel)
+    return delta <= VIEW_ALIGN_DEG or heading_delta(heading, (travel + 180.0) % 360.0) <= 40.0
+
+
+def remaining_route(route, lat, lon) -> list:
+    points = []
+    for point in route or []:
+        if isinstance(point, (list, tuple)) and len(point) >= 2:
+            points.append((float(point[0]), float(point[1])))
+    if len(points) < 2 or lat is None or lon is None:
+        return points
+    best_i = 0
+    best_d = None
+    for index, (plon, plat) in enumerate(points):
+        dist = detector.haversine_m(lat, lon, plat, plon)
+        if dist is None:
+            continue
+        if best_d is None or dist < best_d:
+            best_d = dist
+            best_i = index
+    return points[best_i:]
+
+
+def distance_to_route_m(lat, lon, route) -> float | None:
+    best = None
+    points = remaining_route(route, lat, lon) if route else []
+    if not points:
+        for point in route or []:
+            if isinstance(point, (list, tuple)) and len(point) >= 2:
+                points.append((float(point[0]), float(point[1])))
+    for plon, plat in points:
+        dist = detector.haversine_m(lat, lon, plat, plon)
+        if dist is None:
+            continue
+        if best is None or dist < best:
+            best = dist
+    return best
+
+
+def cameras_ahead(lat, lon, route=None, bearing=None, cameras: list[dict] | None = None) -> list[dict]:
+    pool = cameras if cameras is not None else list_cameras()
+    remaining = remaining_route(route, lat, lon) if route else []
+    ranked = []
+    for camera in pool:
+        if not camera.get("available") or not camera.get("image_url"):
+            continue
+        age = capture_age_ms(camera.get("capture_ts"))
+        if age is None or age > FRESH_MS:
+            continue
+        if not view_aligns(camera.get("view"), bearing):
+            continue
+        cam_lat, cam_lon = camera.get("lat"), camera.get("lon")
+        if remaining:
+            dist = distance_to_route_m(cam_lat, cam_lon, remaining)
+        else:
+            dist = detector.haversine_m(lat, lon, cam_lat, cam_lon)
+        if dist is None or dist > NEAR_M:
+            continue
+        if remaining:
+            ahead = distance_to_route_m(cam_lat, cam_lon, remaining)
+            behind_pts = []
+            full = []
+            for point in route or []:
+                if isinstance(point, (list, tuple)) and len(point) >= 2:
+                    full.append((float(point[0]), float(point[1])))
+            if full and remaining:
+                cut = max(0, len(full) - len(remaining))
+                behind_pts = full[:cut]
+            behind = distance_to_route_m(cam_lat, cam_lon, behind_pts) if behind_pts else None
+            if ahead is not None and behind is not None and behind + 40 < ahead:
+                continue
+        chosen = dict(camera)
+        chosen["distance_m"] = round(dist)
+        chosen["capture_age_ms"] = age
+        ranked.append((0 if view_heading(camera.get("view")) is not None else 1, dist, chosen))
+    ranked.sort(key=lambda item: (item[0], item[1]))
+    return [item[2] for item in ranked]
+
+
+def _near_envelope(lat, lon, envelope) -> bool:
+    if lat is None or lon is None:
+        return False
+    for point in envelope or []:
+        if not isinstance(point, (list, tuple)) or len(point) < 2:
+            continue
+        dist = detector.haversine_m(lat, lon, point[1], point[0])
+        if dist is not None and dist <= detector.EMERGENCY_RADIUS_M:
+            return True
+    return False
+
+
+def fuse_corridor(kind: str, vision: dict, weather: dict | None, roads: list[dict],
+                  lat, lon) -> tuple[str, list[str]]:
+    notes: list[str] = []
+    fused = kind
+    label = str((vision or {}).get("label") or "")
+    if (vision or {}).get("visually_blind"):
+        notes.append("visually blind: no fresh JamCam ahead")
+    if label == "blocked" and kind != detector.KIND_CORRIDOR_BLOCKED:
+        fused = detector.KIND_CORRIDOR_BLOCKED
+        notes.append("vision raised a blockage TIMS missed")
+    if kind == detector.KIND_CORRIDOR_BLOCKED and label == "clear":
+        notes.append("published works look passable on the still")
+    disrupted = []
+    for road in roads or []:
+        if road.get("disrupted") and _near_envelope(lat, lon, road.get("envelope") or []):
+            disrupted.append(str(road.get("name") or road.get("road_id") or "road"))
+    if disrupted:
+        notes.append("TfL road status disrupted: " + ", ".join(disrupted[:3]))
+    precip = (weather or {}).get("precipitation_mm")
+    try:
+        if precip is not None and float(precip) > 0:
+            notes.append(f"weather precipitation {precip} mm")
+    except (TypeError, ValueError):
+        pass
+    return fused, notes
 
 
 def stub_label(width: int | None, height: int | None, nbytes: int) -> dict:
@@ -334,35 +508,56 @@ def label_camera(camera_id: str, fetch_clip: bool = True) -> dict:
     return result
 
 
-def label_for_corridor(lat, lon, camera_id: str | None = None) -> dict:
+def label_for_corridor(lat, lon, camera_id: str | None = None, route=None,
+                      bearing=None) -> dict:
     camera = None
     if camera_id:
         camera = camera_row(camera_id)
-    if not camera:
-        camera = nearest_camera(lat, lon) or {}
-    chosen_id = str(camera.get("camera_id") or camera_id or "")
+    ahead = cameras_ahead(lat, lon, route=route, bearing=bearing)
+    if not camera and ahead:
+        camera = ahead[0]
+    chosen_id = str((camera or {}).get("camera_id") or camera_id or "")
     if not chosen_id:
         return {
             "ok": False,
             "label": "unreadable",
-            "caption": "no fresh JamCam near the corridor",
+            "caption": "visually blind: no fresh JamCam ahead on the remaining route",
             "confidence": 0.0,
             "capture_age_ms": None,
             "model": "stub",
+            "visually_blind": True,
         }
     result = label_camera(chosen_id, fetch_clip=False)
     if camera.get("distance_m") is not None:
         result["distance_m"] = camera.get("distance_m")
+    if camera.get("view"):
+        result["view"] = camera.get("view")
+    result["visually_blind"] = False
+    result["cameras_ahead"] = [row.get("camera_id") for row in ahead[:4]]
     return result
 
 
-def attach_corridor_vision(evidence: dict) -> dict:
+def attach_corridor_vision(evidence: dict, appliance: dict | None = None,
+                           weather: dict | None = None) -> dict:
     if not vision_enabled():
         return evidence
     stamped = dict(evidence)
-    lat = evidence.get("disruption_lat") or evidence.get("lat")
-    lon = evidence.get("disruption_lon") or evidence.get("lon")
-    vision = label_for_corridor(lat, lon, str(evidence.get("vision_camera_id") or "") or None)
+    appliance = dict(appliance or {})
+    appliance_id = str(appliance.get("appliance_id") or evidence.get("appliance_id") or "")
+    if appliance_id and not appliance.get("route"):
+        live = appliance_from_state(appliance_id)
+        if live:
+            appliance = {**live, **{k: v for k, v in appliance.items() if v is not None}}
+    lat = appliance.get("lat") or evidence.get("lat") or evidence.get("disruption_lat")
+    lon = appliance.get("lon") or evidence.get("lon") or evidence.get("disruption_lon")
+    extra = city_extra()
+    weather = weather or extra.get("weather") or {}
+    vision = label_for_corridor(
+        lat, lon,
+        str(evidence.get("vision_camera_id") or "") or None,
+        route=appliance.get("route"),
+        bearing=appliance.get("bearing"),
+    )
     stamped["vision"] = {
         "label": vision.get("label"),
         "caption": vision.get("caption"),
@@ -377,7 +572,23 @@ def attach_corridor_vision(evidence: dict) -> dict:
         "clip_ok": ((vision.get("clip") or {}).get("ok")
                     if isinstance(vision.get("clip"), dict) else None),
         "distance_m": vision.get("distance_m"),
+        "view": vision.get("view"),
+        "image_url": vision.get("image_url"),
+        "visually_blind": bool(vision.get("visually_blind")),
+        "cameras_ahead": vision.get("cameras_ahead") or [],
     }
     if vision.get("camera_id"):
         stamped["vision_camera_id"] = vision.get("camera_id")
+    kind = str(evidence.get("kind") or evidence.get("tims_kind") or "")
+    fused, notes = fuse_corridor(
+        kind or detector.KIND_CORRIDOR_DEGRADED,
+        stamped["vision"],
+        weather if isinstance(weather, dict) else {},
+        list(extra.get("roadStatus") or []),
+        lat, lon,
+    )
+    stamped["fused_kind"] = fused
+    stamped["vision_notes"] = notes
+    if notes:
+        stamped["vision"]["notes"] = notes
     return stamped

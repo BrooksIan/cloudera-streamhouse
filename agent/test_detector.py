@@ -140,3 +140,24 @@ def test_emergency_emit_throttle():
     assert detector.emergency_should_emit(prev, "corridor-blocked", "I1", "D1", now + 61_000, 60_000)
     # Arrival keyed per incident.
     assert detector.emergency_should_emit(prev, "arrival-confirmed", "I1", None, now, 60_000)
+
+
+def test_corridor_recommendation_cites_vision_and_blind():
+    blocked = detector.emergency_recommendation("corridor-blocked", {
+        "disruption_road": "A201",
+        "disruption_category": "Works",
+        "blockage_distance_m": 80,
+        "vision": {
+            "label": "queued",
+            "camera_id": "JamCams_1",
+            "capture_age_ms": 120000,
+            "caption": "stub caption",
+        },
+    })
+    assert "JamCam JamCams_1 is queued" in blocked
+    blind = detector.emergency_recommendation("corridor-degraded", {
+        "disruption_road": "A201",
+        "blockage_distance_m": 80,
+        "vision": {"visually_blind": True, "label": "unreadable"},
+    })
+    assert "visually blind" in blind
