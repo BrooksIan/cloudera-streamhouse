@@ -473,6 +473,52 @@ AUDIT_ROW = Types.ROW_NAMED(
      "audit_decision", "audit_actor", "audit_outcome", "audit_updated_ts"],
     [Types.STRING()] * 12,
 )
+REROUTE_ROW = Types.ROW_NAMED(
+    ["appliance_id", "action_id", "incident_id", "disruption_id",
+     "avoid_lat", "avoid_lon", "actor", "ts"],
+    [Types.STRING(), Types.STRING(), Types.STRING(), Types.STRING(),
+     Types.DOUBLE(), Types.DOUBLE(), Types.STRING(), Types.STRING()],
+)
+
+
+def _reroute_row(action_row):
+    """Build a fleet.reroute command from an executed action row."""
+    record = {
+        "action_id": action_row[0],
+        "camera_id": action_row[1],
+        "common_name": action_row[2],
+        "kind": action_row[3],
+        "evidence": action_row[4],
+        "recommendation": action_row[5],
+        "status": action_row[6],
+        "updated_ts": action_row[7],
+        "actor": action_row[9],
+    }
+    command = executor.reroute_command(record)
+    if not command:
+        return None
+    avoid_lat = command.get("avoid_lat")
+    avoid_lon = command.get("avoid_lon")
+    try:
+        avoid_lat = None if avoid_lat is None else float(avoid_lat)
+        avoid_lon = None if avoid_lon is None else float(avoid_lon)
+    except (TypeError, ValueError):
+        avoid_lat = None
+        avoid_lon = None
+    return Row(
+        command.get("appliance_id") or "",
+        command.get("action_id") or "",
+        command.get("incident_id") or "",
+        command.get("disruption_id") or "",
+        avoid_lat,
+        avoid_lon,
+        command.get("actor") or "",
+        command.get("ts") or "",
+    )
+
+
+def _empty_reroute_row():
+    return Row("", "", "", "", None, None, "", "")
 
 
 class ReactJoin(KeyedCoProcessFunction):
@@ -682,6 +728,17 @@ def build(env: StreamExecutionEnvironment):
           'format'='json', 'json.ignore-parse-errors'='true'
         )""")
 
+    t_env.execute_sql(f"""
+        CREATE TABLE fleet_reroute (
+          appliance_id STRING, action_id STRING, incident_id STRING,
+          disruption_id STRING, avoid_lat DOUBLE, avoid_lon DOUBLE,
+          actor STRING, ts STRING
+        ) WITH (
+          'connector'='kafka', 'topic'='fleet.reroute',
+          'properties.bootstrap.servers'='{brokers}',
+          'format'='json', 'json.ignore-parse-errors'='true'
+        )""")
+
     if FLUSS_SINK:
         t_env.execute_sql(f"""
             CREATE TABLE replay_proposals (
@@ -882,6 +939,12 @@ def build(env: StreamExecutionEnvironment):
                          t_env.from_data_stream(actions_out))
     statement.add_insert("default_catalog.default_database.agent_audit",
                          t_env.from_data_stream(audit_out))
+    reroute_rows = (decided
+                    .map(lambda r: _reroute_row(r) or _empty_reroute_row(),
+                         output_type=REROUTE_ROW)
+                    .filter(lambda r: bool(r[0])))
+    statement.add_insert("default_catalog.default_database.fleet_reroute",
+                         t_env.from_data_stream(reroute_rows))
     if FLUSS_SINK:
         decided_table = t_env.from_data_stream(actions_out)
         statement.add_insert("fluss.fluss.fluss_agent_action", actions_table)

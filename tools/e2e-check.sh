@@ -267,6 +267,25 @@ raise SystemExit(1)
   fi
 
   if [ "$corridor_status" = "PENDING_APPROVAL" ]; then
+    appliance_id=$(curl -s http://localhost:8200/api/agent-events | CORRIDOR_ID="$corridor_id" python3 -c '
+import json,sys,os
+want=os.environ["CORRIDOR_ID"]
+for action in json.load(sys.stdin).get("actions") or []:
+    if action.get("action_id") != want:
+        continue
+    evidence=action.get("evidence") or "{}"
+    payload=json.loads(evidence) if isinstance(evidence,str) else evidence
+    print(payload.get("appliance_id") or action.get("camera_id") or "")
+    break
+')
+    before_route=$(curl -s http://localhost:8200/api/state | APPLIANCE_ID="$appliance_id" python3 -c '
+import json,sys,os
+want=os.environ.get("APPLIANCE_ID") or ""
+for appliance in json.load(sys.stdin).get("appliances") or []:
+    if appliance.get("appliance_id") == want:
+        print(json.dumps(appliance.get("route") or []))
+        break
+')
     curl -sf -X POST "http://localhost:8200/api/agent-actions/$corridor_id/decision" \
       -H 'Content-Type: application/json' \
       -d '{"decision":"APPROVED","actor":"e2e-tester"}' | grep -q '"ok":true'
@@ -281,6 +300,26 @@ exit(0 if (row and row.get('status')=='EXECUTED') or row is None else 1)" 2>/dev
       timed_out && { echo "TIMEOUT waiting for corridor execution"; exit 1; }
       sleep 5
     done
+    if [ "${VISION_CORRIDOR:-1}" != "0" ] && [ "$corridor_kind" = "corridor-blocked" ] && [ -n "$appliance_id" ]; then
+      reroute_ok=0
+      for _ in $(seq 1 24); do
+        after_route=$(curl -s http://localhost:8200/api/state | APPLIANCE_ID="$appliance_id" python3 -c '
+import json,sys,os
+want=os.environ.get("APPLIANCE_ID") or ""
+for appliance in json.load(sys.stdin).get("appliances") or []:
+    if appliance.get("appliance_id") == want:
+        print(json.dumps(appliance.get("route") or []))
+        break
+')
+        if [ -n "$after_route" ] && [ "$after_route" != "$before_route" ]; then
+          reroute_ok=1
+          break
+        fi
+        sleep 5
+      done
+      [ "$reroute_ok" = "1" ] || { echo "FAIL: approved corridor-blocked did not change the drawn route"; exit 1; }
+      step "approved corridor-blocked changed the appliance route"
+    fi
   fi
   step "corridor action executed (corridor-blocked demo loop complete)"
 

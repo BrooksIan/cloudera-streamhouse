@@ -55,6 +55,7 @@ services:
       /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --create --if-not-exists --topic agent.audit --partitions 1 --replication-factor 1
       /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --create --if-not-exists --topic streamhouse-agent-action-state --partitions 1 --replication-factor 1 --config cleanup.policy=compact,delete --config retention.ms=-1 --config retention.bytes=-1
       /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --create --if-not-exists --topic fleet.appliances --partitions 1 --replication-factor 1
+      /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --create --if-not-exists --topic fleet.reroute --partitions 1 --replication-factor 1
       /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --create --if-not-exists --topic city.incidents --partitions 1 --replication-factor 1
       /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --create --if-not-exists --topic emergency.inject --partitions 1 --replication-factor 1
       echo 'topics ready'
@@ -371,6 +372,7 @@ services:
       PORT: "8200"
       CAMERA_STATE_SOURCE: "${CAMERA_STATE_SOURCE:-kafka}"
       FLUSS_LOOKUP_URL: "${FLUSS_LOOKUP_URL:-http://fluss-lookup:8088}"
+      FLUSS_POLL_MS: "${FLUSS_POLL_MS:-10000}"
       HISTORY_QUERY_URL: "${HISTORY_QUERY_URL:-http://iceberg-query:8091}"
       MCP_URL: "${MCP_URL:-http://mcp:8092/mcp}"
       OSSIE_MODEL_PATH: /semantics/city-semantics.ossie.yaml
@@ -458,6 +460,7 @@ services:
       FLUSS_BOOTSTRAP: fluss-coordinator:9123
       FLUSS_DATABASE: fluss
       FLUSS_CAMERA_TABLE: fluss_camera_state
+      FLUSS_SCAN_LIMIT: "${FLUSS_SCAN_LIMIT:-300000}"
       PORT: "8088"
 
   # Phase 3 Iceberg warehouse. Separate from Fluss remote storage so a

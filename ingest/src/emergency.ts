@@ -13,16 +13,22 @@
  * Lifecycle: an incident spawns near a fire station's response area, the
  * nearest available appliance is assigned and drives toward it (~30 mph),
  * reports on-scene within the arrival geofence, stands down after a few
- * minutes, and the incident resolves. All movement is straight-line — the
- * demo's corridor logic lives in the agent, not here.
+ * minutes, and the incident resolves. Movement follows the OSRM polyline.
+ * After HITL APPROVED on corridor-blocked, ingest re-asks OSRM with an
+ * avoid on the blocked segment. REJECTED leaves the original route.
+ * Straight-line fallback stays when the driving fetch fails.
  */
 
 import { Kafka, type Consumer, type Producer } from "kafkajs";
 
 export const INJECT_TOPIC = "emergency.inject";
+export const REROUTE_TOPIC = "fleet.reroute";
 
 export const FLEET_TOPIC = "fleet.appliances";
 export const INCIDENTS_TOPIC = "city.incidents";
+
+const AVOID_RADIUS_M = 90;
+const AVOID_VIA_M = 280;
 
 const FLEET_TICK_MS = 5_000;
 const INCIDENT_SPAWN_MS = Number(process.env.EMERGENCY_INCIDENT_SPAWN_MS ?? 45_000);
@@ -169,15 +175,72 @@ export function spawnIncident(
  * floating over buildings and the Thames. On failure the appliance falls
  * back to straight-line movement (logged, rare).
  */
-async function fetchDrivingRoute(
+function geometryPoints(coordinates: [number, number][] | undefined): [number, number][] {
+  return (coordinates ?? [])
+    .filter(([lon, lat]) => Number.isFinite(lon) && Number.isFinite(lat))
+    .map(([lon, lat]) => [lon, lat] as [number, number]);
+}
+
+/** True when any vertex of the driving path sits inside the avoid radius. */
+export function routeHitsAvoid(
+  points: [number, number][],
+  avoid: { lat: number; lon: number },
+  radiusM = AVOID_RADIUS_M,
+): boolean {
+  return points.some(([lon, lat]) => distanceM(lat, lon, avoid.lat, avoid.lon) <= radiusM);
+}
+
+/** Prefer an OSRM alternative that stays outside the blocked segment. */
+export function pickAvoidingRoute(
+  routes: [number, number][][],
+  avoid: { lat: number; lon: number } | null,
+): [number, number][] | null {
+  const usable = routes.filter((points) => points.length >= 2);
+  if (!usable.length) return null;
+  if (!avoid) return usable[0];
+  return usable.find((points) => !routeHitsAvoid(points, avoid)) ?? null;
+}
+
+/** Offset a via point perpendicular to the appliance→incident line, away from the blockage. */
+export function viaAroundAvoid(
   from: { lat: number; lon: number },
   to: { lat: number; lon: number },
-): Promise<[number, number][]> {
-  // OSRM demo server: real driving geometry over OpenStreetMap. One call
-  // per incident assignment — trivially inside its fair-use envelope.
+  avoid: { lat: number; lon: number },
+  offsetM = AVOID_VIA_M,
+): { lat: number; lon: number } {
+  const latRad = (avoid.lat * Math.PI) / 180;
+  const dLat = to.lat - from.lat;
+  const dLon = (to.lon - from.lon) * Math.cos(latRad);
+  const norm = Math.hypot(dLat, dLon) || 1;
+  // Perpendicular unit vector in local metres.
+  const pLat = -dLon / norm;
+  const pLon = dLat / norm;
+  const metersPerDegLat = 111_320;
+  const metersPerDegLon = 111_320 * Math.cos(latRad) || 1;
+  const candidate = {
+    lat: avoid.lat + (pLat * offsetM) / metersPerDegLat,
+    lon: avoid.lon + (pLon * offsetM) / metersPerDegLon,
+  };
+  const other = {
+    lat: avoid.lat - (pLat * offsetM) / metersPerDegLat,
+    lon: avoid.lon - (pLon * offsetM) / metersPerDegLon,
+  };
+  // Keep the via on the side farther from the original straight line through the blockage.
+  const side = distanceM(from.lat, from.lon, candidate.lat, candidate.lon)
+    + distanceM(candidate.lat, candidate.lon, to.lat, to.lon);
+  const otherSide = distanceM(from.lat, from.lon, other.lat, other.lon)
+    + distanceM(other.lat, other.lon, to.lat, to.lon);
+  return side >= otherSide ? candidate : other;
+}
+
+async function fetchOsrmRoutes(
+  coords: string,
+  alternatives: boolean,
+): Promise<[number, number][][]> {
   const url =
     `https://router.project-osrm.org/route/v1/driving/` +
-    `${from.lon},${from.lat};${to.lon},${to.lat}?overview=full&geometries=geojson`;
+    `${coords}?overview=full&geometries=geojson` +
+    (alternatives ? "&alternatives=3" : "");
   const response = await fetch(url, {
     headers: { Accept: "application/json" },
     signal: AbortSignal.timeout(20_000),
@@ -186,12 +249,36 @@ async function fetchDrivingRoute(
   const data = (await response.json()) as {
     routes?: { geometry?: { coordinates?: [number, number][] } }[];
   };
-  const coordinates = data.routes?.[0]?.geometry?.coordinates ?? [];
-  const points = coordinates
-    .filter(([lon, lat]) => Number.isFinite(lon) && Number.isFinite(lat))
-    .map(([lon, lat]) => [lon, lat] as [number, number]);
-  if (points.length < 2) throw new Error("empty route geometry");
-  return points;
+  return (data.routes ?? [])
+    .map((route) => geometryPoints(route.geometry?.coordinates))
+    .filter((points) => points.length >= 2);
+}
+
+async function fetchDrivingRoute(
+  from: { lat: number; lon: number },
+  to: { lat: number; lon: number },
+  avoid?: { lat: number; lon: number } | null,
+): Promise<[number, number][]> {
+  // OSRM demo server: real driving geometry over OpenStreetMap. One call
+  // per incident assignment — trivially inside its fair-use envelope.
+  const direct = `${from.lon},${from.lat};${to.lon},${to.lat}`;
+  if (!avoid || !Number.isFinite(avoid.lat) || !Number.isFinite(avoid.lon)) {
+    const routes = await fetchOsrmRoutes(direct, false);
+    const points = routes[0] ?? [];
+    if (points.length < 2) throw new Error("empty route geometry");
+    return points;
+  }
+  const alternatives = await fetchOsrmRoutes(direct, true);
+  const picked = pickAvoidingRoute(alternatives, avoid);
+  if (picked) return picked;
+  const via = viaAroundAvoid(from, to, avoid);
+  const viaRoutes = await fetchOsrmRoutes(
+    `${from.lon},${from.lat};${via.lon},${via.lat};${to.lon},${to.lat}`,
+    false,
+  );
+  const viaPicked = pickAvoidingRoute(viaRoutes, avoid) ?? viaRoutes[0];
+  if (!viaPicked || viaPicked.length < 2) throw new Error("empty avoid route geometry");
+  return viaPicked;
 }
 
 /** Keep the published polyline small. Movement still uses the full OSRM path. */
@@ -370,11 +457,72 @@ export async function startInjectConsumer(state: EmergencyState): Promise<Consum
   return consumer;
 }
 
+export interface RerouteCommand {
+  appliance_id: string;
+  action_id?: string;
+  incident_id?: string;
+  disruption_id?: string;
+  avoid_lat?: number | null;
+  avoid_lon?: number | null;
+  actor?: string;
+  ts?: string;
+}
+
+/** Replace the committed polyline after HITL APPROVED on corridor-blocked. */
+export async function applyReroute(
+  state: EmergencyState,
+  command: RerouteCommand,
+): Promise<boolean> {
+  const appliance = state.appliances.get(command.appliance_id);
+  if (!appliance || appliance.status !== "en-route" || !appliance.incident_id) return false;
+  if (command.incident_id && command.incident_id !== appliance.incident_id) return false;
+  const incident = state.incidents.get(appliance.incident_id);
+  if (!incident || incident.status !== "open") return false;
+  const avoid = (typeof command.avoid_lat === "number" && typeof command.avoid_lon === "number")
+    ? { lat: command.avoid_lat, lon: command.avoid_lon }
+    : null;
+  const incidentId = appliance.incident_id;
+  const points = await fetchDrivingRoute(appliance, incident, avoid);
+  if (appliance.status !== "en-route" || appliance.incident_id !== incidentId) return false;
+  state.routes.set(appliance.appliance_id, { points, seg: 0 });
+  appliance.route = thinRoute(points);
+  console.log(`[emergency] reroute for ${appliance.appliance_id}: ${points.length} road points` +
+    (avoid ? " (OSRM avoid)" : " (OSRM)"));
+  return true;
+}
+
+/** Consume APPROVED corridor-blocked reroute commands from the agent executor. */
+export async function startRerouteConsumer(state: EmergencyState): Promise<Consumer> {
+  const consumer = new Kafka({ clientId: "emergency-reroute", brokers: BROKERS }).consumer({
+    groupId: `emergency-reroute-${Date.now()}`,
+  });
+  await consumer.connect();
+  await consumer.subscribe({ topic: REROUTE_TOPIC, fromBeginning: false });
+  await consumer.run({
+    eachMessage: async ({ message }) => {
+      if (!message.value) return;
+      try {
+        const command = JSON.parse(message.value.toString()) as RerouteCommand;
+        if (!command.appliance_id) return;
+        const applied = await applyReroute(state, command);
+        if (!applied) {
+          console.log(`[emergency] reroute skipped for ${command.appliance_id}`);
+        }
+      } catch (error) {
+        console.error(`[emergency] reroute failed: ${String(error).slice(0, 160)}`);
+      }
+    },
+  });
+  return consumer;
+}
+
 /** Start the emergency feed loop; returns its interval for shutdown. */
 export function startEmergencyFeed(producer: Producer): NodeJS.Timeout {
   const state = newEmergencyState();
   void startInjectConsumer(state).catch((error) =>
     console.error(`[emergency] inject consumer failed: ${String(error).slice(0, 160)}`));
+  void startRerouteConsumer(state).catch((error) =>
+    console.error(`[emergency] reroute consumer failed: ${String(error).slice(0, 160)}`));
   const tick = async () => {
     try {
       const { pings, incidents } = await emergencyTick(producer, state);

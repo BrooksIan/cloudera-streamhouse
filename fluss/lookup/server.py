@@ -24,10 +24,10 @@ from fastapi import FastAPI, HTTPException
 BOOTSTRAP = os.environ.get("FLUSS_BOOTSTRAP", "fluss-coordinator:9123")
 DATABASE = os.environ.get("FLUSS_DATABASE", "fluss")
 PORT = int(os.environ.get("PORT", "8088"))
-# Per-bucket scan cap. The agent-action PK table grows past 10k keys on a
-# long-running demo; a low cap drops corridor / dock / route rows and the
-# console HITL feed never sees them.
-SCAN_LIMIT = int(os.environ.get("FLUSS_SCAN_LIMIT", "100000"))
+# Per-bucket scan cap. The agent-action PK table is past 200k keys on a
+# long-running demo; a cap below the bucket size drops corridor / dock /
+# route rows and the console HITL feed never sees them.
+SCAN_LIMIT = int(os.environ.get("FLUSS_SCAN_LIMIT", "300000"))
 REPLAY_KIND = "replay-freshness"
 REPLAY_ID_RE = re.compile(r"^replay-[a-f0-9]{12}$")
 CAMERA_ID_RE = re.compile(r"^JamCams_[A-Za-z0-9._-]+$")
