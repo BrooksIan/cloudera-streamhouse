@@ -24,6 +24,8 @@ CREATE TABLE IF NOT EXISTS fluss.fluss.fluss_camera_state (
   ingested_at TIMESTAMP_LTZ(3),
   PRIMARY KEY (camera_id) NOT ENFORCED
 ) WITH (
+  'table.log.ttl' = '1 d',
+  'table.log.local-ttl' = '2 h',
   'bucket.num' = '4'
 );
 
@@ -46,6 +48,8 @@ CREATE TABLE IF NOT EXISTS fluss.fluss.fluss_disruption_state (
   ingested_at TIMESTAMP_LTZ(3),
   PRIMARY KEY (disruption_id) NOT ENFORCED
 ) WITH (
+  'table.log.ttl' = '1 d',
+  'table.log.local-ttl' = '2 h',
   'bucket.num' = '2'
 );
 
@@ -57,6 +61,8 @@ CREATE TABLE IF NOT EXISTS fluss.fluss.fluss_weather_state (
   observed_at STRING,
   PRIMARY KEY (location) NOT ENFORCED
 ) WITH (
+  'table.log.ttl' = '1 d',
+  'table.log.local-ttl' = '2 h',
   'bucket.num' = '1'
 );
 
@@ -67,6 +73,8 @@ CREATE TABLE IF NOT EXISTS fluss.fluss.fluss_air_state (
   updated_at STRING,
   PRIMARY KEY (location) NOT ENFORCED
 ) WITH (
+  'table.log.ttl' = '1 d',
+  'table.log.local-ttl' = '2 h',
   'bucket.num' = '1'
 );
 
@@ -82,6 +90,8 @@ CREATE TABLE IF NOT EXISTS fluss.fluss.fluss_dock_state (
   ingested_at TIMESTAMP_LTZ(3),
   PRIMARY KEY (dock_id) NOT ENFORCED
 ) WITH (
+  'table.log.ttl' = '1 d',
+  'table.log.local-ttl' = '2 h',
   'bucket.num' = '2'
 );
 
@@ -95,6 +105,8 @@ CREATE TABLE IF NOT EXISTS fluss.fluss.fluss_transit_state (
   ingested_at TIMESTAMP_LTZ(3),
   PRIMARY KEY (line_id) NOT ENFORCED
 ) WITH (
+  'table.log.ttl' = '1 d',
+  'table.log.local-ttl' = '2 h',
   'bucket.num' = '1'
 );
 
@@ -112,6 +124,8 @@ CREATE TABLE IF NOT EXISTS fluss.fluss.fluss_appliance_state (
   `timestamp` STRING,
   PRIMARY KEY (appliance_id) NOT ENFORCED
 ) WITH (
+  'table.log.ttl' = '1 d',
+  'table.log.local-ttl' = '2 h',
   'bucket.num' = '1'
 );
 
@@ -127,6 +141,8 @@ CREATE TABLE IF NOT EXISTS fluss.fluss.fluss_incident_state (
   resolved_at STRING,
   PRIMARY KEY (incident_id) NOT ENFORCED
 ) WITH (
+  'table.log.ttl' = '1 d',
+  'table.log.local-ttl' = '2 h',
   'bucket.num' = '1'
 );
 
@@ -144,6 +160,8 @@ CREATE TABLE IF NOT EXISTS fluss.fluss.fluss_bus_state (
   `timestamp` STRING,
   PRIMARY KEY (vehicle_id) NOT ENFORCED
 ) WITH (
+  'table.log.ttl' = '1 d',
+  'table.log.local-ttl' = '2 h',
   'bucket.num' = '4',
   'table.kv.ttl' = '5 min'
 );
@@ -162,6 +180,8 @@ CREATE TABLE IF NOT EXISTS fluss.fluss.fluss_train_state (
   `timestamp` STRING,
   PRIMARY KEY (train_id) NOT ENFORCED
 ) WITH (
+  'table.log.ttl' = '1 d',
+  'table.log.local-ttl' = '2 h',
   'bucket.num' = '1',
   'table.kv.ttl' = '5 min'
 );

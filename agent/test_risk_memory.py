@@ -16,7 +16,24 @@ class SkillPackTest(unittest.TestCase):
         self.assertIn("PENDING_APPROVAL", text)
         self.assertIn("Do not approve or reject", text)
         self.assertIn("600000", text)
+        self.assertIn("advisory", text)
+        self.assertIn("visually blind", text)
+        self.assertIn("lookup_vision", text)
         self.assertTrue(city_skill.skill_file().is_file())
+        prompt = city_skill.skill_instructions()
+        self.assertIn("advisory", prompt)
+        self.assertIn("PENDING_APPROVAL", prompt)
+        self.assertTrue(city_skill.skills_ready())
+        self.assertEqual(
+            city_skill.skill_names_for_domain("camera"),
+            ("city-ops", "camera-ops", "corridor-ops"),
+        )
+        self.assertIn("lookup_camera", city_skill.skill_text("camera-ops"))
+        self.assertIn("lookup_vision", city_skill.skill_text("corridor-ops"))
+        self.assertIn("lookup_dock", city_skill.skill_text("mobility-ops"))
+        self.assertIn("lookup_journey", city_skill.skill_text("transit-ops"))
+        self.assertIn("Camera-ops Skill", city_skill.skill_instructions("camera"))
+        self.assertIn("Corridor-ops Skill", city_skill.skill_instructions("emergency"))
 
 
 class RiskScoreTest(unittest.TestCase):

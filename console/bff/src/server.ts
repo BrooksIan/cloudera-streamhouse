@@ -109,6 +109,15 @@ const pendingByEntity = new Map<string, string>();
 // ones. Corridor, dock, route, and arrival rows count toward that cap —
 // the UI only renders the top 30.
 const MAX_AGENT_ACTIONS = Number(process.env.MAX_AGENT_ACTIONS ?? 1000);
+// Demo and e2e cards that must survive a dock/camera resolved flood.
+const PINNED_ACTION_KINDS = new Set([
+  "route-advisory",
+  "replay-freshness",
+  "corridor-blocked",
+  "corridor-degraded",
+  "arrival-confirmed",
+]);
+const PINNED_ACTION_PER_KIND = 5;
 
 function isLivePending(action: AgentAction): boolean {
   return action.status === "PENDING_APPROVAL" && !action.superseded_by;
@@ -117,15 +126,22 @@ function isLivePending(action: AgentAction): boolean {
 function boundAgentActions(rows: Iterable<AgentAction>): Map<string, AgentAction> {
   const ranked = [...rows].sort((a, b) => (a.updated_ts < b.updated_ts ? 1 : -1));
   const kept = new Map<string, AgentAction>();
+  const pinned = new Map<string, number>();
   let keptResolved = 0;
   for (const action of ranked) {
     if (isLivePending(action)) {
       kept.set(action.action_id, action);
       continue;
     }
-    if (keptResolved < MAX_AGENT_ACTIONS) {
+    // Superseded pending rows are hidden on the feed. Counting them as
+    // resolved fills the cap and drops older executed route/replay cards.
+    if (action.status === "PENDING_APPROVAL") continue;
+    const pinCount = pinned.get(action.kind) ?? 0;
+    const pin = PINNED_ACTION_KINDS.has(action.kind) && pinCount < PINNED_ACTION_PER_KIND;
+    if (keptResolved < MAX_AGENT_ACTIONS || pin) {
       kept.set(action.action_id, action);
-      keptResolved += 1;
+      if (keptResolved < MAX_AGENT_ACTIONS) keptResolved += 1;
+      if (pin) pinned.set(action.kind, pinCount + 1);
     }
   }
   return kept;

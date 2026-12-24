@@ -40,7 +40,12 @@ KIND_TOOL_ORDER = {
         "lookup_camera", "lookup_camera_history", "lookup_weather",
     ),
 }
-BLOCKED_TOOLS = frozenset({"agent_decide", "city_camera_replay"})
+BLOCKED_TOOLS = frozenset({
+    "agent_decide",
+    "city_camera_replay",
+    "load_skill",
+    "bash",
+})
 
 
 def _field(messages: list[dict], name: str) -> str:

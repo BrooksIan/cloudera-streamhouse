@@ -46,7 +46,19 @@ if [ "$FLUSS_SINK" = "1" ]; then
     "ALTER TABLE fluss.fluss.fluss_corridor_state ADD vision_label STRING" \
     "ALTER TABLE fluss.fluss.fluss_corridor_state ADD vision_caption STRING" \
     "ALTER TABLE fluss.fluss.fluss_corridor_state ADD vision_camera_id STRING" \
-    "ALTER TABLE fluss.fluss.fluss_corridor_state ADD vision_ts STRING"
+    "ALTER TABLE fluss.fluss.fluss_corridor_state ADD vision_ts STRING" \
+    "ALTER TABLE fluss.fluss.fluss_camera_state SET ('table.log.ttl' = '1 d', 'table.log.local-ttl' = '2 h')" \
+    "ALTER TABLE fluss.fluss.fluss_disruption_state SET ('table.log.ttl' = '1 d', 'table.log.local-ttl' = '2 h')" \
+    "ALTER TABLE fluss.fluss.fluss_weather_state SET ('table.log.ttl' = '1 d', 'table.log.local-ttl' = '2 h')" \
+    "ALTER TABLE fluss.fluss.fluss_air_state SET ('table.log.ttl' = '1 d', 'table.log.local-ttl' = '2 h')" \
+    "ALTER TABLE fluss.fluss.fluss_dock_state SET ('table.log.ttl' = '1 d', 'table.log.local-ttl' = '2 h')" \
+    "ALTER TABLE fluss.fluss.fluss_transit_state SET ('table.log.ttl' = '1 d', 'table.log.local-ttl' = '2 h')" \
+    "ALTER TABLE fluss.fluss.fluss_appliance_state SET ('table.log.ttl' = '1 d', 'table.log.local-ttl' = '2 h')" \
+    "ALTER TABLE fluss.fluss.fluss_incident_state SET ('table.log.ttl' = '1 d', 'table.log.local-ttl' = '2 h')" \
+    "ALTER TABLE fluss.fluss.fluss_bus_state SET ('table.log.ttl' = '1 d', 'table.log.local-ttl' = '2 h')" \
+    "ALTER TABLE fluss.fluss.fluss_train_state SET ('table.log.ttl' = '1 d', 'table.log.local-ttl' = '2 h')" \
+    "ALTER TABLE fluss.fluss.fluss_agent_action SET ('table.log.ttl' = '1 d', 'table.log.local-ttl' = '2 h')" \
+    "ALTER TABLE fluss.fluss.fluss_corridor_state SET ('table.log.ttl' = '1 d', 'table.log.local-ttl' = '2 h')"
   do
     printf '%s\n' \
       "CREATE CATALOG fluss WITH ('type' = 'fluss', 'bootstrap.servers' = 'fluss-coordinator:9123');" \

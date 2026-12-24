@@ -228,4 +228,4 @@ Measured 24 Dec 2026 evening on the warm Fluss profile. Lookup now deletes bus a
 | History `/api/history/audit` | **45.9 s** every read | first read **45.9 s**, repeat **4 ms** |
 | JamCam `/api/camera-image/:id` | **336–352 ms** every fetch | first fetch **336–352 ms**, same 30 s bucket **2 ms** (`X-Image-Cache: hit`) |
 
-The duty board stayed LIVE with 890 cameras, about 3,000 buses, HITL on, and pending corridor cards. Lookup memory was **1.63 GiB** after the first 510k-key action scan and retain pass. BFF stayed at **81 MiB**.
+The duty board stayed LIVE with 890 cameras, about 3,000 buses, HITL on, and pending corridor cards. Lookup memory was **1.63 GiB** after the first 510k-key action scan and retain pass. After that table shrank, a lookup recreate scanned 60,000 remaining keys and settled at **300 MiB**. Warmup and retain now drop the scan list and collect garbage so a later large pass does not keep that spike. BFF stayed at **81 MiB**.

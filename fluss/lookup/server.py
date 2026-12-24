@@ -26,6 +26,7 @@ intermediate updates.
 from __future__ import annotations
 
 import asyncio
+import gc
 import os
 import re
 import time
@@ -529,7 +530,10 @@ async def _run_action_cache() -> None:
                 async with _action_cache_lock:
                     if not _action_cache_ready:
                         offsets = await _latest_offsets("actions")
-                        _index_action_rows(await scan_table("actions"))
+                        rows = await scan_table("actions")
+                        _index_action_rows(rows)
+                        del rows
+                        gc.collect()
                         print(
                             f"[lookup] action cache ready: {_action_count} keys, "
                             f"{len(_live_actions)} live",
@@ -613,6 +617,7 @@ async def _retain_actions() -> None:
     now_ms = time.time() * 1000
     rows = await scan_table("actions")
     drop = action_ids_to_drop(rows, now_ms)
+    del rows
     deleted = await _delete_keys("actions", drop)
     if deleted:
         async with _action_cache_lock:
@@ -621,6 +626,7 @@ async def _retain_actions() -> None:
                 _live_actions.pop(key, None)
             _action_count = len(_action_ids)
         print(f"[lookup] retain actions: deleted={deleted} remaining={_action_count}", flush=True)
+    gc.collect()
 
 
 async def _run_retain() -> None:

@@ -346,7 +346,8 @@ and throttle in short-term memory, then a camera, mobility, transit, or
 emergency ReAct sub-agent drafts the ticket. Corridor tickets also ask the
 camera sub-agent for stills ahead. Each draft stamps a typed risk score from
 the decision model and one similar HITL note from Chroma. The city-ops Skill
-packages the Ossie SLA and the HITL write path. Detector, executor, and the
+packages the Ossie SLA and the HITL write path. Camera, corridor, mobility,
+and transit Skills sit beside it on the ReAct children. Detector, executor, and the
 HITL gate stay in the framework-free modules; `AGENT_RUNTIME=framework`
 restores the pre-2.5 wrapper.
 Without `MISTRAL_API_KEY` a local OpenAI-compatible stub still drives the ReAct
@@ -861,7 +862,7 @@ Numbers and rollback flags are in [`fluss-baseline.md`](fluss-baseline.md).
 | **6.6** | Agent looks up disruption, weather, air, transit, and incident context from Fluss at event time. `AGENT_CONTEXT=broadcast` restores the Kafka cache |
 | **6.7** | Camera and corridor PK rows split writers by column. `FLUSS_PARTIAL=0` restores full-row upserts |
 | **6.8** | Decision gate: Fluss lake tiering did not produce queryable History. The Iceberg append job stays |
-| **serving retain** | Lookup deletes stale GPS, resolved incidents, and action keys outside the live window. `FLUSS_RETAIN=0` disables the loop. Ingest drops bus GPS older than three minutes so republished stale fixes cannot restore deleted rows. New bus/train tables set `table.kv.ttl` |
+| **serving retain** | Lookup deletes stale GPS, resolved incidents, and action keys outside the live window. `FLUSS_RETAIN=0` disables the loop. Ingest drops bus GPS older than three minutes so republished stale fixes cannot restore deleted rows. New bus/train tables set `table.kv.ttl`. PK changelogs keep one day of history and two hours of local segments; current KV rows stay |
 
 **Rollback:** `CAMERA_STATE_SOURCE=kafka` returns serving to the Kafka-only
 stack. The flags above restore each Fluss-profile change on its own.

@@ -196,6 +196,21 @@ class StubPlannerTest(unittest.TestCase):
         args = json.loads(message["tool_calls"][0]["function"]["arguments"])
         self.assertEqual(args["camera_id"], "JamCams_00001.00101")
 
+    def test_skill_tools_do_not_block_camera_lookup(self):
+        body = {
+            "model": "streamhouse-react-stub",
+            "messages": [{"role": "user", "content": "camera_id: JamCams_00001.00101"}],
+            "tools": [
+                {"type": "function", "function": {"name": "load_skill"}},
+                {"type": "function", "function": {"name": "bash"}},
+                {"type": "function", "function": {"name": "lookup_camera"}},
+            ],
+        }
+        plan = openai_stub.plan(body)
+        message = plan["choices"][0]["message"]
+        self.assertEqual(plan["choices"][0]["finish_reason"], "tool_calls")
+        self.assertEqual(message["tool_calls"][0]["function"]["name"], "lookup_camera")
+
     def test_second_turn_drafts_recommendation(self):
         body = {
             "messages": [

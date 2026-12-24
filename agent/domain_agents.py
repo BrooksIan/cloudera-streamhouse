@@ -143,7 +143,7 @@ def build_domain_agent(name: str):
     from flink_agents.api.tools.tool import Tool
 
     spec = DOMAINS[name]
-    skill_line = city_skill.skill_instructions()
+    skill_line = city_skill.skill_instructions(name)
     prompt = Prompt.from_messages(
         messages=[
             ChatMessage.of(MessageRole.SYSTEM, f"{spec['prompt']} {skill_line}"),
@@ -152,7 +152,9 @@ def build_domain_agent(name: str):
     )
     skills = None
     skill_root = city_skill.skill_dir()
-    if (skill_root / city_skill.SKILL_NAME / "SKILL.md").is_file():
+    if city_skill.skills_ready() or (
+        skill_root / city_skill.SKILL_NAME / "SKILL.md"
+    ).is_file():
         from flink_agents.api.skills import Skills
         skills = Skills.from_local_dir(str(skill_root))
     agent = ReActAgent(

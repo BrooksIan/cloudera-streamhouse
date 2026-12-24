@@ -1121,7 +1121,9 @@ def build(env: StreamExecutionEnvironment):
               updated_ts STRING,
               PRIMARY KEY (action_id) NOT ENFORCED
             ) WITH (
-              'bucket.num' = '2'
+              'bucket.num' = '2',
+              'table.log.ttl' = '1 d',
+              'table.log.local-ttl' = '2 h'
             )""")
         t_env.execute_sql("""
             CREATE TABLE IF NOT EXISTS fluss.fluss.fluss_corridor_state (
@@ -1136,7 +1138,9 @@ def build(env: StreamExecutionEnvironment):
               vision_ts STRING,
               PRIMARY KEY (appliance_id) NOT ENFORCED
             ) WITH (
-              'bucket.num' = '1'
+              'bucket.num' = '1',
+              'table.log.ttl' = '1 d',
+              'table.log.local-ttl' = '2 h'
             )""")
 
     # Pipeline A: camera current state + broadcast city context -> breach
