@@ -7,7 +7,9 @@ recommendations (Mistral when MISTRAL_API_KEY is set, rule-based otherwise)
 and holds every consequential action at a HITL gate (agent.actions,
 PENDING_APPROVAL). Approvals arrive on agent.control and are executed by a
 second pipeline in the same job — the Ratatoskr recommend → approve → act
-phasing, with an audit event per decision.
+phasing, with an audit event per decision. In the Fluss profile, camera,
+dock, and corridor correlation looks up city context from Fluss at event
+time; AGENT_CONTEXT=broadcast restores the Kafka broadcast cache.
 
 I/O is Table API (SQL DDL over the Kafka connector already on the cluster);
 logic is framework-free code in detector.py / executor.py / mistral.py.
@@ -46,6 +48,7 @@ def alias_fields(*names):
 
 import detector
 import executor
+import fluss_tools
 import fusion
 import journey
 import mistral
@@ -61,6 +64,13 @@ AGENT_CAMERA_SOURCE = os.environ.get(
     "AGENT_CAMERA_SOURCE", "fluss" if FLUSS_SINK else "kafka"
 ).lower()
 USE_FLUSS_CAMERAS = FLUSS_SINK and AGENT_CAMERA_SOURCE != "kafka"
+# Fluss profile looks up disruption/weather/air/transit/incidents at event
+# time so Flink state stays proportional to open keys. Kafka-only, and
+# AGENT_CONTEXT=broadcast, keep the fused Kafka broadcast cache.
+AGENT_CONTEXT = os.environ.get(
+    "AGENT_CONTEXT", "lookup" if FLUSS_SINK else "broadcast"
+).lower()
+USE_LOOKUP_CONTEXT = FLUSS_SINK and AGENT_CONTEXT != "broadcast"
 SLA_MS = ossie.freshness_sla_ms()
 RE_EMIT_MS = float(__import__("os").environ.get("RE_EMIT_MS", 1_800_000))
 
@@ -450,6 +460,227 @@ class EmergencyDetector(KeyedBroadcastProcessFunction):
         yield Row8(action)
 
 
+def _lookup_city_context():
+    """Fluss scan/lookup at event time. Failures degrade to empty context."""
+    try:
+        return fluss_tools.city_context()
+    except Exception:  # noqa: BLE001 — missing context stays a plain ticket
+        return {
+            "disruptions": [],
+            "weather": None,
+            "air": None,
+            "transit": [],
+            "incidents": {},
+        }
+
+
+def _lookup_incident_row(incident_id: str | None):
+    """PK lookup of the incident named on the appliance GPS ping."""
+    if not incident_id:
+        return None
+    try:
+        row = fluss_tools._lookup("incidents", str(incident_id))
+    except Exception:  # noqa: BLE001 — missing incident stays a plain ping
+        return None
+    if not row or row.get("ok") is False:
+        return None
+    if row.get("status") == "resolved":
+        return None
+    return row
+
+
+def _lookup_weather_row():
+    try:
+        row = fluss_tools._lookup("weather", "london")
+    except Exception:  # noqa: BLE001
+        return None
+    if not row or row.get("ok") is False:
+        return None
+    return row
+
+
+class BreachLookupDetector(KeyedProcessFunction):
+    """Keyed by camera_id; correlates a breach against Fluss city context."""
+
+    def open(self, ctx):
+        self.state = ctx.get_state(ValueStateDescriptor("camera_dupe", Types.PICKLED_BYTE_ARRAY()))
+
+    def process_element(self, value, ctx):
+        ev = {
+            "camera_id": value[0],
+            "common_name": value[1] or value[0],
+            "available": bool(value[4]),
+            "capture_ts": value[7],
+            "ingested_at": value[8],
+        }
+        camera_lat, camera_lon = value[2], value[3]
+        now_ms = time.time() * 1000
+        stale = detector.staleness_ms(ev["capture_ts"], ev["ingested_at"])
+        kind = detector.classify(ev["available"], stale, SLA_MS)
+        prev = self.state.value()
+        if not detector.should_emit(prev, kind, now_ms, RE_EMIT_MS):
+            self.state.update(detector.next_state(kind, now_ms, prev))
+            return
+        evidence = detector.evidence(
+            ev["available"], ev["capture_ts"], ev["ingested_at"], stale, SLA_MS,
+            camera_lat, camera_lon)
+        city = _lookup_city_context()
+        kind, evidence, override = fusion.correlate(
+            kind, evidence, camera_lat, camera_lon,
+            city["disruptions"], city["weather"], city["air"])
+        if react_enrich.agents_enabled():
+            recommendation = override or detector.recommendation_for(kind, evidence)
+        else:
+            recommendation = (mistral.draft_with_mistral(kind, evidence)
+                              or override
+                              or detector.recommendation_for(kind, evidence))
+        action = detector.make_action(
+            ev["camera_id"], ev["common_name"], kind, evidence,
+            datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
+            f"act-{uuid.uuid4().hex[:12]}",
+            recommendation,
+        )
+        self.state.update(detector.next_state(kind, now_ms, prev))
+        yield Row8(action)
+
+
+class DockLookupDetector(KeyedProcessFunction):
+    """Keyed by dock_id; enriches extremes with Fluss weather and transit."""
+
+    def open(self, ctx):
+        self.state = ctx.get_state(ValueStateDescriptor("dock_cycle", Types.PICKLED_BYTE_ARRAY()))
+
+    def process_element(self, value, ctx):
+        dock = value.as_dict()
+        for field in ("bikes", "empty_docks", "total_docks"):
+            if dock.get(field) is not None:
+                dock[field] = int(dock[field])
+        now_ms = time.time() * 1000
+        dock_state = detector.classify_dock(dock.get("bikes"), dock.get("empty_docks"))
+        prev = self.state.value()
+        city = _lookup_city_context()
+        disrupted = [t for t in city["transit"] if t.get("disrupted", False)]
+        correlation = detector.dock_correlation(dock_state, disrupted, city["weather"])
+        if not detector.dock_should_emit(
+                prev, dock_state, correlation is not None, now_ms, RE_EMIT_MS):
+            self.state.update(detector.dock_next_state(dock_state, now_ms, prev))
+            return
+        evidence = detector.dock_evidence(dock)
+        if correlation:
+            evidence["correlation"] = correlation
+        action = detector.make_action(
+            dock["dock_id"], dock["common_name"], detector.KIND_DOCK_REBALANCE, evidence,
+            datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
+            f"dock-{uuid.uuid4().hex[:12]}",
+            detector.dock_recommendation(dock_state, evidence, correlation),
+        )
+        self.state.update(detector.dock_next_state(dock_state, now_ms, prev))
+        yield Row8(action)
+
+
+class EmergencyLookupDetector(KeyedProcessFunction):
+    """Keyed by appliance_id; verifies the corridor against Fluss context."""
+
+    def open(self, ctx):
+        self.state = ctx.get_state(ValueStateDescriptor("appliance_corr", Types.PICKLED_BYTE_ARRAY()))
+
+    def process_element(self, value, ctx):
+        appliance = value.as_dict()
+        now_ms = time.time() * 1000
+        prev = self.state.value()
+        incident = _lookup_incident_row(appliance.get("incident_id"))
+        if not incident:
+            self.state.update({})
+            return
+        arrival_dist = detector.haversine_m(
+            appliance.get("lat"), appliance.get("lon"),
+            incident.get("lat"), incident.get("lon"))
+        if arrival_dist is not None and arrival_dist <= detector.ARRIVAL_RADIUS_M:
+            if not detector.emergency_should_emit(
+                    prev, detector.KIND_ARRIVAL, incident.get("incident_id"),
+                    None, now_ms, RE_EMIT_MS):
+                return
+            self.state.update(detector.emergency_next_state(
+                detector.KIND_ARRIVAL, incident.get("incident_id"), None, now_ms))
+            ev = {
+                "incident_id": incident.get("incident_id"),
+                "incident_type": incident.get("type"),
+                "address": incident.get("address"),
+                "lat": appliance.get("lat"), "lon": appliance.get("lon"),
+                "distance_m": round(arrival_dist),
+            }
+            action = detector.make_action(
+                value[0], appliance.get("call_sign") or value[0], detector.KIND_ARRIVAL, ev,
+                datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
+                f"arr-{uuid.uuid4().hex[:12]}",
+                f"On scene at {ev.get('address')} ({ev.get('incident_type')}); "
+                f"corridor approach recorded for the audit trail.",
+            )
+            action["status"] = "EXECUTED"
+            yield Row8(action)
+            return
+
+        try:
+            disruptions = [
+                row for row in fluss_tools.scan_table("disruptions")
+                if row.get("active", False)
+            ]
+        except Exception:  # noqa: BLE001 — missing works stay a plain corridor
+            disruptions = []
+        verdict, disruption = detector.corridor_verdict(appliance, disruptions)
+        if verdict == detector.KIND_OK:
+            self.state.update({})
+            return
+        disruption_id = (disruption or {}).get("disruption_id")
+        if not detector.emergency_should_emit(
+                prev, verdict, incident.get("incident_id"), disruption_id, now_ms, RE_EMIT_MS):
+            return
+        self.state.update(detector.emergency_next_state(
+            verdict, incident.get("incident_id"), disruption_id, now_ms))
+        blockage_dist = detector.haversine_m(
+            appliance.get("lat"), appliance.get("lon"),
+            (disruption or {}).get("lat"), (disruption or {}).get("lon"))
+        ev = {
+            "incident_id": incident.get("incident_id"),
+            "incident_type": incident.get("type"),
+            "appliance_id": value[0],
+            "appliance_status": appliance.get("status"),
+            "disruption_id": disruption_id,
+            "disruption_road": (disruption or {}).get("road"),
+            "disruption_category": (disruption or {}).get("category"),
+            "blockage_distance_m": None if blockage_dist is None else round(blockage_dist),
+            "lat": appliance.get("lat"), "lon": appliance.get("lon"),
+            "disruption_lat": (disruption or {}).get("lat"),
+            "disruption_lon": (disruption or {}).get("lon"),
+            "kind": verdict,
+            "tims_kind": verdict,
+        }
+        weather = _lookup_weather_row()
+        if react_enrich.agents_enabled():
+            try:
+                ev = vision.attach_corridor_vision(ev, appliance=appliance, weather=weather)
+            except Exception:  # noqa: BLE001 - vision must not drop the ticket
+                ev = dict(ev)
+                ev["vision"] = {
+                    "label": "unreadable",
+                    "caption": "vision spike failed",
+                    "confidence": 0.0,
+                    "visually_blind": True,
+                }
+            fused = str(ev.get("fused_kind") or verdict)
+            if fused in (detector.KIND_CORRIDOR_BLOCKED, detector.KIND_CORRIDOR_DEGRADED):
+                verdict = fused
+        action = detector.make_action(
+            value[0], appliance.get("call_sign") or value[0], verdict, ev,
+            datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
+            f"cor-{uuid.uuid4().hex[:12]}",
+            detector.emergency_recommendation(verdict, ev),
+        )
+        if verdict == detector.KIND_CORRIDOR_DEGRADED:
+            action["status"] = "EXECUTED"
+        yield Row8(action)
+
+
 class DecisionExecutorWithAudit(FlatMapFunction):
     """Emits (action_record, audit_record_or_None) pairs via two side outputs."""
 
@@ -827,31 +1058,9 @@ def build(env: StreamExecutionEnvironment):
             "capture_ts, ingested_at FROM observations")
         obs_stream = t_env.to_append_stream(obs, OBS_ROW)
 
-    # City context: tag each domain record, union, broadcast to every
-    # detector subtask so a camera breach can correlate across domains.
-    disruption_rows = t_env.to_append_stream(t_env.sql_query(
-        "SELECT disruption_id, road, category, subcategory, severity, lat, lon, "
-        "start_ts, end_ts, comments, active, has_closures, level_of_interest, "
-        "is_provisional, url, ingested_at FROM context_disruptions"),
-        Types.ROW_NAMED(
-            ["disruption_id", "road", "category", "subcategory", "severity", "lat",
-             "lon", "start_ts", "end_ts", "comments", "active", "has_closures",
-             "level_of_interest", "is_provisional", "url", "ingested_at"],
-            [Types.STRING(), Types.STRING(), Types.STRING(), Types.STRING(),
-             Types.STRING(), Types.DOUBLE(), Types.DOUBLE(), Types.STRING(),
-             Types.STRING(), Types.STRING(), Types.BOOLEAN(), Types.BOOLEAN(),
-             Types.STRING(), Types.BOOLEAN(), Types.STRING(), Types.STRING()]))
-    weather_rows = t_env.to_append_stream(t_env.sql_query(
-        "SELECT location, temperature_c, precipitation_mm, wind_kph, observed_at "
-        "FROM context_weather"),
-        Types.ROW_NAMED(
-            ["location", "temperature_c", "precipitation_mm", "wind_kph", "observed_at"],
-            [Types.STRING(), Types.DOUBLE(), Types.DOUBLE(), Types.DOUBLE(), Types.STRING()]))
-    air_rows = t_env.to_append_stream(t_env.sql_query(
-        "SELECT location, forecast_band, forecast_summary, updated_at FROM context_air"),
-        Types.ROW_NAMED(
-            ["location", "forecast_band", "forecast_summary", "updated_at"],
-            [Types.STRING(), Types.STRING(), Types.STRING(), Types.STRING()]))
+    # City context: lookup mode reads Fluss at event time. Broadcast mode
+    # tags each Kafka domain record, unions, and caches the city on every
+    # detector subtask.
     transit_rows = t_env.to_append_stream(t_env.sql_query(
         "SELECT line_id, line_name, mode, status, reason, disrupted, ingested_at FROM context_transit"),
         Types.ROW_NAMED(
@@ -859,32 +1068,58 @@ def build(env: StreamExecutionEnvironment):
             [Types.STRING(), Types.STRING(), Types.STRING(), Types.STRING(),
              Types.STRING(), Types.BOOLEAN(), Types.STRING()]))
 
-    incident_rows = t_env.to_append_stream(t_env.sql_query(
-        "SELECT incident_id, type, address, lat, lon, assigned, "
-        "status, opened_at, resolved_at FROM context_incidents"),
-        INCIDENT_ROW)
-
-    context = disruption_rows.map(
-        lambda r: Row("disruption", str(r[0]), json.dumps(r.as_dict())),
-        output_type=CONTEXT_ROW).union(
-        weather_rows.map(lambda r: Row("weather", str(r[0]), json.dumps(r.as_dict())),
+    if USE_LOOKUP_CONTEXT:
+        actions = (obs_stream
+                   .key_by(lambda r: r[0])
+                   .process(BreachLookupDetector(), output_type=ACTION_ROW))
+    else:
+        disruption_rows = t_env.to_append_stream(t_env.sql_query(
+            "SELECT disruption_id, road, category, subcategory, severity, lat, lon, "
+            "start_ts, end_ts, comments, active, has_closures, level_of_interest, "
+            "is_provisional, url, ingested_at FROM context_disruptions"),
+            Types.ROW_NAMED(
+                ["disruption_id", "road", "category", "subcategory", "severity", "lat",
+                 "lon", "start_ts", "end_ts", "comments", "active", "has_closures",
+                 "level_of_interest", "is_provisional", "url", "ingested_at"],
+                [Types.STRING(), Types.STRING(), Types.STRING(), Types.STRING(),
+                 Types.STRING(), Types.DOUBLE(), Types.DOUBLE(), Types.STRING(),
+                 Types.STRING(), Types.STRING(), Types.BOOLEAN(), Types.BOOLEAN(),
+                 Types.STRING(), Types.BOOLEAN(), Types.STRING(), Types.STRING()]))
+        weather_rows = t_env.to_append_stream(t_env.sql_query(
+            "SELECT location, temperature_c, precipitation_mm, wind_kph, observed_at "
+            "FROM context_weather"),
+            Types.ROW_NAMED(
+                ["location", "temperature_c", "precipitation_mm", "wind_kph", "observed_at"],
+                [Types.STRING(), Types.DOUBLE(), Types.DOUBLE(), Types.DOUBLE(), Types.STRING()]))
+        air_rows = t_env.to_append_stream(t_env.sql_query(
+            "SELECT location, forecast_band, forecast_summary, updated_at FROM context_air"),
+            Types.ROW_NAMED(
+                ["location", "forecast_band", "forecast_summary", "updated_at"],
+                [Types.STRING(), Types.STRING(), Types.STRING(), Types.STRING()]))
+        incident_rows = t_env.to_append_stream(t_env.sql_query(
+            "SELECT incident_id, type, address, lat, lon, assigned, "
+            "status, opened_at, resolved_at FROM context_incidents"),
+            INCIDENT_ROW)
+        context = disruption_rows.map(
+            lambda r: Row("disruption", str(r[0]), json.dumps(r.as_dict())),
+            output_type=CONTEXT_ROW).union(
+            weather_rows.map(lambda r: Row("weather", str(r[0]), json.dumps(r.as_dict())),
+                             output_type=CONTEXT_ROW)).union(
+            air_rows.map(lambda r: Row("air", str(r[0]), json.dumps(r.as_dict())),
                          output_type=CONTEXT_ROW)).union(
-        air_rows.map(lambda r: Row("air", str(r[0]), json.dumps(r.as_dict())),
-                     output_type=CONTEXT_ROW)).union(
-        transit_rows.map(lambda r: Row("transit", str(r[0]), json.dumps(r.as_dict())),
-                         output_type=CONTEXT_ROW)).union(
-        incident_rows.map(
-            lambda r: Row("incident", str(r[5]) if r[5] else "", json.dumps(r.as_dict())),
-            output_type=CONTEXT_ROW))
-
-    context_descriptor = BreachDetector.CONTEXT_DESCRIPTOR
-    actions = (obs_stream
-               .key_by(lambda r: r[0])
-               .connect(context.broadcast(context_descriptor))
-               .process(BreachDetector(), output_type=ACTION_ROW))
+            transit_rows.map(lambda r: Row("transit", str(r[0]), json.dumps(r.as_dict())),
+                             output_type=CONTEXT_ROW)).union(
+            incident_rows.map(
+                lambda r: Row("incident", str(r[5]) if r[5] else "", json.dumps(r.as_dict())),
+                output_type=CONTEXT_ROW))
+        context_descriptor = BreachDetector.CONTEXT_DESCRIPTOR
+        actions = (obs_stream
+                   .key_by(lambda r: r[0])
+                   .connect(context.broadcast(context_descriptor))
+                   .process(BreachDetector(), output_type=ACTION_ROW))
 
     # Pipeline C: dock occupancy -> extreme detection -> rebalance actions.
-    docks_stream = (
+    docks_keyed = (
         t_env.to_append_stream(
             t_env.sql_query(
                 "SELECT dock_id, common_name, lat, lon, "
@@ -892,9 +1127,13 @@ def build(env: StreamExecutionEnvironment):
                 "CAST(total_docks AS DOUBLE) AS total_docks, installed, ingested_at "
                 "FROM context_docks"),
             DOCK_ROW)
-        .key_by(lambda r: r[0])
-        .connect(context.broadcast(context_descriptor))
-        .process(DockDetector(), output_type=ACTION_ROW))
+        .key_by(lambda r: r[0]))
+    if USE_LOOKUP_CONTEXT:
+        docks_stream = docks_keyed.process(DockLookupDetector(), output_type=ACTION_ROW)
+    else:
+        docks_stream = (docks_keyed
+                        .connect(context.broadcast(context_descriptor))
+                        .process(DockDetector(), output_type=ACTION_ROW))
 
     # Pipeline E: rail line disruption -> Journey Planner -> route advisories.
     transit_stream = (
@@ -902,17 +1141,21 @@ def build(env: StreamExecutionEnvironment):
         .key_by(lambda r: r[0])
         .process(TransitDetector(), output_type=ACTION_ROW))
 
-    # Pipeline F: appliance GPS + broadcast context -> corridor verification.
-    fleet_stream = (
+    # Pipeline F: appliance GPS + city context -> corridor verification.
+    fleet_keyed = (
         t_env.to_append_stream(
             t_env.sql_query(
                 "SELECT appliance_id, call_sign, station, lat, lon, bearing, "
                 "speed_kph, status, incident_id, incident_type, `timestamp` "
                 "FROM context_fleet"),
             FLEET_ROW)
-        .key_by(lambda r: r[0])
-        .connect(context.broadcast(context_descriptor))
-        .process(EmergencyDetector(), output_type=ACTION_ROW))
+        .key_by(lambda r: r[0]))
+    if USE_LOOKUP_CONTEXT:
+        fleet_stream = fleet_keyed.process(EmergencyLookupDetector(), output_type=ACTION_ROW)
+    else:
+        fleet_stream = (fleet_keyed
+                        .connect(context.broadcast(context_descriptor))
+                        .process(EmergencyDetector(), output_type=ACTION_ROW))
 
     replay_stream = None
     if FLUSS_SINK:

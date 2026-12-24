@@ -4,7 +4,8 @@ FLUSS_LOOKUP_MODE=native talks to Fluss from the TaskManager Python worker.
 FLUSS_LOOKUP_MODE=sidecar keeps the HTTP hop to the lookup sidecar.
 Unset uses native when FLUSS_SINK=1 and the Fluss client is installed;
 otherwise sidecar. Host tests stay on sidecar. Each call is a real PK
-lookup, not a scan of the broadcast cache.
+lookup, not a scan of the broadcast cache. Detector correlation scans
+the same tables at event time when AGENT_CONTEXT is lookup.
 """
 
 from __future__ import annotations
@@ -13,6 +14,7 @@ import asyncio
 import json
 import os
 import threading
+import time
 import urllib.error
 import urllib.request
 from datetime import date, datetime
@@ -37,12 +39,18 @@ TABLES: dict[str, tuple[str, str]] = {
 _BOOL_FIELDS = (
     "available", "active", "disrupted", "installed", "has_closures", "is_provisional",
 )
+SCAN_LIMIT = int(os.environ.get("FLUSS_SCAN_LIMIT", "300000"))
+# Process-local scan cache. Not Flink state: a dock tick must not rescan
+# transit once per BikePoint. TTL keeps correlation near event time.
+SCAN_CACHE_S = float(os.environ.get("FLUSS_SCAN_CACHE_S", "2"))
 
 _loop_lock = threading.Lock()
 _loop: asyncio.AbstractEventLoop | None = None
 _native_lock: asyncio.Lock | None = None
 _conn: Any = None
 _lookupers: dict[str, Any] = {}
+_tables: dict[str, Any] = {}
+_scan_cache: dict[str, tuple[float, list[dict[str, Any]]]] = {}
 
 
 def lookup_base() -> str:
@@ -82,6 +90,17 @@ def _row_json(row: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def _batch_rows(batch: Any) -> list[dict[str, Any]]:
+    if batch is None:
+        return []
+    data = getattr(batch, "batch", batch)
+    if hasattr(data, "to_pylist"):
+        return list(data.to_pylist())
+    if hasattr(batch, "to_pylist"):
+        return list(batch.to_pylist())
+    raise TypeError(f"unsupported scan batch type: {type(batch)!r}")
+
+
 def _get(path: str, timeout_s: float = 5.0) -> dict:
     url = f"{lookup_base()}{path}"
     request = urllib.request.Request(url, headers={"Accept": "application/json"})
@@ -119,6 +138,7 @@ def _run_native(coro: Any, timeout_s: float) -> Any:
 async def _reset_native() -> None:
     global _conn, _native_lock
     _lookupers.clear()
+    _tables.clear()
     conn = _conn
     _conn = None
     if conn is None:
@@ -152,8 +172,38 @@ async def _ensure_lookuper(name: str) -> tuple[Any, str]:
             _conn = await created if asyncio.iscoroutine(created) or asyncio.isfuture(created) else created
         database = os.environ.get("FLUSS_DATABASE") or DEFAULT_DATABASE
         table = await _conn.get_table(fluss.TablePath(database, table_name))
+        _tables[name] = table
         _lookupers[name] = table.new_lookup().create_lookuper()
     return _lookupers[name], pk
+
+
+async def _ensure_table(name: str) -> Any:
+    await _ensure_lookuper(name)
+    return _tables[name]
+
+
+async def _scan_rows(name: str) -> list[dict[str, Any]]:
+    try:
+        table = await _ensure_table(name)
+        _table_name, pk = TABLES[name]
+        info = table.get_table_info()
+        rows: list[dict[str, Any]] = []
+        for bucket_id in range(info.num_buckets):
+            bucket = __import__("fluss").TableBucket(info.table_id, bucket_id)
+            scanner = table.new_scan().limit(SCAN_LIMIT).create_bucket_batch_scanner(bucket)
+            while True:
+                batch = await scanner.next_batch()
+                chunk = _batch_rows(batch)
+                if not chunk:
+                    break
+                for row in chunk:
+                    payload = _row_json(row if isinstance(row, dict) else dict(row))
+                    if payload.get(pk):
+                        rows.append(payload)
+        return rows
+    except Exception:
+        await _reset_native()
+        raise
 
 
 async def _lookup_row(name: str, row_id: str) -> Any:
@@ -187,6 +237,65 @@ def _lookup(name: str, row_id: str) -> dict:
     if lookup_mode() == "native":
         return _native_get(name, row_id, path)
     return _get(path)
+
+
+def _sidecar_scan(name: str, timeout_s: float = 8.0) -> list[dict[str, Any]]:
+    payload = _get(f"/tables/{name}", timeout_s)
+    if payload.get("ok") is False and payload.get("error"):
+        return []
+    rows = payload.get("rows") or []
+    return [row for row in rows if isinstance(row, dict)]
+
+
+def scan_table(name: str) -> list[dict[str, Any]]:
+    """Scan one Fluss PK table. Used by detector correlation at event time."""
+    if name not in TABLES:
+        return []
+    now = time.time()
+    cached = _scan_cache.get(name)
+    if cached and now - cached[0] <= SCAN_CACHE_S:
+        return cached[1]
+    rows: list[dict[str, Any]] = []
+    if lookup_mode() == "native":
+        try:
+            rows = _run_native(_scan_rows(name), 8.0)
+        except Exception:
+            rows = _sidecar_scan(name)
+    else:
+        rows = _sidecar_scan(name)
+    _scan_cache[name] = (now, rows)
+    return rows
+
+
+def lookup_air(location: str = "london") -> dict[str, Any]:
+    """Look up the current Fluss air-quality snapshot."""
+    return _lookup("air", location)
+
+
+def city_context() -> dict[str, Any]:
+    """Current disruption, weather, air, transit, and incident rows from Fluss."""
+    weather_rows = scan_table("weather")
+    air_rows = scan_table("air")
+    weather = next((row for row in weather_rows if row.get("location") == "london"), None)
+    if weather is None and weather_rows:
+        weather = weather_rows[0]
+    air = next((row for row in air_rows if row.get("location") == "london"), None)
+    if air is None and air_rows:
+        air = air_rows[0]
+    disruptions = [row for row in scan_table("disruptions") if row.get("active", False)]
+    transit = [row for row in scan_table("transit") if row.get("disrupted", False)]
+    incidents = {}
+    for row in scan_table("incidents"):
+        assigned = row.get("assigned")
+        if assigned and row.get("status") != "resolved":
+            incidents[str(assigned)] = row
+    return {
+        "disruptions": disruptions,
+        "weather": weather,
+        "air": air,
+        "transit": transit,
+        "incidents": incidents,
+    }
 
 
 def lookup_camera(camera_id: str) -> str:

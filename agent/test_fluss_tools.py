@@ -96,6 +96,44 @@ class LookupModeTest(unittest.TestCase):
         self.assertFalse(result["ok"])
         self.assertEqual(result["status"], 404)
 
+    def test_scan_table_reads_sidecar_rows(self):
+        payload = {"rows": [{"disruption_id": "TIMS-1", "active": True}], "count": 1}
+        fake = mock.Mock()
+        fake.read.return_value = json.dumps(payload).encode()
+        fake.__enter__ = mock.Mock(return_value=fake)
+        fake.__exit__ = mock.Mock(return_value=False)
+        fluss_tools._scan_cache.clear()
+        env = {"FLUSS_LOOKUP_MODE": "sidecar", "FLUSS_SINK": "1"}
+        with mock.patch.dict(os.environ, env, clear=False):
+            with mock.patch("fluss_tools.urllib.request.urlopen", return_value=fake):
+                rows = fluss_tools.scan_table("disruptions")
+        self.assertEqual(rows[0]["disruption_id"], "TIMS-1")
+
+    def test_city_context_keeps_active_disruptions_and_assigned_incidents(self):
+        scans = {
+            "weather": [{"location": "london", "precipitation_mm": 0.2}],
+            "air": [{"location": "london", "forecast_band": "Low"}],
+            "disruptions": [
+                {"disruption_id": "TIMS-1", "active": True, "lat": 51.5, "lon": -0.1},
+                {"disruption_id": "TIMS-2", "active": False},
+            ],
+            "transit": [
+                {"line_id": "bakerloo", "disrupted": True},
+                {"line_id": "central", "disrupted": False},
+            ],
+            "incidents": [
+                {"incident_id": "INC-1", "assigned": "A222", "status": "open"},
+                {"incident_id": "INC-2", "assigned": "B332", "status": "resolved"},
+            ],
+        }
+        with mock.patch("fluss_tools.scan_table", side_effect=lambda name: scans[name]):
+            city = fluss_tools.city_context()
+        self.assertEqual([row["disruption_id"] for row in city["disruptions"]], ["TIMS-1"])
+        self.assertEqual([row["line_id"] for row in city["transit"]], ["bakerloo"])
+        self.assertEqual(city["incidents"]["A222"]["incident_id"], "INC-1")
+        self.assertNotIn("B332", city["incidents"])
+        self.assertEqual(city["weather"]["location"], "london")
+
     def test_row_json_matches_sidecar_shape(self):
         from datetime import datetime, timezone
         row = fluss_tools._row_json({

@@ -1,6 +1,6 @@
 # Fluss / Flink performance baseline (phase 6.0)
 
-Measured 23 Dec 2026 on the warm Fluss profile (`FLUSS_SINK=1`, `CAMERA_STATE_SOURCE=fluss`). Later phases cite these numbers. No serving or compute path changed in 6.0. Phase 6.1 through 6.5 numbers are at the end of this page.
+Measured 23 Dec 2026 on the warm Fluss profile (`FLUSS_SINK=1`, `CAMERA_STATE_SOURCE=fluss`). Later phases cite these numbers. No serving or compute path changed in 6.0. Phase 6.1 through 6.6 numbers are at the end of this page.
 
 Stack at measurement: 889 cameras, ~5,500–6,000 live buses, `fluss_agent_action` 233,766 keys, `jamcam.observations` 2.11 million records, `city.bus-gps` 21.2 million records. BFF poll interval is `FLUSS_POLL_MS=10000`.
 
@@ -51,6 +51,7 @@ SQL replay of 2.1 million observations finished in about 1–2 minutes when the 
 - **6.3** BFF poll 4.8–15.8 s and 263–267 MB actions scan every 10 s. Phase 6.3 result is below.
 - **6.4** Agent earliest-offset replay ~4 hours at ~144 records/s.
 - **6.5** SQL dual-write busy time (camera Kafka path 862 ms/s during replay) and the missing SQL checkpoint.
+- **6.6** Agent broadcast cache held the city on every detector subtask. Pre-6.6 live checkpoints were **~48–52 MB**.
 
 Re-measure with `./tools/fluss-baseline.sh`. Restart timings stay manual: cancel/resubmit the agent, then recreate the BFF.
 
@@ -136,3 +137,20 @@ Measured 24 Dec 2026. `job-fluss.sql` upserts Fluss PK tables from the raw Kafka
 | SQL TaskManager restore | checkpoint **21** restored after `docker start streamhouse-flink-taskmanager-1` |
 
 The first e2e attempt hit the same TaskManager **OOMKilled (exit 137)** cluster limit as earlier phases, during an Iceberg history `SELECT` plus the checkpointed SQL job. After the TaskManager restart, SQL recovered from its checkpoint. `./tools/e2e-check.sh 1200` then printed **E2E PASS in 778s**. Kafka-only `job.sql` was left unchanged for `CAMERA_STATE_SOURCE=kafka`.
+
+## Phase 6.6 — agent looks up city context from Fluss
+
+Measured 24 Dec 2026. In the Fluss profile the camera, dock, and corridor detectors look up disruption, weather, air, transit, and incident rows from Fluss at event time. Nearby-works correlation scans the disruption PK table; weather and air are one-row lookups; the corridor detector PK-looks up the incident named on the appliance GPS ping. A 2 s process-local scan cache keeps dock ticks from rescanning transit once per BikePoint. That cache is not Flink state. Kafka-only, and `AGENT_CONTEXT=broadcast`, keep the fused Kafka broadcast cache. Async native lookups stay on.
+
+| Path | Result |
+|---|---|
+| Agent job graph | four `KEYED PROCESS` detectors; no `Keyed-Co-Process-Broadcast` |
+| Agent checkpoint after catch-up | **1.75–3.52 MB**, **54–489 ms**, 59 completed |
+| Pre-6.6 broadcast agent checkpoint | **~48–52 MB**, duration 20–33 s against a 10 s interval |
+| 6.0 agent checkpoint during earliest-offset replay | **2.4–7.0 MB** |
+| Native `city_context` scan from the TaskManager | **662 ms** cold, **30–33 ms** warm; 59 active disruptions |
+| Infra-fault card | `act-a06a337aecb3` / `JamCams_00001.06550` cited `TIMS-224034` at **605 m** |
+| HITL | approve of `dock-5f553c5a1740` reached `EXECUTED`; corridor `cor-8ce10b1038fe` reroute changed the drawn route |
+| `jamcam.observations` consumer | `flink-agent-detector` stayed idle; offset **2,369,185** |
+
+The first e2e attempt hit the same TaskManager **OOMKilled (exit 137)** cluster limit as earlier phases. After `docker start streamhouse-flink-taskmanager-1`, a second run raised a corridor card after the appliance had already left `en-route`, so the approved reroute was skipped. The corridor detector then PK-looked up the GPS `incident_id` instead of scanning every incident. `./tools/e2e-check.sh 1200` printed **E2E PASS in 467s**. Host tests: 128 OK.
