@@ -208,10 +208,35 @@ snap = json.load(open(sys.argv[1]))
 assert len(snap.get("bikes") or []) >= 100, f"docks missing after Fluss restart: {len(snap.get('bikes') or [])}"
 assert len(snap.get("transit") or []) >= 1, "transit missing after Fluss restart"
 assert len(snap.get("appliances") or []) >= 1, "appliances missing after Fluss restart"
+assert len(snap.get("buses") or []) >= 100, f"buses missing after Fluss restart: {len(snap.get('buses') or [])}"
+assert len(snap.get("trains") or []) >= 1, f"trains missing after Fluss restart: {len(snap.get('trains') or [])}"
 print(f"  docks={len(snap['bikes'])} transit={len(snap['transit'])} "
-      f"appliances={len(snap['appliances'])} incidents={len(snap.get('incidents') or [])}")
+      f"appliances={len(snap['appliances'])} incidents={len(snap.get('incidents') or [])} "
+      f"buses={len(snap['buses'])} trains={len(snap['trains'])}")
 PY
-  step "bff restart preserved dock/transit/appliance state from Fluss"
+  lookup_buses=$(docker compose --profile fluss exec -T fluss-lookup python3 -c '
+import json, urllib.request, time
+from datetime import datetime, timezone
+rows = json.load(urllib.request.urlopen("http://127.0.0.1:8088/tables/buses", timeout=8)).get("rows") or []
+now = time.time()
+live = 0
+for row in rows:
+    ts = row.get("timestamp") or ""
+    try:
+        parsed = datetime.fromisoformat(ts.replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        continue
+    if now - parsed <= 180:
+        live += 1
+print(live)
+')
+  bff_buses=$(python3 -c 'import json; print(len(json.load(open("/tmp/streamhouse-state-fluss.json")).get("buses") or []))')
+  python3 -c "import sys; live=int(sys.argv[1]); bff=int(sys.argv[2]);
+assert live >= 100, f'Fluss live buses {live}'
+delta=abs(live-bff)
+assert delta <= max(50, int(0.15*max(live,1))), f'map buses {bff} vs Fluss live {live}'
+print(f'  map buses={bff} fluss live={live}')" "$lookup_buses" "$bff_buses"
+  step "bff restart preserved dock/transit/appliance/bus/train state from Fluss"
 
   # --- Phase 2: corridor-blocked demo loop --------------------------------
   before_corridors=$(curl -s http://localhost:8200/api/agent-events | python3 -c 'import json,sys; print(",".join(a["action_id"] for a in json.load(sys.stdin)["actions"] if a["kind"] in ("corridor-blocked","corridor-degraded")))')
@@ -470,10 +495,17 @@ assert "Ossie" in (d.get("answer") or ""), d
 print("  pull", d.get("camera_id"), d.get("freshness"))'
   step "Pull agent answered a camera question from MCP and cited Ossie"
 
-  line=$(curl -s http://localhost:8200/api/state | python3 -c '
+  line=""
+  for _ in $(seq 1 10); do
+    line=$(curl -sf --max-time 20 http://localhost:8200/api/state | python3 -c '
 import json,sys
+rail={"bakerloo","central","circle","district","dlr","elizabeth","hammersmith-city","jubilee","lioness","london-overground","metropolitan","mildmay","northern","piccadilly","suffragette","tram","victoria","waterloo-city","weaver","windrush","liberty"}
 rows=json.load(sys.stdin).get("transit") or []
-print(rows[0]["line_id"] if rows else "")')
+named=[r.get("line_id") for r in rows if r.get("line_id") in rail]
+print(named[0] if named else "")' 2>/dev/null || true)
+    [ -n "$line" ] && break
+    sleep 2
+  done
   if [ -n "$line" ]; then
     curl -sf --max-time 20 http://localhost:8093/ask \
       -H 'Content-Type: application/json' \

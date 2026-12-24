@@ -76,13 +76,13 @@ PY
 }
 
 if [ "$FLUSS_SINK" = "1" ]; then
-  if job_running 'fluss_dock_state'; then
+  if job_running 'fluss_bus_state'; then
     echo 'fluss dual-write job already running; skipping submit'
     exit 0
   fi
-  # A leftover Kafka-only or Phase 1 camera-only dual-write job would occupy
-  # slots and skip the full migration. Cancel those RUNNING current-state jobs.
-  cancel_running 'camera_state' 'fluss_dock_state' | while read -r jid; do
+  # A leftover Kafka-only job, or a Fluss dual-write from before bus/train
+  # PK tables, would occupy slots and skip the full migration.
+  cancel_running 'camera_state' 'fluss_bus_state' | while read -r jid; do
     [ -n "$jid" ] || continue
     echo "cancelling previous current-state job $jid"
     curl -sf -X PATCH "$JM/jobs/$jid?mode=cancel" >/dev/null || true
@@ -109,7 +109,7 @@ sys.exit(0 if ok else 1)
 for attempt in 1 2 3 4 5; do
   if /opt/flink/bin/sql-client.sh -f "$SQL_FILE"; then
     needle=camera_state
-    [ "$FLUSS_SINK" = "1" ] && needle=fluss_dock_state
+    [ "$FLUSS_SINK" = "1" ] && needle=fluss_bus_state
     for _ in $(seq 1 15); do
       if job_is_running "$needle"; then
         echo 'flink job submitted'

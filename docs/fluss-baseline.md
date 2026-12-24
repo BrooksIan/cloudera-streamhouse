@@ -1,6 +1,6 @@
 # Fluss / Flink performance baseline (phase 6.0)
 
-Measured 23 Dec 2026 on the warm Fluss profile (`FLUSS_SINK=1`, `CAMERA_STATE_SOURCE=fluss`). Later phases cite these numbers. No serving or compute path changed in 6.0. Phase 6.1 numbers are at the end of this page.
+Measured 23 Dec 2026 on the warm Fluss profile (`FLUSS_SINK=1`, `CAMERA_STATE_SOURCE=fluss`). Later phases cite these numbers. No serving or compute path changed in 6.0. Phase 6.1, 6.2, and 6.3 numbers are at the end of this page.
 
 Stack at measurement: 889 cameras, ~5,500–6,000 live buses, `fluss_agent_action` 233,766 keys, `jamcam.observations` 2.11 million records, `city.bus-gps` 21.2 million records. BFF poll interval is `FLUSS_POLL_MS=10000`.
 
@@ -47,8 +47,8 @@ SQL replay of 2.1 million observations finished in about 1–2 minutes when the 
 ## What later phases must beat
 
 - **6.1** ReAct lookup p95 2.17 s under poll load, 108 ms idle point lookup.
-- **6.2** BFF bus recovery ~5 min and 21.2 million GPS records replayed from Kafka.
-- **6.3** BFF poll 4.8–15.8 s and 263–267 MB actions scan every 10 s.
+- **6.2** BFF bus recovery ~5 min and 21.2 million GPS records replayed from Kafka. Phase 6.2 result is below.
+- **6.3** BFF poll 4.8–15.8 s and 263–267 MB actions scan every 10 s. Phase 6.3 result is below.
 - **6.4** Agent earliest-offset replay ~4 hours at ~144 records/s.
 - **6.5** SQL dual-write busy time (camera Kafka path 862 ms/s during replay) and the missing SQL checkpoint.
 
@@ -68,3 +68,39 @@ Measured 23 Dec 2026 after the TaskManager Python image gained `pyfluss==1.0.0`.
 Pending camera cards still showed `lookup_camera`. HITL approve of `act-64e817692836` reached `EXECUTED`. Sidecar rollback on the TaskManager still returned the camera row.
 
 `./tools/e2e-check.sh` reached the ReAct `lookup_camera` and HITL execute steps on each run. Full `E2E PASS` did not land: the TaskManager OOMKilled (exit 137) during earliest-offset agent replay plus Iceberg history queries, the same 4-slot / 6 GB cluster limit recorded in 6.0.
+
+## Phase 6.2 — bus and train current state in Fluss
+
+Measured 23 Dec 2026. Kafka `city.bus-gps` and `city.train-gps` stay the raw feed. Flink upserts the latest ping into `fluss_bus_state` (4 buckets) and `fluss_train_state`. The BFF reads those tables when `CAMERA_STATE_SOURCE=fluss` and still applies the 3-minute GPS TTL on serve. Kafka-only serving still keeps the in-memory GPS maps. GPS sources use `latest-offset` because the topics are unbounded append logs (`city.bus-gps` was 24.6 million records at measurement). `job.sql` is unchanged, including `scan.startup.mode=earliest-offset`.
+
+| Path | Result |
+|---|---|
+| Lookup bus scan `GET /tables/buses` | **334 ms**, 8,201 PK rows, 1.94 MB; **3,332** live after the 3-minute TTL |
+| Lookup train scan `GET /tables/trains` | **15 ms**, 342 PK rows; **134** live |
+| BFF restart → cameras, buses, trains from Fluss | **17.7 s** (889 cameras, 3,325 buses, 138 trains) |
+| 6.0 BFF recreate → buses from Kafka | **0 buses for ≥178 s**; first recovered count 3,724 at about **5 min** |
+| e2e BFF restart | map buses **3,420** = Fluss live **3,420**; trains 145 |
+
+The Fluss PK tables keep every vehicle id ever upserted. The BFF TTL drops stale rows so the map count matches live Fluss, not the raw table size. Kafka-only `job.sql` and the Kafka GPS consumer path were left in place for rollback.
+
+`./tools/e2e-check.sh` passed the new bus/train restart checks on each run that reached BFF restart. Full `E2E PASS` did not land: the TaskManager OOMKilled (exit 137) during Iceberg history queries, the same 4-slot / 6 GB cluster limit recorded in 6.0 and 6.1.
+
+## Phase 6.3 — BFF follows Fluss PK changelogs
+
+Measured 24 Dec 2026. Cold start still captures latest changelog offsets, scans the PK tables once, then catches up. After that the BFF follows cameras, docks, actions, buses, and trains. Disruptions, weather, air, transit, appliances, and incidents still scan every `FLUSS_POLL_MS=10000`. `FLUSS_SERVE=scan` restores the full-table poll. pyfluss `poll()` returns at most 500 records from one bucket, so the lookup sidecar drains every bucket and collapses each poll to the latest row per key.
+
+| Path | Result |
+|---|---|
+| Lookup changelog poll from latest, idle (`timeout_ms=200`) | **~203 ms** p50 for cameras, docks, actions, buses, trains |
+| Lookup lagged camera changelog, 20,000 records behind on all 4 buckets | **556 ms**, collapsed to **889** camera rows, all buckets caught up |
+| Actions scan `GET /tables/actions` (311,003–322,376 rows, **345 MB**) | **5.3 s** — MCP/health still pay this; the BFF follow loop does not |
+| BFF lookup mix after follow starts | changelog polls for the five tables; no `/tables/cameras` or `/tables/actions` |
+| New pending card on `/api/agent-events` | **1.57 s** after a Fluss upsert (`replay-1e4e50b1d841`) |
+| Camera `capture_ts` on the board | advanced **01:42:28 → 01:45:46** from the changelog, without a camera table scan |
+| BFF process while following | **3–12% CPU**, **0.17–0.46 GiB** (6.0 poll: 100–166% CPU, 1.0–2.0 GiB) |
+| BFF recreate → cameras, buses, trains from Fluss | **21.7 s** (889 cameras, 738 buses, 3 trains) |
+| `FLUSS_SERVE=scan` rollback | health `flussServe=scan`; lookup logs returned to `/tables/cameras` and `/tables/actions` |
+
+The console strip showed 889 cameras, 675 buses, 3 trains, 797 docks, and the replay pending card. Live trains were sparse at 01:48 London time. The TaskManager later OOMKilled (exit 137) at **6.66 GiB**, the same 6 GB cluster limit as earlier phases. `docker start streamhouse-flink-taskmanager-1` restored the TaskManager; the SQL job was submitted again.
+
+`./tools/fluss-baseline.sh` now also times idle changelog polls and records `FLUSS_SERVE`.

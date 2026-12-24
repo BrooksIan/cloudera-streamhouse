@@ -130,6 +130,40 @@ CREATE TABLE IF NOT EXISTS fluss.fluss.fluss_incident_state (
   'bucket.num' = '1'
 );
 
+CREATE TABLE IF NOT EXISTS fluss.fluss.fluss_bus_state (
+  vehicle_id STRING,
+  line_id STRING,
+  destination STRING,
+  stop_id STRING,
+  stop_name STRING,
+  lat DOUBLE,
+  lon DOUBLE,
+  bearing DOUBLE,
+  time_to_station_s INT,
+  `source` STRING,
+  `timestamp` STRING,
+  PRIMARY KEY (vehicle_id) NOT ENFORCED
+) WITH (
+  'bucket.num' = '4'
+);
+
+CREATE TABLE IF NOT EXISTS fluss.fluss.fluss_train_state (
+  train_id STRING,
+  line_id STRING,
+  destination STRING,
+  station_id STRING,
+  station_name STRING,
+  lat DOUBLE,
+  lon DOUBLE,
+  platform STRING,
+  current_location STRING,
+  time_to_station_s INT,
+  `timestamp` STRING,
+  PRIMARY KEY (train_id) NOT ENFORCED
+) WITH (
+  'bucket.num' = '1'
+);
+
 CREATE TABLE observations (
   camera_id STRING,
   common_name STRING,
@@ -401,6 +435,53 @@ CREATE TABLE appliance_source (
   'json.ignore-parse-errors' = 'true'
 );
 
+-- GPS topics are unbounded append logs (tens of millions of records). Latest
+-- offset keeps SQL submit from replaying that history; Fluss PK tables keep
+-- the last upsert across a SQL restart, and ingest ticks every 30 s.
+CREATE TABLE bus_gps_source (
+  vehicle_id STRING,
+  line_id STRING,
+  destination STRING,
+  stop_id STRING,
+  stop_name STRING,
+  lat DOUBLE,
+  lon DOUBLE,
+  bearing DOUBLE,
+  time_to_station_s INT,
+  `source` STRING,
+  `timestamp` STRING
+) WITH (
+  'connector' = 'kafka',
+  'topic' = 'city.bus-gps',
+  'properties.bootstrap.servers' = 'kafka:9092',
+  'properties.group.id' = 'flink-current-state-buses',
+  'scan.startup.mode' = 'latest-offset',
+  'format' = 'json',
+  'json.ignore-parse-errors' = 'true'
+);
+
+CREATE TABLE train_gps_source (
+  train_id STRING,
+  line_id STRING,
+  destination STRING,
+  station_id STRING,
+  station_name STRING,
+  lat DOUBLE,
+  lon DOUBLE,
+  platform STRING,
+  current_location STRING,
+  time_to_station_s INT,
+  `timestamp` STRING
+) WITH (
+  'connector' = 'kafka',
+  'topic' = 'city.train-gps',
+  'properties.bootstrap.servers' = 'kafka:9092',
+  'properties.group.id' = 'flink-current-state-trains',
+  'scan.startup.mode' = 'latest-offset',
+  'format' = 'json',
+  'json.ignore-parse-errors' = 'true'
+);
+
 CREATE TABLE incident_source (
   incident_id STRING,
   type STRING,
@@ -559,5 +640,16 @@ FROM (
   FROM incident_source
 )
 WHERE rn = 1;
+
+-- Kafka keys GPS by vehicle/train id on one partition, so last write wins.
+INSERT INTO fluss.fluss.fluss_bus_state
+SELECT vehicle_id, line_id, destination, stop_id, stop_name, lat, lon,
+       bearing, time_to_station_s, `source`, `timestamp`
+FROM bus_gps_source;
+
+INSERT INTO fluss.fluss.fluss_train_state
+SELECT train_id, line_id, destination, station_id, station_name, lat, lon,
+       platform, current_location, time_to_station_s, `timestamp`
+FROM train_gps_source;
 
 END;

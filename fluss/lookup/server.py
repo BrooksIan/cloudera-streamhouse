@@ -7,6 +7,13 @@ owns the Fluss connection and exposes current-state tables as JSON:
   GET /cameras/{id}            — camera point lookup
   GET /tables/{name}           — full PK-table scan
   GET /tables/{name}/{id}      — point lookup
+  GET /changelog/{name}/offsets — latest PK changelog offsets
+  GET /changelog/{name}        — poll PK changelog from offsets
+
+pyfluss poll() returns at most 500 records from one bucket. The changelog
+handler drains every subscribed bucket and collapses each poll to the latest
+row per key so a lagged follower can catch up without shipping millions of
+intermediate updates.
 """
 
 from __future__ import annotations
@@ -14,6 +21,7 @@ from __future__ import annotations
 import asyncio
 import os
 import re
+import time
 from datetime import date, datetime
 from typing import Any
 
@@ -46,13 +54,18 @@ TABLES: dict[str, tuple[str, str]] = {
     "transit": ("fluss_transit_state", "line_id"),
     "appliances": ("fluss_appliance_state", "appliance_id"),
     "incidents": ("fluss_incident_state", "incident_id"),
+    "buses": ("fluss_bus_state", "vehicle_id"),
+    "trains": ("fluss_train_state", "train_id"),
     "actions": ("fluss_agent_action", "action_id"),
     "corridors": ("fluss_corridor_state", "appliance_id"),
 }
+# Console follow path. Cold start still scans; then the BFF tails these logs.
+CHANGELOG_TABLES = {"cameras", "docks", "actions", "buses", "trains"}
 
 app = FastAPI()
 _lock = asyncio.Lock()
 _conn: fluss.FlussConnection | None = None
+_admin: Any = None
 _tables: dict[str, Any] = {}
 _lookupers: dict[str, Any] = {}
 
@@ -98,14 +111,20 @@ def _batch_rows(batch: Any) -> list[dict[str, Any]]:
 
 
 async def _ensure_conn() -> fluss.FlussConnection:
-    global _conn
+    global _conn, _admin
     if _conn is not None:
         return _conn
     async with _lock:
         if _conn is None:
             config = fluss.Config({"bootstrap.servers": BOOTSTRAP})
             _conn = await fluss.FlussConnection.create(config)
+            _admin = _conn.get_admin()
         return _conn
+
+
+async def _ensure_admin() -> Any:
+    await _ensure_conn()
+    return _admin
 
 
 async def _ensure_table(name: str) -> tuple[Any, Any, str]:
@@ -209,6 +228,136 @@ async def list_table(name: str) -> dict[str, Any]:
     except Exception as error:  # noqa: BLE001
         raise HTTPException(status_code=503, detail=str(error)[:200]) from error
     return {"rows": rows, "count": len(rows), "table": name}
+
+
+def _parse_offsets(raw: str) -> dict[int, int]:
+    offsets: dict[int, int] = {}
+    for part in raw.split(","):
+        piece = part.strip()
+        if not piece:
+            continue
+        bucket, offset = piece.split(":", 1)
+        offsets[int(bucket)] = int(offset)
+    return offsets
+
+
+def _require_changelog(name: str) -> None:
+    if name not in CHANGELOG_TABLES:
+        raise HTTPException(status_code=404, detail=f"no changelog for {name}")
+
+
+@app.get("/changelog/{name}/offsets")
+async def changelog_offsets(name: str) -> dict[str, Any]:
+    _require_changelog(name)
+    try:
+        table, _lookuper, _pk = await _ensure_table(name)
+        admin = await _ensure_admin()
+        table_name, _pk_col = TABLES[name]
+        info = table.get_table_info()
+        latest = await admin.list_offsets(
+            fluss.TablePath(DATABASE, table_name),
+            list(range(info.num_buckets)),
+            fluss.OffsetSpec.latest(),
+        )
+    except HTTPException:
+        raise
+    except Exception as error:  # noqa: BLE001
+        raise HTTPException(status_code=503, detail=str(error)[:200]) from error
+    return {
+        "table": name,
+        "buckets": info.num_buckets,
+        "offsets": {str(bucket): int(offset) for bucket, offset in latest.items()},
+    }
+
+
+def _consume_log_records(
+    records: Any,
+    pk: str,
+    next_offsets: dict[int, int],
+    latest: dict[str, dict[str, Any]],
+) -> int:
+    taken = 0
+    for bucket in records.buckets():
+        bucket_id = bucket.bucket_id
+        last = next_offsets.get(bucket_id, 0)
+        for record in records.records(bucket):
+            taken += 1
+            last = max(last, int(record.offset) + 1)
+            change = record.change_type.short_string()
+            row = _row_json(dict(record.row))
+            key = row.get(pk)
+            if not key:
+                continue
+            if change == "-U":
+                continue
+            latest[str(key)] = {
+                "bucket": bucket_id,
+                "offset": int(record.offset),
+                "change": change,
+                "row": row,
+            }
+        next_offsets[bucket_id] = last
+    return taken
+
+
+@app.get("/changelog/{name}")
+async def changelog_poll(
+    name: str,
+    offsets: str,
+    timeout_ms: int = 1000,
+) -> dict[str, Any]:
+    _require_changelog(name)
+    try:
+        start = _parse_offsets(offsets)
+        table, _lookuper, pk = await _ensure_table(name)
+        info = table.get_table_info()
+        if not start:
+            raise HTTPException(status_code=400, detail="offsets required")
+        budget_ms = max(1, min(timeout_ms, 5000))
+        deadline = time.monotonic() + (budget_ms / 1000)
+        scanners: dict[int, Any] = {}
+        for bucket, offset in start.items():
+            scanner = await table.new_scan().create_log_scanner()
+            scanner.subscribe_buckets({bucket: offset})
+            scanners[bucket] = scanner
+        next_offsets = dict(start)
+        latest: dict[str, dict[str, Any]] = {}
+        got_any = False
+        bucket_count = max(1, len(scanners))
+        while True:
+            remaining_ms = int((deadline - time.monotonic()) * 1000)
+            if remaining_ms <= 0:
+                break
+            progressed = False
+            idle_wait_ms = max(1, remaining_ms // bucket_count)
+            for scanner in scanners.values():
+                remaining_ms = int((deadline - time.monotonic()) * 1000)
+                if remaining_ms <= 0:
+                    break
+                wait_ms = min(25, remaining_ms) if got_any else min(idle_wait_ms, remaining_ms)
+                records = await scanner.poll(max(1, wait_ms))
+                if records.is_empty():
+                    continue
+                got_any = True
+                progressed = True
+                _consume_log_records(records, pk, next_offsets, latest)
+            if got_any and not progressed:
+                break
+            if not got_any and time.monotonic() >= deadline:
+                break
+    except HTTPException:
+        raise
+    except Exception as error:  # noqa: BLE001
+        raise HTTPException(status_code=503, detail=str(error)[:200]) from error
+
+    out = list(latest.values())
+    return {
+        "table": name,
+        "records": out,
+        "count": len(out),
+        "offsets": {str(bucket): int(offset) for bucket, offset in next_offsets.items()},
+        "buckets": info.num_buckets,
+    }
 
 
 def _replay_row(body: dict[str, Any]) -> dict[str, str]:

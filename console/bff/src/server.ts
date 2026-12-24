@@ -3,7 +3,9 @@
  *
  * Owns everything the UI must not touch directly:
  *  - current state from Kafka compacted topics, or Fluss PK lookups when
- *    CAMERA_STATE_SOURCE=fluss
+ *    CAMERA_STATE_SOURCE=fluss (including latest bus/train GPS)
+ *  - Fluss changelog follow after the cold scan, unless FLUSS_SERVE=scan
+ *  - Kafka GPS maps remain the rollback path when CAMERA_STATE_SOURCE=kafka
  *  - freshness/SLA computation from the Ossie model (SLA strip + /api/semantics)
  *  - the TfL image proxy, which enforces attribution (license governance made
  *    visible in the network tab)
@@ -52,7 +54,13 @@ const HISTORY_QUERY_URL = (process.env.HISTORY_QUERY_URL ?? "").replace(/\/$/, "
 const MCP_URL = (process.env.MCP_URL ?? "").replace(/\/$/, "");
 const CAMERA_ID_RE = /^JamCams_[A-Za-z0-9._-]+$/;
 const FLUSS_POLL_MS = Number(process.env.FLUSS_POLL_MS ?? 2000);
+const FLUSS_CHANGELOG_MS = Number(process.env.FLUSS_CHANGELOG_MS ?? 1000);
+const FLUSS_SERVE = (process.env.FLUSS_SERVE ?? "changelog").toLowerCase();
 const USE_FLUSS = CAMERA_STATE_SOURCE === "fluss";
+const USE_FLUSS_CHANGELOG = USE_FLUSS && FLUSS_SERVE !== "scan";
+const CHANGELOG_TABLES = ["cameras", "docks", "actions", "buses", "trains"] as const;
+type ChangelogTable = (typeof CHANGELOG_TABLES)[number];
+type ChangelogRecord = { change: string; row: Record<string, unknown> };
 const DISRUPTIONS_TOPIC = "city_disruption_state";
 const WEATHER_TOPIC = "city_weather_state";
 const AIR_TOPIC = "city_air_state";
@@ -182,8 +190,10 @@ async function startConsumer(): Promise<void> {
         // Positions stay on Fluss. The route polyline is only on the ping.
         await consumer.subscribe({ topic: FLEET_TOPIC, fromBeginning: true });
       }
-      await consumer.subscribe({ topic: BUS_GPS_TOPIC, fromBeginning: true });
-      await consumer.subscribe({ topic: TRAIN_GPS_TOPIC, fromBeginning: true });
+      if (!USE_FLUSS) {
+        await consumer.subscribe({ topic: BUS_GPS_TOPIC, fromBeginning: true });
+        await consumer.subscribe({ topic: TRAIN_GPS_TOPIC, fromBeginning: true });
+      }
       await consumer.subscribe({ topic: RAIL_GEOMETRY_TOPIC, fromBeginning: true });
       // These notices are not Fluss tables. Both profiles read them from Kafka.
       await consumer.subscribe({ topic: LINE_DISRUPTIONS_TOPIC, fromBeginning: true });
@@ -380,7 +390,7 @@ async function startConsumer(): Promise<void> {
           }
         },
       });
-      console.log(`[state] consuming ${USE_FLUSS ? "live GPS + rail geometry" : "camera_state + agent.actions + city domains"} from ${BROKERS.join(",")}`);
+      console.log(`[state] consuming ${USE_FLUSS ? "appliance routes + rail geometry" : "camera_state + agent.actions + city domains + live GPS"} from ${BROKERS.join(",")}`);
       return;
     } catch (error) {
       console.error(`[state] consumer start failed (attempt ${attempt}): ${String(error).slice(0, 160)}`);
@@ -400,6 +410,59 @@ async function fetchFlussTable<T>(name: string, timeoutMs = 8_000): Promise<T[]>
   return body.rows ?? [];
 }
 
+function encodeOffsets(offsets: Record<string, number>): string {
+  return Object.entries(offsets).map(([bucket, offset]) => `${bucket}:${offset}`).join(",");
+}
+
+async function fetchChangelogOffsets(name: ChangelogTable): Promise<Record<string, number>> {
+  const response = await fetch(`${FLUSS_LOOKUP_URL}/changelog/${name}/offsets`, {
+    signal: AbortSignal.timeout(8_000),
+  });
+  if (!response.ok) {
+    throw new Error(`changelog offsets ${name} HTTP ${response.status}`);
+  }
+  const body = (await response.json()) as { offsets?: Record<string, number> };
+  return body.offsets ?? {};
+}
+
+async function fetchChangelog(
+  name: ChangelogTable,
+  offsets: Record<string, number>,
+): Promise<{ records: ChangelogRecord[]; offsets: Record<string, number> }> {
+  const query = new URLSearchParams({
+    offsets: encodeOffsets(offsets),
+    timeout_ms: String(Math.max(200, FLUSS_CHANGELOG_MS)),
+  });
+  const timeoutMs = name === "actions" ? 30_000 : 15_000;
+  const response = await fetch(`${FLUSS_LOOKUP_URL}/changelog/${name}?${query}`, {
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  if (!response.ok) {
+    throw new Error(`changelog ${name} HTTP ${response.status}`);
+  }
+  const body = (await response.json()) as {
+    records?: ChangelogRecord[];
+    offsets?: Record<string, number>;
+  };
+  return { records: body.records ?? [], offsets: body.offsets ?? offsets };
+}
+
+function applyKeyChange<T extends object>(
+  target: Map<string, T>,
+  record: ChangelogRecord,
+  keyOf: (row: T) => string | undefined,
+): void {
+  const row = record.row as T;
+  const key = keyOf(row);
+  if (!key) return;
+  if (record.change === "-D") {
+    target.delete(key);
+    return;
+  }
+  if (record.change === "-U") return;
+  target.set(key, row);
+}
+
 function replaceMap<T>(target: Map<string, T>, rows: T[], keyOf: (row: T) => string | undefined): void {
   const next = new Map<string, T>();
   for (const row of rows) {
@@ -408,6 +471,16 @@ function replaceMap<T>(target: Map<string, T>, rows: T[], keyOf: (row: T) => str
   }
   target.clear();
   for (const [key, row] of next) target.set(key, row);
+}
+
+function gpsFresh(timestamp: string | undefined, now = Date.now()): boolean {
+  const ts = Date.parse(timestamp ?? "");
+  return Number.isFinite(ts) && now - ts <= BUS_GPS_TTL_MS;
+}
+
+function liveGps<T extends { timestamp: string }>(rows: T[]): T[] {
+  const now = Date.now();
+  return rows.filter((row) => gpsFresh(row.timestamp, now));
 }
 
 function indexPendingActions(rows: AgentAction[]): void {
@@ -458,10 +531,29 @@ function indexPendingActions(rows: AgentAction[]): void {
   }
 }
 
+async function refreshScanTables(): Promise<void> {
+  const [
+    disruptionRows, weatherRows, airRows, transitRows, applianceRows, incidentRows,
+  ] = await Promise.all([
+    fetchFlussTable<CityDisruption>("disruptions"),
+    fetchFlussTable<CityWeather>("weather"),
+    fetchFlussTable<CityAir>("air"),
+    fetchFlussTable<CityTransitLine>("transit"),
+    fetchFlussTable<CityAppliance>("appliances"),
+    fetchFlussTable<CityIncident>("incidents"),
+  ]);
+  replaceMap(cityDisruptions, disruptionRows, (row) => row.disruption_id);
+  replaceMap(cityTransit, transitRows, (row) => row.line_id);
+  replaceMap(cityAppliances, applianceRows, (row) => row.appliance_id);
+  replaceMap(cityIncidents, incidentRows, (row) => row.incident_id);
+  cityWeather = weatherRows[0] ?? null;
+  cityAir = airRows[0] ?? null;
+}
+
 async function refreshFromFluss(): Promise<void> {
   const [
     cameraRows, disruptionRows, weatherRows, airRows, dockRows,
-    transitRows, applianceRows, incidentRows, actionRows,
+    transitRows, applianceRows, incidentRows, busRows, trainRows, actionRows,
   ] = await Promise.all([
     fetchFlussTable<CameraState>("cameras"),
     fetchFlussTable<CityDisruption>("disruptions"),
@@ -471,6 +563,8 @@ async function refreshFromFluss(): Promise<void> {
     fetchFlussTable<CityTransitLine>("transit"),
     fetchFlussTable<CityAppliance>("appliances"),
     fetchFlussTable<CityIncident>("incidents"),
+    fetchFlussTable<CityBus>("buses"),
+    fetchFlussTable<CityTrain>("trains"),
     fetchFlussTable<AgentAction>("actions", 30_000),
   ]);
   replaceMap(cameras, cameraRows, (row) => row.camera_id);
@@ -479,16 +573,94 @@ async function refreshFromFluss(): Promise<void> {
   replaceMap(cityTransit, transitRows, (row) => row.line_id);
   replaceMap(cityAppliances, applianceRows, (row) => row.appliance_id);
   replaceMap(cityIncidents, incidentRows, (row) => row.incident_id);
+  replaceMap(cityBuses, liveGps(busRows), (row) => row.vehicle_id);
+  replaceMap(cityTrains, liveGps(trainRows), (row) => row.train_id);
   cityWeather = weatherRows[0] ?? null;
   cityAir = airRows[0] ?? null;
   indexPendingActions(actionRows);
 }
 
+function pruneGpsMaps(): void {
+  const now = Date.now();
+  for (const [vid, bus] of cityBuses) {
+    if (!gpsFresh(bus.timestamp, now)) cityBuses.delete(vid);
+  }
+  for (const [tid, train] of cityTrains) {
+    if (!gpsFresh(train.timestamp, now)) cityTrains.delete(tid);
+  }
+}
+
+async function catchUpChangelog(
+  offsets: Record<ChangelogTable, Record<string, number>>,
+): Promise<void> {
+  for (let round = 0; round < 200; round += 1) {
+    const polls = await Promise.all(CHANGELOG_TABLES.map(async (name) => {
+      const result = await fetchChangelog(name, offsets[name]);
+      return [name, result] as const;
+    }));
+    let moved = 0;
+    for (const [name, result] of polls) {
+      applyChangelogRecords(name, result.records);
+      offsets[name] = result.offsets;
+      moved += result.records.length;
+    }
+    if (moved === 0) return;
+  }
+}
+
+function applyChangelogRecords(name: ChangelogTable, records: ChangelogRecord[]): void {
+  if (records.length === 0) return;
+  if (name === "cameras") {
+    for (const record of records) applyKeyChange(cameras, record, (row) => row.camera_id);
+    return;
+  }
+  if (name === "docks") {
+    for (const record of records) applyKeyChange(cityBikes, record, (row) => row.dock_id);
+    return;
+  }
+  if (name === "buses") {
+    for (const record of records) applyKeyChange(cityBuses, record, (row) => row.vehicle_id);
+    pruneGpsMaps();
+    return;
+  }
+  if (name === "trains") {
+    for (const record of records) applyKeyChange(cityTrains, record, (row) => row.train_id);
+    pruneGpsMaps();
+    return;
+  }
+  const next = new Map(agentActions);
+  for (const record of records) applyKeyChange(next, record, (row) => row.action_id);
+  indexPendingActions([...next.values()]);
+}
+
 async function startFlussPoll(): Promise<void> {
   for (let attempt = 1; ; attempt += 1) {
     try {
-      await refreshFromFluss();
-      console.log(`[state] loaded ${cameras.size} cameras from Fluss lookup`);
+      if (USE_FLUSS_CHANGELOG) {
+        const captured = {} as Record<ChangelogTable, Record<string, number>>;
+        await Promise.all(CHANGELOG_TABLES.map(async (name) => {
+          captured[name] = await fetchChangelogOffsets(name);
+        }));
+        await refreshFromFluss();
+        await catchUpChangelog(captured);
+        console.log(`[state] loaded ${cameras.size} cameras, ${cityBuses.size} buses, ${cityTrains.size} trains from Fluss lookup`);
+        console.log(`[state] following Fluss changelog for ${CHANGELOG_TABLES.join(",")}`);
+        const offsets = captured;
+        const follow = async () => {
+          try {
+            await catchUpChangelog(offsets);
+            pruneGpsMaps();
+          } catch (error) {
+            console.error(`[state] Fluss changelog follow failed: ${String(error).slice(0, 160)}`);
+          } finally {
+            setTimeout(() => { void follow(); }, 100);
+          }
+        };
+        void follow();
+      } else {
+        await refreshFromFluss();
+        console.log(`[state] loaded ${cameras.size} cameras, ${cityBuses.size} buses, ${cityTrains.size} trains from Fluss lookup`);
+      }
       break;
     } catch (error) {
       console.error(`[state] Fluss load failed (attempt ${attempt}): ${String(error).slice(0, 160)}`);
@@ -496,7 +668,8 @@ async function startFlussPoll(): Promise<void> {
     }
   }
   setInterval(() => {
-    void refreshFromFluss().catch((error) =>
+    const refresh = USE_FLUSS_CHANGELOG ? refreshScanTables() : refreshFromFluss();
+    void refresh.catch((error) =>
       console.error(`[state] Fluss refresh failed: ${String(error).slice(0, 160)}`));
   }, FLUSS_POLL_MS);
 }
@@ -586,8 +759,8 @@ function snapshot(): StateSnapshot {
     chargeAlerts: chargePoints.filter((point) => point.status !== "AVAILABLE"),
     chargeTotal: chargePoints.length,
     chargeAvailable: chargePoints.filter((point) => point.status === "AVAILABLE").length,
-    buses: [...cityBuses.values()],
-    trains: [...cityTrains.values()],
+    buses: liveGps([...cityBuses.values()]),
+    trains: liveGps([...cityTrains.values()]),
     appliances,
     incidents,
   };
@@ -606,6 +779,7 @@ app.get("/api/health", (_req, res) => {
     cameras: cameras.size,
     brokers: BROKERS,
     cameraStateSource: CAMERA_STATE_SOURCE,
+    flussServe: USE_FLUSS ? (USE_FLUSS_CHANGELOG ? "changelog" : "scan") : "off",
     historyQuery: HISTORY_QUERY_URL ? "iceberg" : "off",
   });
 });

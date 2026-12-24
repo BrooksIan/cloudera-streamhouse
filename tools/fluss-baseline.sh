@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Collect Fluss/Flink serving and checkpoint numbers, including the
-# TaskManager native lookup path added in phase 6.1.
+# TaskManager native lookup path added in phase 6.1 and the BFF
+# changelog follow path added in phase 6.3.
 # Does not restart jobs. Agent and BFF restart timings stay manual.
 # Usage: ./tools/fluss-baseline.sh
 set -euo pipefail
@@ -35,7 +36,7 @@ def find(pred):
             return job
     return None
 
-sql = find(lambda name: "fluss_dock_state" in name)
+sql = find(lambda name: "fluss_bus_state" in name or "fluss_dock_state" in name)
 agent = find(lambda name: "fluss_agent_action" in name)
 iceberg = find(lambda name: name.startswith("insert-into_iceberg"))
 
@@ -153,10 +154,17 @@ def sample(path, n, timeout):
             rows = None
     return {"ms": xs, "bytes": size, "rows": rows}
 
+def changelog_poll(name, timeout_ms=200):
+    offsets = json.loads(urllib.request.urlopen(base + f"/changelog/{name}/offsets", timeout=8).read())["offsets"]
+    query = ",".join(f"{bucket}:{offset}" for bucket, offset in offsets.items())
+    return sample(f"/changelog/{name}?offsets={query}&timeout_ms={timeout_ms}", 5, 15)
+
 print(json.dumps({
     "point": sample("/tables/cameras/" + cam, 20, 10),
     "camera_scan": sample("/tables/cameras", 8, 30),
     "actions_scan": sample("/tables/actions", 1, 60),
+    "changelog_cameras": changelog_poll("cameras"),
+    "changelog_actions": changelog_poll("actions"),
 }))
 """
 print("timing lookup sidecar...", flush=True)
@@ -167,7 +175,7 @@ lookup = json.loads(sh([
 
 print("timing BFF poll...", flush=True)
 bff_code = r"""
-const tables = ["cameras","disruptions","weather","air","docks","transit","appliances","incidents","actions"];
+const tables = ["cameras","disruptions","weather","air","docks","transit","appliances","incidents","buses","trains","actions"];
 async function once() {
   const t0 = Date.now();
   const results = await Promise.all(tables.map(async (name) => {
@@ -215,6 +223,8 @@ result = {
         "actions_scan_ms": lookup["actions_scan"]["ms"][0],
         "actions_scan_rows": lookup["actions_scan"]["rows"],
         "actions_scan_bytes": lookup["actions_scan"]["bytes"],
+        "changelog_cameras_p50_ms": pct(lookup["changelog_cameras"]["ms"], 50),
+        "changelog_actions_p50_ms": pct(lookup["changelog_actions"]["ms"], 50),
     },
     "react_lookup_from_tm": {
         "p50_ms": pct(tm_xs, 50),
@@ -239,6 +249,10 @@ result = {
         "poll_ms": sh([
             "docker", "compose", "--profile", "fluss", "exec", "-T", "bff",
             "printenv", "FLUSS_POLL_MS",
+        ]).strip(),
+        "serve": sh([
+            "docker", "compose", "--profile", "fluss", "exec", "-T", "bff",
+            "printenv", "FLUSS_SERVE",
         ]).strip(),
     },
     **flink,
