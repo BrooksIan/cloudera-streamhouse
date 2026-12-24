@@ -72,7 +72,7 @@ cam=$(curl -s http://localhost:8200/api/state | python3 -c 'import json,sys; pri
 On that profile:
 
 - Flink SQL (`flink/sql/job-fluss.sql`) upserts Fluss PK tables from the raw Kafka feeds. Compacted Kafka `*_state` topics stay on the Kafka-only `job.sql` path. Restore `flink/sql/job-fluss-dual.sql` to dual-write again.
-- The lookup sidecar serves those tables on the Compose network (`:8088`). After a cold scan the BFF follows changelogs for cameras, docks, actions, buses, and trains. `FLUSS_SERVE=scan` restores the full-table poll. `CAMERA_STATE_SOURCE=kafka` is the serving rollback.
+- The lookup sidecar serves those tables on the Compose network (`:8088`). After a cold scan the BFF follows changelogs for cameras, docks, actions, buses, trains, disruptions, transit, appliances, and incidents. Weather and air stay on the 10 s scan. Lookup `/health` counts cameras without scanning the action table, and `/tables/actions/live` serves a changelog-backed cache. `FLUSS_SERVE=scan` restores the full-table poll. `CAMERA_STATE_SOURCE=kafka` is the serving rollback.
 - Bus and train GPS stay on Kafka as the raw feed. Flink upserts the latest ping into Fluss, so a console restart does not wait on a GPS replay.
 - The agent reads the `fluss_camera_state` snapshot and changelog. `AGENT_CAMERA_SOURCE=kafka` restores `jamcam.observations` replay. City context comes from Fluss at event time; `AGENT_CONTEXT=broadcast` restores the Kafka broadcast cache.
 - ReAct tools look up Fluss from the TaskManager. `FLUSS_LOOKUP_MODE=sidecar` restores the HTTP hop. The BFF, MCP, and pull agent keep the lookup sidecar.
@@ -137,7 +137,7 @@ The Fluss profile uses the solid Fluss path. The default Compose stack uses the 
 | Kafka | Raw observation, health, GPS, and `agent.actions` / `agent.control` / `agent.audit` topics. Kafka-only also keeps compacted current-state topics |
 | Flink SQL | Latest observation per entity. Fluss profile upserts PK tables; Kafka-only writes compacted topics |
 | Fluss | Current-state PK tables for cameras, docks, buses, trains, actions, and the other city entities |
-| Lookup sidecar | HTTP point lookup, scan, and changelog follow over those PK tables (`:8088`, Compose network only) |
+| Lookup sidecar | HTTP point lookup, scan, changelog follow, and a bounded live-action cache over those PK tables (`:8088`, Compose network only) |
 | Iceberg on MinIO | Day-partitioned observation, corridor, and HITL audit history. The append job reads Kafka; History queries read Iceberg |
 | Flink Agents watchdog | Freshness-SLA detector, city-ops parent with camera, mobility, transit, and emergency ReAct sub-agents, compact Trace Log with typed risk and similar past HITL notes, city-ops Skill for Ossie and HITL, Fluss lookups plus MCP reads and JamCam vision, Mistral-backed (or stub/rule) recommender, HITL gate, executor |
 | MCP city tools | Streamable HTTP on `:8092/mcp`: camera/dock/transit lookups, corridor history, pending actions, HITL decide, audit tail |

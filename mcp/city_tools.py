@@ -391,8 +391,8 @@ def city_corridor_history(
 def agent_pending_actions(getter: HttpGet = http_get) -> dict[str, Any]:
     payload = getter(f"{bff_base()}/api/agent-events", 8.0)
     if payload.get("ok") is False:
-        # Fallback: Fluss action table, newest pending rows only.
-        scan = getter(f"{lookup_base()}/tables/actions", 15.0)
+        # Fallback: bounded live action cache, newest pending rows only.
+        scan = getter(f"{lookup_base()}/tables/actions/live?resolved_limit=40", 8.0)
         rows = list(scan.get("rows") or [])
         pending = [
             row for row in rows

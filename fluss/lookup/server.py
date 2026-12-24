@@ -11,6 +11,10 @@ owns the Fluss connection and exposes current-state tables as JSON:
   GET /changelog/{name}/offsets — latest PK changelog offsets
   GET /changelog/{name}        — poll PK changelog from offsets
 
+The sidecar keeps a bounded live action cache after one warmup scan, then
+follows the action changelog. Health counts cameras and the other small
+tables; it does not rescan fluss_agent_action.
+
 pyfluss poll() returns at most 500 records from one bucket. The changelog
 handler drains every subscribed bucket and collapses each poll to the latest
 row per key so a lagged follower can catch up without shipping millions of
@@ -61,7 +65,12 @@ TABLES: dict[str, tuple[str, str]] = {
     "corridors": ("fluss_corridor_state", "appliance_id"),
 }
 # Console follow path. Cold start still scans; then the BFF tails these logs.
-CHANGELOG_TABLES = {"cameras", "docks", "actions", "buses", "trains"}
+# Weather and air stay on the BFF scan loop: each table is a single row.
+CHANGELOG_TABLES = {
+    "cameras", "docks", "actions", "buses", "trains",
+    "disruptions", "transit", "appliances", "incidents",
+}
+HEALTH_SCAN_TABLES = tuple(name for name in TABLES if name != "actions")
 
 app = FastAPI()
 _lock = asyncio.Lock()
@@ -69,6 +78,11 @@ _conn: fluss.FlussConnection | None = None
 _admin: Any = None
 _tables: dict[str, Any] = {}
 _lookupers: dict[str, Any] = {}
+_action_ids: set[str] = set()
+_live_actions: dict[str, dict[str, Any]] = {}
+_action_count = 0
+_action_cache_ready = False
+_action_cache_lock = asyncio.Lock()
 
 
 def _jsonable(value: Any) -> Any:
@@ -165,6 +179,7 @@ async def scan_table(name: str) -> list[dict[str, Any]]:
 async def startup() -> None:
     # Do not block HTTP bind: tables appear only after Flink DDL.
     asyncio.create_task(_warm_tables())
+    asyncio.create_task(_run_action_cache())
 
 
 async def _warm_tables() -> None:
@@ -183,16 +198,26 @@ async def _warm_tables() -> None:
         await asyncio.sleep(2)
 
 
+async def _count_table(name: str) -> tuple[str, int, str | None]:
+    try:
+        return name, len(await scan_table(name)), None
+    except Exception as error:  # noqa: BLE001
+        return name, 0, str(error)[:200]
+
+
 @app.get("/health")
 async def health() -> dict[str, Any]:
     counts: dict[str, int] = {}
     errors: dict[str, str] = {}
-    for name in TABLES:
-        try:
-            counts[name] = len(await scan_table(name))
-        except Exception as error:  # noqa: BLE001
-            counts[name] = 0
-            errors[name] = str(error)[:200]
+    results = await asyncio.gather(*[_count_table(name) for name in HEALTH_SCAN_TABLES])
+    for name, count, error in results:
+        counts[name] = count
+        if error:
+            errors[name] = error
+    if _action_cache_ready:
+        counts["actions"] = _action_count
+    else:
+        counts["actions"] = 0
     cameras = counts.get("cameras", 0)
     ok = cameras > 0 and not errors.get("cameras")
     payload: dict[str, Any] = {
@@ -200,6 +225,8 @@ async def health() -> dict[str, Any]:
         "cameras": cameras,
         "tables": counts,
         "table": f"{DATABASE}.{TABLES['cameras'][0]}",
+        "actionsLive": len(_live_actions) if _action_cache_ready else 0,
+        "actionsCached": _action_cache_ready,
     }
     if errors:
         payload["errors"] = errors
@@ -301,6 +328,63 @@ def _consume_log_records(
     return taken
 
 
+async def _latest_offsets(name: str) -> dict[int, int]:
+    table, _lookuper, _pk = await _ensure_table(name)
+    admin = await _ensure_admin()
+    table_name, _pk_col = TABLES[name]
+    info = table.get_table_info()
+    latest = await admin.list_offsets(
+        fluss.TablePath(DATABASE, table_name),
+        list(range(info.num_buckets)),
+        fluss.OffsetSpec.latest(),
+    )
+    return {int(bucket): int(offset) for bucket, offset in latest.items()}
+
+
+async def _poll_changelog(
+    name: str,
+    start: dict[int, int],
+    timeout_ms: int,
+) -> tuple[list[dict[str, Any]], dict[int, int], int]:
+    table, _lookuper, pk = await _ensure_table(name)
+    info = table.get_table_info()
+    if not start:
+        raise HTTPException(status_code=400, detail="offsets required")
+    budget_ms = max(1, min(timeout_ms, 5000))
+    deadline = time.monotonic() + (budget_ms / 1000)
+    scanners: dict[int, Any] = {}
+    for bucket, offset in start.items():
+        scanner = await table.new_scan().create_log_scanner()
+        scanner.subscribe_buckets({bucket: offset})
+        scanners[bucket] = scanner
+    next_offsets = dict(start)
+    latest: dict[str, dict[str, Any]] = {}
+    got_any = False
+    bucket_count = max(1, len(scanners))
+    while True:
+        remaining_ms = int((deadline - time.monotonic()) * 1000)
+        if remaining_ms <= 0:
+            break
+        progressed = False
+        idle_wait_ms = max(1, remaining_ms // bucket_count)
+        for scanner in scanners.values():
+            remaining_ms = int((deadline - time.monotonic()) * 1000)
+            if remaining_ms <= 0:
+                break
+            wait_ms = min(25, remaining_ms) if got_any else min(idle_wait_ms, remaining_ms)
+            records = await scanner.poll(max(1, wait_ms))
+            if records.is_empty():
+                continue
+            got_any = True
+            progressed = True
+            _consume_log_records(records, pk, next_offsets, latest)
+        if got_any and not progressed:
+            break
+        if not got_any and time.monotonic() >= deadline:
+            break
+    return list(latest.values()), next_offsets, info.num_buckets
+
+
 @app.get("/changelog/{name}")
 async def changelog_poll(
     name: str,
@@ -309,55 +393,19 @@ async def changelog_poll(
 ) -> dict[str, Any]:
     _require_changelog(name)
     try:
-        start = _parse_offsets(offsets)
-        table, _lookuper, pk = await _ensure_table(name)
-        info = table.get_table_info()
-        if not start:
-            raise HTTPException(status_code=400, detail="offsets required")
-        budget_ms = max(1, min(timeout_ms, 5000))
-        deadline = time.monotonic() + (budget_ms / 1000)
-        scanners: dict[int, Any] = {}
-        for bucket, offset in start.items():
-            scanner = await table.new_scan().create_log_scanner()
-            scanner.subscribe_buckets({bucket: offset})
-            scanners[bucket] = scanner
-        next_offsets = dict(start)
-        latest: dict[str, dict[str, Any]] = {}
-        got_any = False
-        bucket_count = max(1, len(scanners))
-        while True:
-            remaining_ms = int((deadline - time.monotonic()) * 1000)
-            if remaining_ms <= 0:
-                break
-            progressed = False
-            idle_wait_ms = max(1, remaining_ms // bucket_count)
-            for scanner in scanners.values():
-                remaining_ms = int((deadline - time.monotonic()) * 1000)
-                if remaining_ms <= 0:
-                    break
-                wait_ms = min(25, remaining_ms) if got_any else min(idle_wait_ms, remaining_ms)
-                records = await scanner.poll(max(1, wait_ms))
-                if records.is_empty():
-                    continue
-                got_any = True
-                progressed = True
-                _consume_log_records(records, pk, next_offsets, latest)
-            if got_any and not progressed:
-                break
-            if not got_any and time.monotonic() >= deadline:
-                break
+        records, next_offsets, buckets = await _poll_changelog(
+            name, _parse_offsets(offsets), timeout_ms,
+        )
     except HTTPException:
         raise
     except Exception as error:  # noqa: BLE001
         raise HTTPException(status_code=503, detail=str(error)[:200]) from error
-
-    out = list(latest.values())
     return {
         "table": name,
-        "records": out,
-        "count": len(out),
+        "records": records,
+        "count": len(records),
         "offsets": {str(bucket): int(offset) for bucket, offset in next_offsets.items()},
-        "buckets": info.num_buckets,
+        "buckets": buckets,
     }
 
 
@@ -416,10 +464,85 @@ def _bound_action_rows(rows: list[dict[str, Any]], resolved_limit: int) -> list[
     return kept
 
 
+def _index_action_rows(rows: list[dict[str, Any]]) -> None:
+    global _action_count, _action_cache_ready
+    _action_ids.clear()
+    for row in rows:
+        action_id = row.get("action_id")
+        if action_id:
+            _action_ids.add(str(action_id))
+    _action_count = len(_action_ids)
+    _live_actions.clear()
+    for row in _bound_action_rows(rows, 1000):
+        action_id = row.get("action_id")
+        if action_id:
+            _live_actions[str(action_id)] = row
+    _action_cache_ready = True
+
+
+def _apply_action_records(records: list[dict[str, Any]]) -> None:
+    global _action_count
+    if not records:
+        return
+    working = dict(_live_actions)
+    for record in records:
+        row = record.get("row") or {}
+        action_id = row.get("action_id")
+        if not action_id:
+            continue
+        key = str(action_id)
+        change = record.get("change")
+        if change == "-D":
+            working.pop(key, None)
+            if key in _action_ids:
+                _action_ids.discard(key)
+                _action_count = len(_action_ids)
+            continue
+        if change == "-U":
+            continue
+        if key not in _action_ids:
+            _action_ids.add(key)
+            _action_count = len(_action_ids)
+        working[key] = row
+    _live_actions.clear()
+    for row in _bound_action_rows(list(working.values()), 1000):
+        action_id = row.get("action_id")
+        if action_id:
+            _live_actions[str(action_id)] = row
+
+
+async def _run_action_cache() -> None:
+    offsets: dict[int, int] = {}
+    while True:
+        try:
+            await _ensure_table("actions")
+            if not _action_cache_ready:
+                async with _action_cache_lock:
+                    if not _action_cache_ready:
+                        offsets = await _latest_offsets("actions")
+                        _index_action_rows(await scan_table("actions"))
+                        print(
+                            f"[lookup] action cache ready: {_action_count} keys, "
+                            f"{len(_live_actions)} live",
+                            flush=True,
+                        )
+            records, offsets, _buckets = await _poll_changelog("actions", offsets, 1000)
+            if records:
+                async with _action_cache_lock:
+                    _apply_action_records(records)
+        except Exception as error:  # noqa: BLE001
+            print(f"[lookup] action cache wait: {error}", flush=True)
+            await asyncio.sleep(2)
+
+
 @app.get("/tables/actions/live")
 async def list_live_actions(resolved_limit: int = 1000) -> dict[str, Any]:
     try:
-        rows = _bound_action_rows(await scan_table("actions"), max(0, resolved_limit))
+        if _action_cache_ready:
+            async with _action_cache_lock:
+                rows = _bound_action_rows(list(_live_actions.values()), max(0, resolved_limit))
+        else:
+            rows = _bound_action_rows(await scan_table("actions"), max(0, resolved_limit))
     except HTTPException:
         raise
     except Exception as error:  # noqa: BLE001

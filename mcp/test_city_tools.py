@@ -149,6 +149,29 @@ class HistoryAndHitl(unittest.TestCase):
         self.assertEqual(payload["count"], 1)
         self.assertIn("14:05", payload["headline"])
 
+    def test_pending_actions_fallback_uses_live_cache(self):
+        seen = {}
+
+        def getter(url, timeout_s=8.0):
+            seen["url"] = url
+            seen["timeout"] = timeout_s
+            if url.endswith("/api/agent-events"):
+                return {"ok": False}
+            return {
+                "ok": True,
+                "rows": [
+                    {"action_id": "a1", "status": "PENDING_APPROVAL", "updated_ts": "2"},
+                    {"action_id": "a2", "status": "EXECUTED", "updated_ts": "3"},
+                    {"action_id": "a3", "status": "PENDING_APPROVAL", "updated_ts": "1"},
+                ],
+            }
+
+        payload = city_tools.agent_pending_actions(getter=getter)
+        self.assertIn("/tables/actions/live?resolved_limit=40", seen["url"])
+        self.assertEqual(seen["timeout"], 8.0)
+        self.assertEqual([row["action_id"] for row in payload["actions"]], ["a1", "a3"])
+        self.assertEqual(payload["source"], "fluss")
+
     def test_pending_actions_skip_superseded(self):
         def getter(url, timeout_s=8.0):
             return {

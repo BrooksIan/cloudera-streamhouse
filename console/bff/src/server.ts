@@ -4,7 +4,8 @@
  * Owns everything the UI must not touch directly:
  *  - current state from Kafka compacted topics, or Fluss PK lookups when
  *    CAMERA_STATE_SOURCE=fluss (including latest bus/train GPS)
- *  - Fluss changelog follow after the cold scan, unless FLUSS_SERVE=scan
+ *  - Fluss changelog follow after the cold scan, unless FLUSS_SERVE=scan.
+ *    Weather and air stay on the scan loop; Kafka still overlays live fire state.
  *  - Kafka GPS maps remain the rollback path when CAMERA_STATE_SOURCE=kafka
  *  - freshness/SLA computation from the Ossie model (SLA strip + /api/semantics)
  *  - the TfL image proxy, which enforces attribution (license governance made
@@ -61,7 +62,10 @@ const FLUSS_CHANGELOG_MS = Number(process.env.FLUSS_CHANGELOG_MS ?? 1000);
 const FLUSS_SERVE = (process.env.FLUSS_SERVE ?? "changelog").toLowerCase();
 const USE_FLUSS = CAMERA_STATE_SOURCE === "fluss";
 const USE_FLUSS_CHANGELOG = USE_FLUSS && FLUSS_SERVE !== "scan";
-const CHANGELOG_TABLES = ["cameras", "docks", "actions", "buses", "trains"] as const;
+const CHANGELOG_TABLES = [
+  "cameras", "docks", "actions", "buses", "trains",
+  "disruptions", "transit", "appliances", "incidents",
+] as const;
 type ChangelogTable = (typeof CHANGELOG_TABLES)[number];
 type ChangelogRecord = { change: string; row: Record<string, unknown> };
 const DISRUPTIONS_TOPIC = "city_disruption_state";
@@ -147,6 +151,10 @@ const cityAppliances = new Map<string, CityAppliance>();
 /** Driving polylines ride the Kafka ping. Fluss appliance rows do not store them. */
 const applianceRoutes = new Map<string, [number, number][]>();
 const cityIncidents = new Map<string, CityIncident>();
+/** Latest Kafka fire lifecycle rows. Changelog follow still overlays these so a
+ *  lagging Fluss upsert cannot put a stale truck or open incident back on the board. */
+const kafkaAppliances = new Map<string, CityAppliance>();
+const kafkaIncidents = new Map<string, CityIncident>();
 const railLines = new Map<string, RailLine>();
 let controlProducer: { send(args: { topic: string; messages: { key: string; value: string }[] }): Promise<unknown> } | null = null;
 /**
@@ -238,6 +246,7 @@ async function startConsumer(): Promise<void> {
                 } else {
                   applianceRoutes.delete(appliance.appliance_id);
                 }
+                kafkaAppliances.set(appliance.appliance_id, appliance);
                 cityAppliances.set(appliance.appliance_id, appliance);
                 if (!USE_FLUSS) {
                   const now = Date.now();
@@ -254,8 +263,10 @@ async function startConsumer(): Promise<void> {
               if (incident.incident_id) {
                 if (incident.status === "resolved" && incident.resolved_at
                     && Date.now() - Date.parse(incident.resolved_at) > 10 * 60_000) {
+                  kafkaIncidents.delete(incident.incident_id);
                   cityIncidents.delete(incident.incident_id);
                 } else {
+                  kafkaIncidents.set(incident.incident_id, incident);
                   cityIncidents.set(incident.incident_id, incident);
                 }
                 dirty.scan = true;
@@ -541,28 +552,36 @@ function replaceMap<T>(target: Map<string, T>, rows: T[], keyOf: (row: T) => str
   for (const [key, row] of next) target.set(key, row);
 }
 
+function overlayKafkaFireState(): void {
+  const now = Date.now();
+  for (const row of kafkaAppliances.values()) {
+    const current = cityAppliances.get(row.appliance_id);
+    const liveTs = Date.parse(row.timestamp ?? "");
+    const currentTs = Date.parse(current?.timestamp ?? "");
+    if (!current || (Number.isFinite(liveTs) && (!Number.isFinite(currentTs) || liveTs >= currentTs))) {
+      cityAppliances.set(row.appliance_id, row);
+    }
+  }
+  for (const row of kafkaIncidents.values()) {
+    if (row.status === "resolved" && row.resolved_at
+        && now - Date.parse(row.resolved_at) > 10 * 60_000) {
+      cityIncidents.delete(row.incident_id);
+      continue;
+    }
+    cityIncidents.set(row.incident_id, row);
+  }
+}
+
 /** Keep a Kafka-resolved incident off the board while Fluss still has the open row. */
 function mergeIncidentScan(rows: CityIncident[]): void {
-  const resolved = [...cityIncidents.values()].filter((row) => row.status === "resolved");
   replaceMap(cityIncidents, rows, (row) => row.incident_id);
-  for (const row of resolved) {
-    const scanned = cityIncidents.get(row.incident_id);
-    if (!scanned || scanned.status === "open") cityIncidents.set(row.incident_id, row);
-  }
+  overlayKafkaFireState();
 }
 
 /** Keep a newer Kafka appliance ping when the Fluss scan is behind. */
 function mergeApplianceScan(rows: CityAppliance[]): void {
-  const live = [...cityAppliances.values()];
   replaceMap(cityAppliances, rows, (row) => row.appliance_id);
-  for (const row of live) {
-    const scanned = cityAppliances.get(row.appliance_id);
-    const liveTs = Date.parse(row.timestamp ?? "");
-    const scanTs = Date.parse(scanned?.timestamp ?? "");
-    if (!scanned || (Number.isFinite(liveTs) && (!Number.isFinite(scanTs) || liveTs >= scanTs))) {
-      cityAppliances.set(row.appliance_id, row);
-    }
-  }
+  overlayKafkaFireState();
 }
 
 function gpsFresh(timestamp: string | undefined, now = Date.now()): boolean {
@@ -610,20 +629,10 @@ function indexPendingActions(rows: AgentAction[]): void {
 }
 
 async function refreshScanTables(): Promise<void> {
-  const [
-    disruptionRows, weatherRows, airRows, transitRows, applianceRows, incidentRows,
-  ] = await Promise.all([
-    fetchFlussTable<CityDisruption>("disruptions"),
+  const [weatherRows, airRows] = await Promise.all([
     fetchFlussTable<CityWeather>("weather"),
     fetchFlussTable<CityAir>("air"),
-    fetchFlussTable<CityTransitLine>("transit"),
-    fetchFlussTable<CityAppliance>("appliances"),
-    fetchFlussTable<CityIncident>("incidents"),
   ]);
-  replaceMap(cityDisruptions, disruptionRows, (row) => row.disruption_id);
-  replaceMap(cityTransit, transitRows, (row) => row.line_id);
-  mergeApplianceScan(applianceRows);
-  mergeIncidentScan(incidentRows);
   cityWeather = weatherRows[0] ?? null;
   cityAir = airRows[0] ?? null;
   dirty.scan = true;
@@ -732,6 +741,28 @@ function applyChangelogRecords(name: ChangelogTable, records: ChangelogRecord[])
       if (id) markDirty(record.change === "-D" ? "removedTrains" : "trains", id);
     }
     pruneGpsMaps();
+    return;
+  }
+  if (name === "disruptions") {
+    for (const record of records) applyKeyChange(cityDisruptions, record, (row) => row.disruption_id);
+    dirty.scan = true;
+    return;
+  }
+  if (name === "transit") {
+    for (const record of records) applyKeyChange(cityTransit, record, (row) => row.line_id);
+    dirty.scan = true;
+    return;
+  }
+  if (name === "appliances") {
+    for (const record of records) applyKeyChange(cityAppliances, record, (row) => row.appliance_id);
+    overlayKafkaFireState();
+    dirty.scan = true;
+    return;
+  }
+  if (name === "incidents") {
+    for (const record of records) applyKeyChange(cityIncidents, record, (row) => row.incident_id);
+    overlayKafkaFireState();
+    dirty.scan = true;
     return;
   }
   const next = new Map(agentActions);

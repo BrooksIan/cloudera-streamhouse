@@ -855,7 +855,7 @@ Numbers and rollback flags are in [`fluss-baseline.md`](fluss-baseline.md).
 | **6.0** | Baseline: lookup, BFF poll, checkpoints, restarts, 4-slot / 6 GB TaskManager limits |
 | **6.1** | ReAct lookups talk to Fluss from the TaskManager. `FLUSS_LOOKUP_MODE=sidecar` restores the HTTP hop |
 | **6.2** | Bus and train current state in Fluss PK tables. Kafka remains the raw GPS feed |
-| **6.3** | BFF follows Fluss PK changelogs after the cold scan. `FLUSS_SERVE=scan` restores the full-table poll |
+| **6.3** | BFF follows Fluss PK changelogs after the cold scan. `FLUSS_SERVE=scan` restores the full-table poll. Follow later covered disruptions, transit, appliances, and incidents; weather and air stay on the scan loop |
 | **6.4** | Agent reads the `fluss_camera_state` snapshot and changelog. `AGENT_CAMERA_SOURCE=kafka` restores `jamcam.observations` replay |
 | **6.5** | Fluss SQL writes PK tables only and checkpoints. Dual-write rollback is `job-fluss-dual.sql` |
 | **6.6** | Agent looks up disruption, weather, air, transit, and incident context from Fluss at event time. `AGENT_CONTEXT=broadcast` restores the Kafka cache |

@@ -198,3 +198,18 @@ Live Fluss tables remain the 12 current-state PK tables. There is no Fluss log o
 After the jars came off the shared volume, `/api/history/camera/JamCams_00001.01429` returned **80** rows and the corridor post-mortem returned the **ICEBERG-SEED** 14:05 verdict. Iceberg append job `ef092bcd` stayed RUNNING (checkpoint **145**, 5,895 bytes). BFF stayed at **889** cameras, `cameraStateSource=fluss`, changelog follow. Lookup listed 889 cameras. The probe table was dropped, `datalake.enabled` set back to `false`, and the spike prefix was removed from MinIO. `flink/init-lib.sh` now drops leftover lake and Iceberg 1.10.1 jars so a persisted volume cannot mix those runtimes with History 1.12.0.
 
 The TaskManager then **OOMKilled (exit 137)** during a History `SELECT`, the same 4-slot / 6 GB cluster limit recorded in 6.0. After `docker start streamhouse-flink-taskmanager-1`, SQL `680f596a`, agent `5c5c97e0`, and Iceberg append `ef092bcd` recovered to RUNNING from their checkpoints.
+
+## Remaining scan tables and action-cache serving
+
+Measured 24 Dec 2026 evening on the warm Fluss profile. After the cold scan the BFF now follows changelogs for disruptions, transit, appliances, and incidents as well as cameras, docks, actions, buses, and trains. Weather and air stay on the 10 s scan. Lookup `/health` counts cameras and the small tables and reads the action count from a changelog-backed cache. `/tables/actions/live` serves that cache after one warmup scan. MCP pending-action fallback uses `/tables/actions/live`. Kafka still overlays live appliance and incident rows. `FLUSS_SERVE=scan` remains the full-table poll rollback.
+
+| Path | Before | After |
+|---|---|---|
+| Lookup `/health` | **4.1–7.4 s**, scanned 507,446 action keys | **64–124 ms**, 890 cameras, action count from cache |
+| `GET /tables/actions/live` | **5.9–9.2 s**, still scanned every action key | **106–267 ms**, 6,000 live rows |
+| BFF follow set | cameras, docks, actions, buses, trains | those five plus disruptions, transit, appliances, incidents |
+| BFF scan loop | six tables every 10 s | weather and air only |
+| BFF process | 3.7% CPU, 82 MiB | **3.2% CPU**, **82 MiB** |
+| Injected fire `INC-my25by8t` | — | reached `/api/state` as `STAINES ROAD (near works)` |
+
+The lookup sidecar rose from about 443 MiB to **966 MiB** while holding the 510k action-id set and the 6,000-row live cache. HITL stayed enforced.
