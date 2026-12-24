@@ -32,7 +32,7 @@ function disruptionOnRoad(disruption: CityDisruption, road: CityRoadStatus): boo
 
 function cameraOnRoad(camera: CameraView, road: CityRoadStatus): boolean {
   const token = roadToken(road);
-  const name = camera.common_name.trim();
+  const name = (camera.common_name ?? "").trim();
   if (/^A\d+$/.test(token)) return new RegExp(`(?:^|\\b)${token}(?!\\d)`, "i").test(name);
   if (name.toLowerCase().includes(road.name.toLowerCase())) return true;
   if (camera.lat === null || camera.lon === null) return false;

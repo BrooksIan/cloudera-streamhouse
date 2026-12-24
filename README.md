@@ -34,7 +34,7 @@ Streamhouse architectures capture, transport, transform, govern, and serve the *
 ## Key Features
 
 - **Live current state per entity** — newest-wins per camera, dock, bus, train, and appliance, computed by Flink and served over SSE to a real-time map (no batch refresh). The Fluss profile keeps that state in PK tables; Kafka-only keeps compacted `*_state` topics.
-- **Agent as a stream job, not a bystander** — the watchdog runs on the same Flink cluster, keyed by entity, checkpointed. In Fluss mode gated camera, dock, route, corridor, and replay proposals go through Flink Agents 0.4 ReAct with Fluss lookups, Iceberg history tools, the durable TfL Journey Planner tool, a JamCam vision lookup, and the read-only city MCP toolkit; arrival records skip the join. Without a Mistral key a local stub still drives the tool loop. Corridor events carry a vision label and capture age from that stub when no vision model is configured. The corridor card shows the still ahead of the truck, capture age, and caption, or marks the route visually blind when no fresh JamCam is ahead. After HITL Approve on corridor-blocked, ingest re-asks OSRM around the blocked segment and the appliance follows the new polyline; Reject leaves the original route.
+- **Agent as a stream job, not a bystander** — the watchdog runs on the same Flink cluster, keyed by entity, checkpointed. In Fluss mode camera observations enter a Flink Agents 0.4 `@action` graph that classifies, throttles, and remembers the last ticket per camera, then drafts with ReAct. Dock, route, corridor, and replay proposals join that graph. Tools are Fluss lookups, Iceberg history, the durable TfL Journey Planner, JamCam vision, and the read-only city MCP toolkit; arrival records skip the graph. Without a Mistral key a local stub still drives the tool loop. Corridor events carry a vision label and capture age from that stub when no vision model is configured. The corridor card shows the still ahead of the truck, capture age, and caption, or marks the route visually blind when no fresh JamCam is ahead. After HITL Approve on corridor-blocked, ingest re-asks OSRM around the blocked segment and the appliance follows the new polyline; Reject leaves the original route.
 - **Human-in-the-loop gate on the stream** — recommendations land on `agent.actions` as `PENDING_APPROVAL`; only human `APPROVED` events on `agent.control` reach the executor; every outcome lands on `agent.audit`.
 - **TypeScript-only console** — React + MapLibre London map with Express BFF (no Streamlit), filter chips on the agent activity feed, camera image proxy with enforced TfL attribution.
 - **Fully local, fully open** — `docker compose up -d` runs Kafka, Flink, ingest, agent and console; `--profile fluss` adds Fluss, MinIO, Iceberg, MCP, and the pull agent. A cold-start e2e check verifies the whole path.
@@ -169,7 +169,7 @@ On Cloudera, the same topology maps to Cloudera Flow Management (NiFi) for captu
 | `agent/` | Watchdog agent: detector, Flink Agents ReAct tools, HITL gate, executor (+ Dockerfile, tests) |
 | `console/` | TypeScript console: React + MapLibre UI, Express BFF, shared types (+ Dockerfile) |
 | `tools/` | `e2e-check.sh`, `iceberg-timetravel.sh`, `validate-ossie.sh`, `mcp-call.sh`, `ask-city.sh`, and `fluss-baseline.sh` |
-| `docs/` | Extended design documentation (`design.md`), the Fluss/Flink baseline (`fluss-baseline.md`), and the demo video script (`demo-script.md`) |
+| `docs/` | Extended design documentation (`design.md`), the Fluss/Flink baseline (`fluss-baseline.md`), and the demo script (`demo-script.md`) |
 | `assets/` | Diagrams and screenshots |
 | `docker-compose.yml` | Full local stack: Kafka, Flink, ingest, agent, console |
 | `METADATA.yaml` | Catalog metadata for the Cloudera blueprint website |
@@ -195,7 +195,7 @@ On Cloudera, the same topology maps to Cloudera Flow Management (NiFi) for captu
 
 - [`docs/design.md`](docs/design.md) — full design: Streamhouse definition distilled, gap analysis, Cloudera pillar mapping, reference architecture, Flink-Agents framing, demo program, run guide, Ossie semantic layer, the project MCP server, the §11 Flink Agents plan, and the §12 Fluss/Flink performance track.
 - [`docs/fluss-baseline.md`](docs/fluss-baseline.md) — phase 6.0 Fluss/Flink serving, checkpoint, and restart numbers, plus the 6.1–6.8 results: native lookups, Fluss GPS tables, changelog serving, camera PK changelog, PK-only SQL, event-time city context, partial updates, and the lake-tiering decision. Re-measure with `./tools/fluss-baseline.sh`.
-- [`docs/demo-script.md`](docs/demo-script.md) — presenter script for a screen recording of the live board.
+- [`docs/demo-script.md`](docs/demo-script.md) — presenter recording cuts and a live duty walkthrough of the board.
 - Data sources: [TfL JamCams](https://www.tfl.gov.uk/info-for/open-data-users/), [BODS](https://data.bus-data.dft.gov.uk/), [TfL Open Data licence](https://tfl.gov.uk/corporate/terms-and-conditions/open-data-policy) — console displays *Contains TfL Open Data (JamCams)* attribution.
 
 ## License

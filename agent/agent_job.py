@@ -15,9 +15,9 @@ columns are partial upserts; vision stamps the still label from Python.
 
 I/O is Table API (SQL DDL over the Kafka connector already on the cluster);
 logic is framework-free code in detector.py / executor.py / mistral.py.
-When FLUSS_SINK=1 the gated camera, dock, route, corridor, and replay
-proposals also run through the Flink Agents ReAct runtime, whose tools
-are Fluss point lookups, Iceberg history, and the TfL Journey Planner.
+When FLUSS_SINK=1 camera observations enter the Flink Agents city-ops
+graph: classify and throttle in short-term memory, then ReAct for gated
+kinds. Dock, route, corridor, and replay proposals join that same graph.
 Arrival records stay informational. AGENT_RUNTIME=framework keeps the
 pre-2.5 wrapper.
 """
@@ -821,25 +821,48 @@ class ReactJoin(KeyedCoProcessFunction):
             yield self._emit(action, None)
 
 
-def enrich_actions(env, t_env, actions):
-    """Run gated proposals through Flink Agents ReAct + Fluss lookups."""
+def _observation_input(row):
+    import city_ops
+
+    return city_ops.observation_record(
+        row[0], row[1], row[2], row[3], bool(row[4]),
+        row[5], row[6], row[7], row[8],
+    )
+
+
+def _proposal_input(row):
+    import city_ops
+
+    return city_ops.proposal_record(react_enrich.action_from_row(row))
+
+
+def _agent_action_row(value):
+    import city_ops_agent
+
+    action = city_ops_agent.action_from_agent_output(value)
+    if not action:
+        return Row("", "", "", "", "{}", "", "PENDING_APPROVAL", "")
+    return Row8(action)
+
+
+def enrich_actions(env, t_env, inputs):
+    """Run camera observations and gated proposals through the city-ops Agent."""
     from flink_agents.api.execution_environment import AgentsExecutionEnvironment
+
+    import city_ops_agent
 
     agents_env = AgentsExecutionEnvironment.get_execution_environment(env=env, t_env=t_env)
     react_enrich.register_react_resources(agents_env)
-    pickled = actions.map(react_enrich.action_from_row)
-    react_out = (
+    agent_out = (
         agents_env.from_datastream(
-            input=pickled, key_selector=lambda row: row["camera_id"]
+            input=inputs, key_selector=lambda row: row["camera_id"]
         )
-        .apply(react_enrich.build_react_agent())
+        .apply(city_ops_agent.CityOpsAgent())
         .to_datastream()
-        .map(react_enrich.normalize_react)
+        .map(_agent_action_row, output_type=ACTION_ROW)
+        .filter(lambda row: bool(row[0]))
     )
-    return (pickled
-            .key_by(lambda row: row["action_id"])
-            .connect(react_out.key_by(lambda row: row["action_id"]))
-            .process(ReactJoin(), output_type=ACTION_ROW))
+    return agent_out
 
 
 def _camera_upsert(row) -> bool:
@@ -1134,7 +1157,10 @@ def build(env: StreamExecutionEnvironment):
             [Types.STRING(), Types.STRING(), Types.STRING(), Types.STRING(),
              Types.STRING(), Types.BOOLEAN(), Types.STRING()]))
 
-    if USE_LOOKUP_CONTEXT:
+    agents_own_cameras = react_enrich.agents_enabled() and USE_LOOKUP_CONTEXT
+    if agents_own_cameras:
+        actions = None
+    elif USE_LOOKUP_CONTEXT:
         actions = (obs_stream
                    .key_by(lambda r: r[0])
                    .process(BreachLookupDetector(), output_type=ACTION_ROW))
@@ -1236,13 +1262,17 @@ def build(env: StreamExecutionEnvironment):
 
     published = None
     if react_enrich.agents_enabled():
-        gated = (actions
-                 .union(docks_stream)
-                 .union(transit_stream)
+        if USE_LOOKUP_CONTEXT:
+            camera_inputs = obs_stream.map(_observation_input)
+        else:
+            camera_inputs = actions.map(_proposal_input)
+        gated = (camera_inputs
+                 .union(docks_stream.map(_proposal_input))
+                 .union(transit_stream.map(_proposal_input))
                  .union(fleet_stream.filter(
-                     lambda row: react_enrich.should_react(row[3]))))
+                     lambda row: react_enrich.should_react(row[3])).map(_proposal_input)))
         if replay_stream is not None:
-            gated = gated.union(replay_stream)
+            gated = gated.union(replay_stream.map(_proposal_input))
         published = enrich_actions(env, t_env, gated).union(
             fleet_stream.filter(lambda row: not react_enrich.should_react(row[3])))
         actions_table = t_env.from_data_stream(published)

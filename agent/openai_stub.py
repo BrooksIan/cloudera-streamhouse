@@ -73,18 +73,40 @@ def _kind(messages: list[dict]) -> str:
     return _field(messages, "kind")
 
 
+def _prompt_line(messages: list[dict], name: str) -> str:
+    """Read one `name: value` line from the city-ops user prompt.
+
+    Match the field at the start of a line so `previous_recommendation`
+    cannot be mistaken for `recommendation`. The chat model may prepend
+    the unformatted prompt template, so keep the last match.
+    """
+    prefix = f"{name}:"
+    found = ""
+    for message in messages:
+        content = message.get("content")
+        if not isinstance(content, str):
+            continue
+        for line in content.splitlines():
+            if line.startswith(prefix):
+                found = line[len(prefix):].strip()
+    return found
+
+
 def _evidence(messages: list[dict]) -> dict:
-    blob = "\n".join(
-        str(message.get("content") or "")
-        for message in messages
-        if isinstance(message.get("content"), str)
-    )
-    marker = "evidence:"
-    if marker not in blob:
-        return {}
-    raw = blob.split(marker, 1)[1].strip()
+    raw = _prompt_line(messages, "evidence")
+    if not raw:
+        blob = "\n".join(
+            str(message.get("content") or "")
+            for message in messages
+            if isinstance(message.get("content"), str)
+        )
+        marker = "evidence:"
+        if marker not in blob:
+            return {}
+        raw = blob.split(marker, 1)[1].strip()
+        raw = raw.split("\nrecommendation:", 1)[0].strip()
     try:
-        payload = json.loads(raw.split("\nrecommendation:", 1)[0].strip())
+        payload = json.loads(raw)
     except ValueError:
         return {}
     return payload if isinstance(payload, dict) else {}
@@ -256,11 +278,7 @@ def plan(body: dict) -> dict:
         finish = "tool_calls"
     else:
         lookups = _tool_payloads(messages)
-        original = ""
-        for message in messages:
-            content = message.get("content")
-            if isinstance(content, str) and "recommendation:" in content:
-                original = content.split("recommendation:", 1)[1].strip()
+        original = _prompt_line(messages, "recommendation")
         recommendation = original or (
             "Fluss lookup confirms the current state; hold the ticket "
             "at the HITL gate for operator review."

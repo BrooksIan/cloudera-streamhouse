@@ -1,11 +1,10 @@
 """Flink Agents ReAct enrichment for gated city-ops proposals.
 
-The detector still classifies and throttles. When the Agents runtime is on,
-camera, dock, route, corridor, and replay tickets enter a built-in ReActAgent
-whose tools are Fluss point lookups, Iceberg history lookups, the TfL Journey
-Planner, JamCam vision labels, and the read-only city MCP toolkit. Arrival records stay
-informational and skip the join. A timer falls back to the detector text if
-the ReAct turn does not return.
+When the Agents runtime is on, city_ops_agent.CityOpsAgent owns classify,
+throttle, ReAct draft, and the HITL gate. detector.py stays the pure SLA
+functions. Tools are Fluss point lookups, Iceberg history lookups, the TfL
+Journey Planner, JamCam vision labels, and the read-only city MCP toolkit.
+Arrival records stay informational and skip the graph.
 """
 
 from __future__ import annotations

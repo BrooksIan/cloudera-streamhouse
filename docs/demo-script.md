@@ -1,13 +1,14 @@
-# Streamhouse demo video script
+# Streamhouse demo script
 
-Presenter script for a screen recording of the live London board at [http://localhost:8200](http://localhost:8200).
+Presenter script for the live London board at [http://localhost:8200](http://localhost:8200).
 
-Two cuts:
+Three cuts:
 
 | Cut | Length | Use |
 |---|---|---|
-| Full demo | 9–11 min | SE / architecture walkthrough |
-| Short cut | 3 min | Title card, map, one correlated ticket, HITL, close |
+| Full recording | 10–12 min | SE / architecture walkthrough |
+| Short cut | 3 min | Title card, map, one correlated ticket, HITL, fire, close |
+| Live duty | 15 min | Operators in the room |
 
 Speak the **Say** lines. Do the **Do** lines. Hold each shot for the time in **Hold**.
 
@@ -24,12 +25,12 @@ docker compose --profile fluss up -d
 open http://localhost:8200
 ```
 
-The board opens in **OPERATOR** mode. Click **PRESENTER** before this architecture walkthrough so **INJECT INCIDENT** and **HITL GATE** are on screen. The operator desk uses **CREATE INCIDENT** for the same fire beat, and **HUMAN IN THE LOOP** to turn the gate off or on.
+The board opens in **OPERATOR** mode. Click **PRESENTER** before the recording cuts so **INJECT INCIDENT** and **HITL GATE** are on screen. The operator desk uses **CREATE INCIDENT** for the same fire beat, and **HUMAN IN THE LOOP** to turn the gate off or on.
 
 Record only when all of these are true:
 
 - Header shows **● LIVE**
-- **PRESENTER** is selected
+- **PRESENTER** is selected for the recording cuts
 - **HITL GATE: ENFORCED**
 - Freshness strip **fleet % fresh** is well above 0, and **newest capture age** is minutes, not hours
 - **BUSES** is in the thousands and purple clusters reach outer London
@@ -50,7 +51,7 @@ Do not flip **HITL GATE** to AUTO-EXECUTE. Do not bounce Flink during the take.
 
 ---
 
-## Full demo (9–11 min)
+## Full recording (10–12 min)
 
 ### 0. Title (0:00–0:20)
 
@@ -122,17 +123,21 @@ Do not flip **HITL GATE** to AUTO-EXECUTE. Do not bounce Flink during the take.
 
 **Say:** The agent does not invent what stale means. The console, the detector, and the drafting prompt share one versioned SLA.
 
-### 6. Fire corridor (6:20–7:40)
+### 6. Fire corridor (6:20–8:00)
 
-**Do:** Close any detail panel. Click **INJECT INCIDENT**. Wait for **incident dispatched**. Watch the map for the appliance route. Open the corridor or incident card if one appears. If a vision label is on the card, point at it.
+**Do:** Close any detail panel. Click **INJECT INCIDENT**. Wait for **incident dispatched**. Watch the map for the appliance route. Open the incident or appliance. If a **corridor-blocked** card appears, point at the still, capture age, and caption.
 
 **Say:** Injecting an incident assigns the nearest appliance and draws the driving route. The agent checks the corridor the truck is committing to: works, road status, and a JamCam still ahead when one is fresh. A blocked corridor still waits at the gate. The truck does not reroute until a human approves.
 
+**Do:** If a corridor card is pending and the reroute should appear on camera, click **Approve** once.
+
 **Hold:** On the route and the card. If no corridor card appears within 20 seconds, stay on the map and narrate the route; do not wait in silence.
 
-### 7. History and audit (7:40–9:00)
+**Say:** Leave this fire running. The appliance stays on scene for two minutes. We will come back after History.
 
-**Do:** Click **HISTORY**. Click **Corridor post-mortem**. Wait for the Iceberg rows. Then click **Approval audit**.
+### 7. History and audit (8:00–9:40)
+
+**Do:** Click **HISTORY**. Click **Corridor post-mortem**. If rows appear, hold 8s. If the panel is still querying after 20 seconds, skip to **Approval audit**. Then run **Approval audit** with the same skip rule.
 
 **Say:** The live board reads Fluss current state. History is Iceberg, landed by the Kafka append job. The post-mortem asks why the corridor was blocked at 14:05. The audit asks what the officer approved. Those answers are queries over the lake, not a reconstruction from logs.
 
@@ -142,9 +147,17 @@ Do not flip **HITL GATE** to AUTO-EXECUTE. Do not bounce Flink during the take.
 
 **Say:** Road watch is the pull side of the same city tools: which closures have no camera, and which cameras have gone dark on a closed road.
 
-### 8. Close (9:00–10:00)
+### 8. Fire stands down (9:40–10:40)
 
-**Do:** Close the drawer. Return to the full map on **ALL**. Hold on **● LIVE** and **HITL GATE: ENFORCED**.
+**Do:** Close the drawer. Return to the map. Click the injected incident if it is still open, or the returning appliance if the fire has already cleared.
+
+**Say:** After two minutes on scene the fire is out. The incident leaves the board. The appliance status becomes returning, the route home is drawn, and the truck parks at its station.
+
+**Hold:** If the truck is still on scene, hold on the incident and narrate the stand-down. If it is already returning, follow the route home. Read the station off the panel.
+
+### 9. Close (10:40–11:20)
+
+**Do:** Close panels. Return to the full map on **ALL**. Hold on **● LIVE** and **HITL GATE: ENFORCED**.
 
 **Say:** Capture, transport, transform, govern, serve. Current state is the product. The agent works on that state. The human decision is itself an event. The same topology maps onto Cloudera Flow Management, Streams Messaging, Streaming Analytics, Iceberg, and SDX. This recording is the local blueprint of that path.
 
@@ -160,17 +173,34 @@ Do not flip **HITL GATE** to AUTO-EXECUTE. Do not bounce Flink during the take.
 2. **0:25–0:50** Click **CASES**, open one corridor, close.  
    **Say:** A disrupted road becomes one duty case, with works and cameras joined.
 
-3. **0:50–1:40** **INFRA FAULT** + **PENDING ONLY**, open one card, fly to the camera.  
+3. **0:50–1:30** **INFRA FAULT** + **PENDING ONLY**, open one card, fly to the camera.  
    **Say:** A stale camera next to roadworks becomes one infrastructure ticket, with the evidence on the card.
 
-4. **1:40–2:10** **Approve**.  
+4. **1:30–1:55** **Approve**.  
    **Say:** The agent proposes. A human decision on the stream is what executes.
 
-5. **2:10–2:40** **HISTORY** → **Approval audit**.  
+5. **1:55–2:25** **INJECT INCIDENT**. If a fire from earlier is already returning, click that truck instead.  
+   **Say:** The nearest appliance takes the route. When the fire is out, the incident clears and the truck returns to station.
+
+6. **2:25–2:45** **HISTORY** → **Approval audit**. Skip if the query is still running after 15 seconds.  
    **Say:** The approval trail is an Iceberg query, not a slide.
 
-6. **2:40–3:00** Back to the map.  
+7. **2:45–3:00** Back to the map.  
    **Say:** Current state, a Flink agent, and a human gate. That is the Streamhouse.
+
+---
+
+## Live duty (15 min)
+
+Use this cut when people are in the room.
+
+1. Start in **OPERATOR**. Same map, duty language: **CREATE INCIDENT**, **HUMAN IN THE LOOP**, **YESTERDAY**, late cameras.
+2. Work one infra-fault card as the duty officer. Type a name in **Officer**, then Approve or Reject.
+3. Click **CREATE INCIDENT**. Watch assign, drive, on-scene, stand-down, and return. This cut can wait the two minutes on scene.
+4. Switch to **PRESENTER** for **HISTORY**, the **SLA** clock, and **Ask about this camera**.
+5. Optional off-camera terminal: `./tools/ask-city.sh "What is the freshness of $cam?"` and one MCP camera lookup.
+
+**Say:** The duty desk and the architecture board are the same stream. The officer acts on current state. The recording labels name the platform pieces.
 
 ---
 
@@ -183,6 +213,7 @@ Do not flip **HITL GATE** to AUTO-EXECUTE. Do not bounce Flink during the take.
 | No pending infra-fault card | Use **FRAME STALE** or **DOCKS**. Keep **PENDING ONLY** on. |
 | Approve does nothing | Confirm **HITL GATE: ENFORCED**. Wait five seconds. Do not click twice. |
 | Inject incident draws no route | Wait 15s. If still missing, skip to HISTORY. |
+| Fire still open at the close | Narrate on-scene. Do not wait past the close. |
 | History says querying, then errors | Skip the beat. Do not debug on camera. |
 | Ask about this camera fails | Show the still and the SLA clock instead. |
 | A drawer covers the feed | Close it. One watch at a time. |
@@ -194,5 +225,7 @@ Do not flip **HITL GATE** to AUTO-EXECUTE. Do not bounce Flink during the take.
 - Say **current state**, **SLA**, **HITL**, **Flink agent**, **Iceberg**. Skip Kafka partition talk unless the audience is engineers.
 - Prefer **INFRA FAULT** over a plain stale camera. That is the one-fault-one-ticket beat.
 - Read evidence off the card. Do not invent distances or camera names.
+- Read appliance call sign and station off the panel. Do not invent them.
 - TfL attribution stays visible on the map. Do not crop it out.
 - JamCam stills are small. Zoom the browser only if the still is unreadable, then restore 100%.
+- Replay-freshness, an MCP host, and the Cloudera mapping slides are optional engineer extras after the close.

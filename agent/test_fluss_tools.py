@@ -274,6 +274,52 @@ class StubPlannerTest(unittest.TestCase):
         content = json.loads(openai_stub.plan(body)["choices"][0]["message"]["content"])
         self.assertEqual(content["action_id"], "act-abc123")
 
+    def test_recommendation_ignores_previous_recommendation_field(self):
+        prompt = (
+            "action_id: act-abc123\n"
+            "camera_id: JamCams_1\n"
+            "kind: camera-stale\n"
+            "previous_kind: camera-stale\n"
+            "previous_recommendation: Hold the earlier ticket.\n"
+            "evidence: {\"memory\": {\"last_recommendation\": "
+            "\"Hold the earlier ticket.\\nprevious_recommendation: nested\"}}\n"
+            "recommendation: Dispatch maintenance."
+        )
+        body = {
+            "messages": [
+                {"role": "user", "content": prompt},
+                {
+                    "role": "assistant",
+                    "tool_calls": [{"function": {"name": "lookup_camera"}}],
+                },
+                {"role": "tool", "content": "{\"camera_id\":\"JamCams_1\"}"},
+            ],
+            "tools": [{"type": "function", "function": {"name": "lookup_camera"}}],
+        }
+        content = json.loads(openai_stub.plan(body)["choices"][0]["message"]["content"])
+        self.assertEqual(content["recommendation"], "Dispatch maintenance.")
+        self.assertNotIn("previous_recommendation", content["recommendation"])
+
+        templated = openai_stub.plan({
+            "messages": [
+                {"role": "user", "content": prompt.replace(
+                    "recommendation: Dispatch maintenance.",
+                    "recommendation: {recommendation}",
+                )},
+                {"role": "user", "content": prompt},
+                {
+                    "role": "assistant",
+                    "tool_calls": [{"function": {"name": "lookup_camera"}}],
+                },
+                {"role": "tool", "content": "{\"camera_id\":\"JamCams_1\"}"},
+            ],
+            "tools": [{"type": "function", "function": {"name": "lookup_camera"}}],
+        })
+        templated_content = json.loads(
+            templated["choices"][0]["message"]["content"]
+        )
+        self.assertEqual(templated_content["recommendation"], "Dispatch maintenance.")
+
 
 class MergeRecommendationTest(unittest.TestCase):
     def test_timeout_keeps_detector_text_without_react_stamp(self):
