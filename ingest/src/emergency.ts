@@ -13,7 +13,8 @@
  * Lifecycle: an incident spawns near a fire station's response area, the
  * nearest available appliance is assigned and drives toward it (~30 mph),
  * reports on-scene within the arrival geofence, stands down after a few
- * minutes, and the incident resolves. Movement follows the OSRM polyline.
+ * minutes, the incident resolves, and the appliance drives back to station.
+ * Movement follows the OSRM polyline.
  * After HITL APPROVED on corridor-blocked, ingest re-asks OSRM with an
  * avoid on the blocked segment. REJECTED leaves the original route.
  * Straight-line fallback stays when the driving fetch fails.
@@ -60,7 +61,7 @@ export interface Appliance {
   lon: number;
   bearing: number;
   speed_kph: number;
-  status: "available" | "en-route" | "on-scene";
+  status: "available" | "en-route" | "on-scene" | "returning";
   incident_id: string | null;
   incident_type: string | null;
   /** Driving polyline the appliance is following, [lon, lat]. Null when available. */
@@ -148,6 +149,13 @@ export function spawnIncident(
     opened_at: new Date(now).toISOString(),
     resolved_at: null,
   };
+  assignNearest(state, incident);
+  state.incidents.set(incident.incident_id, incident);
+  return incident;
+}
+
+function assignNearest(state: EmergencyState, incident: EmergencyIncident): void {
+  if (incident.assigned || incident.status !== "open") return;
   let best: Appliance | null = null;
   let bestD = Infinity;
   for (const a of state.appliances.values()) {
@@ -158,15 +166,62 @@ export function spawnIncident(
       bestD = d;
     }
   }
-  if (best) {
-    incident.assigned = best.appliance_id;
-    best.status = "en-route";
-    best.incident_id = incident.incident_id;
-    best.incident_type = incident.type;
-    queueRoute(state, best, incident);
+  if (!best) return;
+  incident.assigned = best.appliance_id;
+  best.status = "en-route";
+  best.incident_id = incident.incident_id;
+  best.incident_type = incident.type;
+  queueRoute(state, best, incident);
+}
+
+function stationHome(appliance: Appliance): { lat: number; lon: number } {
+  const home = APPLIANCES.find((row) => row.appliance_id === appliance.appliance_id);
+  return { lat: home?.lat ?? appliance.lat, lon: home?.lon ?? appliance.lon };
+}
+
+function queueReturnRoute(state: EmergencyState, appliance: Appliance): void {
+  const home = stationHome(appliance);
+  void fetchDrivingRoute(appliance, home)
+    .then((points) => {
+      if (appliance.status !== "returning") return;
+      state.routes.set(appliance.appliance_id, { points, seg: 0 });
+      appliance.route = thinRoute(points);
+      console.log(`[emergency] return route for ${appliance.appliance_id}: ${points.length} road points (OSRM)`);
+    })
+    .catch((error) => {
+      console.error(`[emergency] return route failed for ${appliance.appliance_id} ` +
+        `(straight-line fallback): ${String(error).slice(0, 120)}`);
+    });
+}
+
+/** Fire is out: drop the incident and send the appliance back to station. */
+export function standDown(state: EmergencyState, appliance: Appliance, now = Date.now()): void {
+  const incident = appliance.incident_id ? state.incidents.get(appliance.incident_id) : undefined;
+  if (incident && incident.status === "open") {
+    incident.status = "resolved";
+    incident.resolved_at = new Date(now).toISOString();
   }
-  state.incidents.set(incident.incident_id, incident);
-  return incident;
+  appliance.status = "returning";
+  appliance.incident_id = null;
+  appliance.incident_type = null;
+  appliance.speed_kph = Math.round(SPEED_MPS * 3.6);
+  state.sceneUntil.delete(appliance.appliance_id);
+  state.routes.delete(appliance.appliance_id);
+  appliance.route = null;
+  queueReturnRoute(state, appliance);
+}
+
+export function arriveHome(state: EmergencyState, appliance: Appliance): void {
+  const home = stationHome(appliance);
+  appliance.lat = home.lat;
+  appliance.lon = home.lon;
+  appliance.bearing = 0;
+  appliance.speed_kph = 0;
+  appliance.status = "available";
+  appliance.incident_id = null;
+  appliance.incident_type = null;
+  appliance.route = null;
+  state.routes.delete(appliance.appliance_id);
 }
 
 /**
@@ -347,6 +402,10 @@ export async function emergencyTick(
   state: EmergencyState,
   now = Date.now(),
 ): Promise<{ pings: number; incidents: number }> {
+  for (const incident of state.incidents.values()) {
+    if (incident.status === "open" && !incident.assigned) assignNearest(state, incident);
+  }
+
   // Spawn a new open incident (keep at most 2 live).
   const liveIncidents = [...state.incidents.values()].filter((i) => i.status === "open");
   if (liveIncidents.length < 2 && now - state.lastSpawnMs > INCIDENT_SPAWN_MS) {
@@ -356,17 +415,29 @@ export async function emergencyTick(
     spawnIncident(state, seed, now);
   }
 
-  // Move en-route appliances; stand down on-scene appliances.
+  // Move en-route appliances; stand down on-scene appliances; drive home.
   for (const a of state.appliances.values()) {
     if (a.status === "available") continue;
+    if (a.status === "returning") {
+      const home = stationHome(a);
+      const route = state.routes.get(a.appliance_id);
+      if (route) {
+        stepAlongRoute(a, route, SPEED_MPS * (FLEET_TICK_MS / 1_000));
+      } else {
+        stepToward(a, home, SPEED_MPS * (FLEET_TICK_MS / 1_000));
+        a.bearing = bearingDeg(a.lat, a.lon, home.lat, home.lon);
+      }
+      a.speed_kph = Math.round(SPEED_MPS * 3.6);
+      const toStation = distanceM(a.lat, a.lon, home.lat, home.lon);
+      const routeDone = route && route.seg >= route.points.length - 1;
+      if (toStation <= ARRIVAL_RADIUS_M || (route && routeDone && toStation <= 500)) {
+        arriveHome(state, a);
+      }
+      continue;
+    }
     const incident = a.incident_id ? state.incidents.get(a.incident_id) : undefined;
     if (!incident || incident.status === "resolved") {
-      a.status = "available";
-      a.incident_id = null;
-      a.incident_type = null;
-      a.route = null;
-      a.speed_kph = 0;
-      state.routes.delete(a.appliance_id);
+      standDown(state, a, now);
       continue;
     }
     if (a.status === "en-route") {
@@ -391,8 +462,7 @@ export async function emergencyTick(
         state.sceneUntil.set(a.appliance_id, now + ON_SCENE_MS);
       }
     } else if (a.status === "on-scene" && now > (state.sceneUntil.get(a.appliance_id) ?? 0)) {
-      incident.status = "resolved";
-      incident.resolved_at = new Date(now).toISOString();
+      standDown(state, a, now);
     }
   }
 
@@ -516,13 +586,81 @@ export async function startRerouteConsumer(state: EmergencyState): Promise<Consu
   return consumer;
 }
 
+/** Latest city.incidents row per id, used to close leftovers after a restart. */
+export async function latestIncidentsFromKafka(): Promise<Map<string, EmergencyIncident>> {
+  const kafka = new Kafka({ clientId: "emergency-incident-replay", brokers: BROKERS });
+  const admin = kafka.admin();
+  await admin.connect();
+  const ends = await admin.fetchTopicOffsets(INCIDENTS_TOPIC);
+  await admin.disconnect();
+  const pending = new Map<number, number>();
+  for (const part of ends) {
+    const high = Number(part.high);
+    if (high > 0) pending.set(part.partition, high - 1);
+  }
+  const latest = new Map<string, EmergencyIncident>();
+  if (pending.size === 0) return latest;
+
+  const consumer = kafka.consumer({ groupId: `emergency-incident-replay-${Date.now()}` });
+  await consumer.connect();
+  await consumer.subscribe({ topic: INCIDENTS_TOPIC, fromBeginning: true });
+  await new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => resolve(), 15_000);
+    void consumer.run({
+      eachMessage: async ({ partition, message }) => {
+        if (message.value) {
+          try {
+            const row = JSON.parse(message.value.toString()) as EmergencyIncident;
+            if (row.incident_id) latest.set(row.incident_id, row);
+          } catch {
+            // skip a bad historical record
+          }
+        }
+        const end = pending.get(partition);
+        if (end !== undefined && Number(message.offset) >= end) pending.delete(partition);
+        if (pending.size === 0) {
+          clearTimeout(timer);
+          resolve();
+        }
+      },
+    }).catch(reject);
+  });
+  await consumer.disconnect();
+  return latest;
+}
+
+/** Resolve open incidents the restarted simulator is no longer running. */
+export async function closeOrphanIncidents(
+  producer: Producer,
+  liveIds: Set<string>,
+  now = Date.now(),
+): Promise<number> {
+  const latest = await latestIncidentsFromKafka();
+  const resolvedAt = new Date(now).toISOString();
+  const records: { topic: string; key: string; value: unknown }[] = [];
+  for (const row of latest.values()) {
+    if (row.status !== "open" || liveIds.has(row.incident_id)) continue;
+    records.push({
+      topic: INCIDENTS_TOPIC,
+      key: row.incident_id,
+      value: { ...row, status: "resolved", resolved_at: resolvedAt },
+    });
+  }
+  if (records.length) {
+    await producer.send({
+      topic: INCIDENTS_TOPIC,
+      messages: records.map((record) => ({
+        key: record.key,
+        value: JSON.stringify(record.value),
+      })),
+    });
+  }
+  return records.length;
+}
+
 /** Start the emergency feed loop; returns its interval for shutdown. */
 export function startEmergencyFeed(producer: Producer): NodeJS.Timeout {
   const state = newEmergencyState();
-  void startInjectConsumer(state).catch((error) =>
-    console.error(`[emergency] inject consumer failed: ${String(error).slice(0, 160)}`));
-  void startRerouteConsumer(state).catch((error) =>
-    console.error(`[emergency] reroute consumer failed: ${String(error).slice(0, 160)}`));
   const tick = async () => {
     try {
       const { pings, incidents } = await emergencyTick(producer, state);
@@ -531,6 +669,18 @@ export function startEmergencyFeed(producer: Producer): NodeJS.Timeout {
       console.error(`[emergency] tick failed: ${String(error).slice(0, 160)}`);
     }
   };
-  void tick();
+  void (async () => {
+    try {
+      const closed = await closeOrphanIncidents(producer, new Set(state.incidents.keys()));
+      if (closed) console.log(`[emergency] closed ${closed} leftover open incidents`);
+    } catch (error) {
+      console.error(`[emergency] leftover incident close failed: ${String(error).slice(0, 160)}`);
+    }
+    void startInjectConsumer(state).catch((error) =>
+      console.error(`[emergency] inject consumer failed: ${String(error).slice(0, 160)}`));
+    void startRerouteConsumer(state).catch((error) =>
+      console.error(`[emergency] reroute consumer failed: ${String(error).slice(0, 160)}`));
+    void tick();
+  })();
   return setInterval(tick, FLEET_TICK_MS);
 }

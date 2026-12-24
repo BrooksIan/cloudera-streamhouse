@@ -1,6 +1,15 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { pickAvoidingRoute, routeHitsAvoid, thinRoute, viaAroundAvoid } from "../src/emergency.js";
+import {
+  arriveHome,
+  newEmergencyState,
+  pickAvoidingRoute,
+  routeHitsAvoid,
+  spawnIncident,
+  standDown,
+  thinRoute,
+  viaAroundAvoid,
+} from "../src/emergency.js";
 
 test("thinRoute keeps a short driving path intact", () => {
   const points: [number, number][] = [[-0.13, 51.51], [-0.12, 51.52], [-0.11, 51.53]];
@@ -35,6 +44,41 @@ test("pickAvoidingRoute chooses the alternative that misses the blockage", () =>
   const clear: [number, number][] = [[-0.1300, 51.5120], [-0.1220, 51.5120], [-0.1100, 51.5120]];
   assert.deepEqual(pickAvoidingRoute([blocked, clear], avoid), clear);
   assert.equal(pickAvoidingRoute([blocked], avoid), null);
+});
+
+test("standDown resolves the fire and sends the appliance home", () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async () => ({ ok: false, status: 503 })) as typeof fetch;
+  const state = newEmergencyState();
+  const incident = spawnIncident(state, {
+    type: "Dwelling fire",
+    address: "Denmark St, Camden",
+    lat: 51.5190,
+    lon: -0.1310,
+  }, Date.parse("2026-12-24T14:00:00.000Z"));
+  const appliance = state.appliances.get(incident.assigned ?? "");
+  assert.ok(appliance);
+  appliance.status = "on-scene";
+  standDown(state, appliance, Date.parse("2026-12-24T14:05:00.000Z"));
+  assert.equal(incident.status, "resolved");
+  assert.equal(incident.resolved_at, "2026-12-24T14:05:00.000Z");
+  assert.equal(appliance.status, "returning");
+  assert.equal(appliance.incident_id, null);
+  globalThis.fetch = originalFetch;
+});
+
+test("arriveHome parks the appliance at its station", () => {
+  const state = newEmergencyState();
+  const appliance = state.appliances.get("A222");
+  assert.ok(appliance);
+  appliance.lat = 51.5190;
+  appliance.lon = -0.1310;
+  appliance.status = "returning";
+  arriveHome(state, appliance);
+  assert.equal(appliance.status, "available");
+  assert.equal(appliance.lat, 51.5136);
+  assert.equal(appliance.lon, -0.1365);
+  assert.equal(appliance.route, null);
 });
 
 test("viaAroundAvoid sits off the blocked point", () => {

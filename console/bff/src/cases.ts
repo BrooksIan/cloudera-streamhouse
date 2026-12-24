@@ -88,7 +88,7 @@ function fireOnRoad(
     if (nearAny(incident.lat, incident.lon, anchors)) ids.add(incident.incident_id);
   }
   for (const appliance of appliances) {
-    if (appliance.status === "available") continue;
+    if (appliance.status === "available" || appliance.status === "returning") continue;
     if (nearAny(appliance.lat, appliance.lon, anchors)) {
       ids.add(appliance.incident_id ?? appliance.appliance_id);
     }

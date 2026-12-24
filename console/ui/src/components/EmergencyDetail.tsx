@@ -30,9 +30,11 @@ export function EmergencyDetail({
   const bucket = Math.floor(Date.parse(serverTime ?? new Date().toISOString()) / 30_000);
   const routeLabel = !path
     ? "none"
-    : path.kind === "road"
-      ? "driving route drawn"
-      : "straight line, driving route not ready";
+    : appliance?.status === "returning"
+      ? (path.kind === "road" ? "returning to station" : "returning, driving route not ready")
+      : path.kind === "road"
+        ? "driving route drawn"
+        : "straight line, driving route not ready";
   const stills = cameras && cameras.length > 0 ? (
     <div className="still-row">
       {cameras.map(({ camera, distance_m }) => (

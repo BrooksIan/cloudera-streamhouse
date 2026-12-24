@@ -6,6 +6,7 @@ owns the Fluss connection and exposes current-state tables as JSON:
   GET /cameras                 — camera fleet snapshot (Phase 1 compat)
   GET /cameras/{id}            — camera point lookup
   GET /tables/{name}           — full PK-table scan
+  GET /tables/actions/live     — pending actions plus the newest resolved rows
   GET /tables/{name}/{id}      — point lookup
   GET /changelog/{name}/offsets — latest PK changelog offsets
   GET /changelog/{name}        — poll PK changelog from offsets
@@ -393,6 +394,37 @@ async def upsert_replay_action(body: dict[str, Any]) -> dict[str, Any]:
     except Exception as error:  # noqa: BLE001
         raise HTTPException(status_code=503, detail=str(error)[:200]) from error
     return {"ok": True, "action_id": row["action_id"], "table": "actions"}
+
+
+def _bound_action_rows(rows: list[dict[str, Any]], resolved_limit: int) -> list[dict[str, Any]]:
+    ranked = sorted(rows, key=lambda row: str(row.get("updated_ts") or ""), reverse=True)
+    kept: list[dict[str, Any]] = []
+    pending = 0
+    resolved = 0
+    # A long-running demo can leave hundreds of thousands of PENDING_APPROVAL
+    # keys. Shipping every one of them exceeds the BFF JSON string limit.
+    pending_limit = max(resolved_limit, 5000)
+    for row in ranked:
+        if (row.get("status") or "") == "PENDING_APPROVAL":
+            if pending < pending_limit:
+                kept.append(row)
+                pending += 1
+            continue
+        if resolved < resolved_limit:
+            kept.append(row)
+            resolved += 1
+    return kept
+
+
+@app.get("/tables/actions/live")
+async def list_live_actions(resolved_limit: int = 1000) -> dict[str, Any]:
+    try:
+        rows = _bound_action_rows(await scan_table("actions"), max(0, resolved_limit))
+    except HTTPException:
+        raise
+    except Exception as error:  # noqa: BLE001
+        raise HTTPException(status_code=503, detail=str(error)[:200]) from error
+    return {"rows": rows, "count": len(rows), "table": "actions"}
 
 
 @app.get("/tables/{name}/{row_id}")

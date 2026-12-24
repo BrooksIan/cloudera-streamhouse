@@ -53,6 +53,14 @@ export function responsePath(
     ?? (incident?.assigned
       ? appliances.find((row) => row.appliance_id === incident.assigned) ?? null
       : null);
+  if (truck?.status === "returning" && truck.route && truck.route.length > 1) {
+    return {
+      points: truck.route,
+      kind: "road",
+      applianceId: truck.appliance_id,
+      incidentId: truck.incident_id ?? "",
+    };
+  }
   if (!truck?.incident_id) return null;
   const fire = incident
     ?? incidents.find((row) => row.incident_id === truck.incident_id)

@@ -220,7 +220,7 @@ export interface CityAppliance {
   lon: number;
   bearing: number;
   speed_kph: number;
-  status: "available" | "en-route" | "on-scene";
+  status: "available" | "en-route" | "on-scene" | "returning";
   incident_id: string | null;
   incident_type: string | null;
   /** Driving polyline for the assigned incident, [lon, lat]. Null when available. */

@@ -206,8 +206,11 @@ async function startConsumer(): Promise<void> {
         await consumer.subscribe({ topic: FLEET_TOPIC, fromBeginning: true });
         await consumer.subscribe({ topic: INCIDENTS_TOPIC, fromBeginning: true });
       } else {
-        // Positions stay on Fluss. The route polyline is only on the ping.
+        // Appliance pings and incident lifecycle stay on Kafka so a fire
+        // that stands down leaves the board, and the truck can drive home,
+        // before the next Fluss scan.
         await consumer.subscribe({ topic: FLEET_TOPIC, fromBeginning: true });
+        await consumer.subscribe({ topic: INCIDENTS_TOPIC, fromBeginning: true });
       }
       if (!USE_FLUSS) {
         await consumer.subscribe({ topic: BUS_GPS_TOPIC, fromBeginning: true });
@@ -234,8 +237,8 @@ async function startConsumer(): Promise<void> {
                 } else {
                   applianceRoutes.delete(appliance.appliance_id);
                 }
+                cityAppliances.set(appliance.appliance_id, appliance);
                 if (!USE_FLUSS) {
-                  cityAppliances.set(appliance.appliance_id, appliance);
                   const now = Date.now();
                   for (const [aid, a] of cityAppliances) {
                     if (now - Date.parse(a.timestamp) > BUS_GPS_TTL_MS) cityAppliances.delete(aid);
@@ -462,6 +465,18 @@ async function fetchFlussTable<T>(name: string, timeoutMs = 8_000): Promise<T[]>
   return body.rows ?? [];
 }
 
+async function fetchLiveActions(): Promise<AgentAction[]> {
+  const response = await fetch(
+    `${FLUSS_LOOKUP_URL}/tables/actions/live?resolved_limit=${MAX_AGENT_ACTIONS}`,
+    { signal: AbortSignal.timeout(30_000) },
+  );
+  if (!response.ok) {
+    throw new Error(`lookup actions live HTTP ${response.status}`);
+  }
+  const body = (await response.json()) as { rows?: AgentAction[] };
+  return body.rows ?? [];
+}
+
 function encodeOffsets(offsets: Record<string, number>): string {
   return Object.entries(offsets).map(([bucket, offset]) => `${bucket}:${offset}`).join(",");
 }
@@ -525,6 +540,30 @@ function replaceMap<T>(target: Map<string, T>, rows: T[], keyOf: (row: T) => str
   for (const [key, row] of next) target.set(key, row);
 }
 
+/** Keep a Kafka-resolved incident off the board while Fluss still has the open row. */
+function mergeIncidentScan(rows: CityIncident[]): void {
+  const resolved = [...cityIncidents.values()].filter((row) => row.status === "resolved");
+  replaceMap(cityIncidents, rows, (row) => row.incident_id);
+  for (const row of resolved) {
+    const scanned = cityIncidents.get(row.incident_id);
+    if (!scanned || scanned.status === "open") cityIncidents.set(row.incident_id, row);
+  }
+}
+
+/** Keep a newer Kafka appliance ping when the Fluss scan is behind. */
+function mergeApplianceScan(rows: CityAppliance[]): void {
+  const live = [...cityAppliances.values()];
+  replaceMap(cityAppliances, rows, (row) => row.appliance_id);
+  for (const row of live) {
+    const scanned = cityAppliances.get(row.appliance_id);
+    const liveTs = Date.parse(row.timestamp ?? "");
+    const scanTs = Date.parse(scanned?.timestamp ?? "");
+    if (!scanned || (Number.isFinite(liveTs) && (!Number.isFinite(scanTs) || liveTs >= scanTs))) {
+      cityAppliances.set(row.appliance_id, row);
+    }
+  }
+}
+
 function gpsFresh(timestamp: string | undefined, now = Date.now()): boolean {
   const ts = Date.parse(timestamp ?? "");
   return Number.isFinite(ts) && now - ts <= BUS_GPS_TTL_MS;
@@ -582,8 +621,8 @@ async function refreshScanTables(): Promise<void> {
   ]);
   replaceMap(cityDisruptions, disruptionRows, (row) => row.disruption_id);
   replaceMap(cityTransit, transitRows, (row) => row.line_id);
-  replaceMap(cityAppliances, applianceRows, (row) => row.appliance_id);
-  replaceMap(cityIncidents, incidentRows, (row) => row.incident_id);
+  mergeApplianceScan(applianceRows);
+  mergeIncidentScan(incidentRows);
   cityWeather = weatherRows[0] ?? null;
   cityAir = airRows[0] ?? null;
   dirty.scan = true;
@@ -605,14 +644,14 @@ async function refreshFromFluss(): Promise<void> {
     fetchFlussTable<CityIncident>("incidents"),
     fetchFlussTable<CityBus>("buses"),
     fetchFlussTable<CityTrain>("trains"),
-    fetchFlussTable<AgentAction>("actions", 30_000),
+    fetchLiveActions(),
   ]);
   replaceMap(cameras, cameraRows, (row) => row.camera_id);
   replaceMap(cityDisruptions, disruptionRows, (row) => row.disruption_id);
   replaceMap(cityBikes, dockRows, (row) => row.dock_id);
   replaceMap(cityTransit, transitRows, (row) => row.line_id);
-  replaceMap(cityAppliances, applianceRows, (row) => row.appliance_id);
-  replaceMap(cityIncidents, incidentRows, (row) => row.incident_id);
+  mergeApplianceScan(applianceRows);
+  mergeIncidentScan(incidentRows);
   replaceMap(cityBuses, liveGps(busRows), (row) => row.vehicle_id);
   replaceMap(cityTrains, liveGps(trainRows), (row) => row.train_id);
   cityWeather = weatherRows[0] ?? null;
