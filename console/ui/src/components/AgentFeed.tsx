@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type { AgentAction } from "@streamhouse/types";
 import { decide, injectIncident, setHitl } from "../api";
 import { DUTY_KINDS, dutyRank, loadOfficer, saveOfficer } from "../operatorMode";
@@ -286,12 +286,18 @@ function HitlSwitch({
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [shown, setShown] = useState(enforced);
+
+  useEffect(() => {
+    setShown(enforced);
+  }, [enforced]);
 
   const flip = async () => {
     setBusy(true);
     setError(null);
-    const result = await setHitl(!enforced);
+    const result = await setHitl(!shown);
     if (!result.ok) setError(result.error ?? "gate change failed");
+    else if (typeof result.hitlEnforced === "boolean") setShown(result.hitlEnforced);
     setBusy(false);
   };
 
@@ -299,9 +305,19 @@ function HitlSwitch({
     return (
       <div className="hitl-switch">
         <InjectButton operatorMode />
-        <span className={`hitl-toggle ${enforced ? "enforced" : "auto"}`} role="status">
-          {enforced ? "DECISIONS WAIT FOR THE OFFICER" : "WRITES ARE RUNNING WITHOUT APPROVAL"}
-        </span>
+        <button
+          type="button"
+          className={`hitl-toggle ${shown ? "enforced" : "auto"}`}
+          disabled={busy}
+          onClick={flip}
+          title={
+            shown
+              ? "Human in the loop is on: arriving actions wait for Approve or Reject"
+              : "Human in the loop is off: arriving actions execute without a click"
+          }
+        >
+          {shown ? "HUMAN IN THE LOOP: ON" : "HUMAN IN THE LOOP: OFF"}
+        </button>
         <label className="officer-label">
           Officer
           <input
@@ -312,6 +328,7 @@ function HitlSwitch({
             onChange={(event) => onOfficer(event.target.value)}
           />
         </label>
+        {error && <span className="evidence error">{error}</span>}
       </div>
     );
   }
@@ -320,16 +337,16 @@ function HitlSwitch({
     <div className="hitl-switch">
       <InjectButton />
       <button
-        className={`hitl-toggle ${enforced ? "enforced" : "auto"}`}
+        className={`hitl-toggle ${shown ? "enforced" : "auto"}`}
         disabled={busy}
         onClick={flip}
         title={
-          enforced
+          shown
             ? "HITL enforced: arriving actions hold at PENDING_APPROVAL for a human decision"
             : "HITL off: arriving actions are auto-approved and executed; transitions are tracked here and audited"
         }
       >
-        HITL GATE: {enforced ? "ENFORCED" : "AUTO-EXECUTE"}
+        HITL GATE: {shown ? "ENFORCED" : "AUTO-EXECUTE"}
       </button>
       {error && <span className="evidence error">{error}</span>}
     </div>

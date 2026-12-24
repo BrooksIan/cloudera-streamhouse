@@ -234,13 +234,20 @@ export async function askCamera(cameraId: string): Promise<CameraAsk> {
 }
 
 /** Flip the HITL enforcement gate. When off, arriving actions auto-execute. */
-export async function setHitl(enforced: boolean): Promise<{ ok: boolean; error?: string }> {
+export async function setHitl(
+  enforced: boolean,
+): Promise<{ ok: boolean; hitlEnforced?: boolean; error?: string }> {
   const response = await fetch("/api/hitl", {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ hitlEnforced: enforced }),
   });
-  if (response.ok) return { ok: true };
   const body = await response.json().catch(() => ({}));
+  if (response.ok) {
+    return {
+      ok: true,
+      hitlEnforced: typeof body.hitlEnforced === "boolean" ? body.hitlEnforced : enforced,
+    };
+  }
   return { ok: false, error: body.error ?? `HTTP ${response.status}` };
 }

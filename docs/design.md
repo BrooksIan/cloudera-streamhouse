@@ -705,7 +705,7 @@ At city zoom, cameras, buses, and bike docks cluster. Clicking a cluster zooms i
 
 **Status:** Implemented
 
-The board opens in operator mode. The header reads LONDON DUTY BOARD. Map layers start on DUTY. The feed shows pending duty tickets first: corridor blocked, infrastructure fault, dead camera, corridor slow, stale camera. Dock and route cards stay behind the kind chips. **CREATE INCIDENT** stays on the operator desk so a fire can be handed to the nearest appliance. The HITL flip sits behind **PRESENTER**. Operator mode still shows whether decisions wait for the officer. Approve and Reject need a named officer; that name is the audit actor. The BFF feed omits superseded pending rows so the desk is not served tens of thousands of replaced tickets. HITL remains the only write.
+The board opens in operator mode. The header reads LONDON DUTY BOARD. Map layers start on DUTY. The feed shows pending duty tickets first: corridor blocked, infrastructure fault, dead camera, corridor slow, stale camera. Dock and route cards stay behind the kind chips. **CREATE INCIDENT** stays on the operator desk so a fire can be handed to the nearest appliance. **HUMAN IN THE LOOP** is a button on the same desk: ON holds writes for Approve or Reject; OFF lets arriving actions execute without a click. Approve and Reject need a named officer; that name is the audit actor. The BFF feed omits superseded pending rows so the desk is not served tens of thousands of replaced tickets. HITL remains the only write.
 
 ---
 

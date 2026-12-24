@@ -1253,6 +1253,8 @@ app.get("/api/hitl", (_req, res) => {
 app.put("/api/hitl", (req, res) => {
   hitlEnforced = Boolean(req.body?.hitlEnforced);
   console.log(`[hitl] enforcement ${hitlEnforced ? "ON" : "OFF"}`);
+  dirty.agents = true;
+  scheduleLivePush();
   res.json({ hitlEnforced });
 });
 
