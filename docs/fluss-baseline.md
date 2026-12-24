@@ -213,3 +213,19 @@ Measured 24 Dec 2026 evening on the warm Fluss profile. After the cold scan the 
 | Injected fire `INC-my25by8t` | — | reached `/api/state` as `STAINES ROAD (near works)` |
 
 The lookup sidecar rose from about 443 MiB to **966 MiB** while holding the 510k action-id set and the 6,000-row live cache. HITL stayed enforced.
+
+## Retain loop and History / JamCam caches
+
+Measured 24 Dec 2026 evening on the warm Fluss profile. Lookup now deletes bus and train rows older than three minutes, resolved incidents older than ten minutes, and action keys outside the live window: pending tickets among the newest 20,000 or updated in the last six hours, plus the newest 1,000 resolved rows. `FLUSS_RETAIN=0` disables the loop. Existing PK tables cannot take `table.kv.ttl` by ALTER, so that option is set only on new bus and train CREATE TABLE statements. BODS republishes stale bus fixes, so ingest now drops GPS older than three minutes; otherwise Flink would rewrite the deleted rows.
+
+| Path | Before | After |
+|---|---|---|
+| `fluss_bus_state` | **8,942** rows, 5,824 stale | **3,083** rows after retain; ingest published **3,078–3,099** live fixes |
+| `fluss_train_state` | **506** rows, 422 stale | **75–80** rows |
+| `fluss_incident_state` | **703** rows, 700 resolved | **3–5** live rows |
+| `fluss_agent_action` | **510,720** keys | **59,905** keys after two retain passes |
+| History `/api/history/corridor` | **25.3 s** every read | first read **25.3 s**, repeat within 60 s **3 ms** (`X-History-Cache: hit`) |
+| History `/api/history/audit` | **45.9 s** every read | first read **45.9 s**, repeat **4 ms** |
+| JamCam `/api/camera-image/:id` | **336–352 ms** every fetch | first fetch **336–352 ms**, same 30 s bucket **2 ms** (`X-Image-Cache: hit`) |
+
+The duty board stayed LIVE with 890 cameras, about 3,000 buses, HITL on, and pending corridor cards. Lookup memory was **1.63 GiB** after the first 510k-key action scan and retain pass. BFF stayed at **81 MiB**.
