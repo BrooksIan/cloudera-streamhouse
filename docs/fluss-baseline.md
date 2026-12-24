@@ -52,6 +52,8 @@ SQL replay of 2.1 million observations finished in about 1–2 minutes when the 
 - **6.4** Agent earliest-offset replay ~4 hours at ~144 records/s.
 - **6.5** SQL dual-write busy time (camera Kafka path 862 ms/s during replay) and the missing SQL checkpoint.
 - **6.6** Agent broadcast cache held the city on every detector subtask. Pre-6.6 live checkpoints were **~48–52 MB**.
+- **6.7** Full-row camera upserts cleared ticket and vision stamps. Phase 6.7 result is below.
+- **6.8** History needed queryable Iceberg observation, corridor, and audit tables. Phase 6.8 kept the Kafka append job.
 
 Re-measure with `./tools/fluss-baseline.sh`. Restart timings stay manual: cancel/resubmit the agent, then recreate the BFF.
 

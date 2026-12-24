@@ -31,7 +31,12 @@ import { RoadStatusWatch } from "./components/RoadStatusWatch";
 import { CaseInbox } from "./components/CaseInbox";
 import { askRoadWatch, fetchBusRoute, useConsoleState, type BusRoute, type RoadWatchReport } from "./api";
 import { camerasAlongPath, responsePath } from "./response";
-import { loadMapLayers, saveMapLayers, type MapLayerState } from "./mapLayers";
+import { DUTY_LAYERS, ALL_LAYERS, loadMapLayers, saveMapLayers, type MapLayerState } from "./mapLayers";
+import {
+  loadBoardMode,
+  saveBoardMode,
+  type BoardMode,
+} from "./operatorMode";
 
 type WatchDrawer = "air" | "cases" | "roads" | "transit" | "roadWatch" | "history" | "semantics";
 
@@ -58,7 +63,11 @@ export function App() {
   const [railLines, setRailLines] = useState<RailLine[]>([]);
   const [drawer, setDrawer] = useState<WatchDrawer | null>(null);
   const [selectedCase, setSelectedCase] = useState<string | null>(null);
-  const [mapLayers, setMapLayers] = useState<MapLayerState>(() => loadMapLayers());
+  const [boardMode, setBoardMode] = useState<BoardMode>(() => loadBoardMode());
+  const operatorMode = boardMode === "operator";
+  const [mapLayers, setMapLayers] = useState<MapLayerState>(() =>
+    loadMapLayers(loadBoardMode() === "operator" ? DUTY_LAYERS : ALL_LAYERS),
+  );
   const [roadWatchLoading, setRoadWatchLoading] = useState(false);
   const [roadWatch, setRoadWatch] = useState<RoadWatchReport | null>(null);
   const [busRoute, setBusRoute] = useState<BusRoute | null>(null);
@@ -70,6 +79,13 @@ export function App() {
   const updateMapLayers = (next: MapLayerState) => {
     setMapLayers(next);
     saveMapLayers(next);
+  };
+  const switchBoardMode = (next: BoardMode) => {
+    setBoardMode(next);
+    saveBoardMode(next);
+    const layers = next === "operator" ? DUTY_LAYERS : ALL_LAYERS;
+    setMapLayers({ ...layers, cameraFreshness: { ...layers.cameraFreshness } });
+    saveMapLayers(layers);
   };
   useEffect(() => {
     let cancelled = false;
@@ -357,7 +373,23 @@ export function App() {
   return (
     <>
       <header className="header">
-        <h1>STREAMHOUSE · CITY CURRENT-STATE BOARD</h1>
+        <h1>{operatorMode ? "LONDON DUTY BOARD" : "STREAMHOUSE · CITY CURRENT-STATE BOARD"}</h1>
+        <div className="board-mode">
+          <button
+            type="button"
+            className={`hitl-toggle ${operatorMode ? "enforced" : ""}`}
+            onClick={() => switchBoardMode("operator")}
+          >
+            OPERATOR
+          </button>
+          <button
+            type="button"
+            className={`hitl-toggle ${!operatorMode ? "enforced" : ""}`}
+            onClick={() => switchBoardMode("presenter")}
+          >
+            PRESENTER
+          </button>
+        </div>
         <div className="header-group">
           <span className="header-group-label">DUTY</span>
           <button
@@ -463,10 +495,15 @@ export function App() {
         <button
           className={`sla-clock semantics-toggle ${drawer === "semantics" ? "active" : ""}`}
           onClick={() => toggleDrawer("semantics")}
-          title={semantics?.instructions ?? "Governed freshness SLA from the Ossie semantic model"}
+          title={
+            operatorMode
+              ? "A camera is fresh while its capture is younger than this limit"
+              : (semantics?.instructions ?? "Governed freshness SLA from the Ossie semantic model")
+          }
         >
-          SLA: fresh ≤ {snapshot ? Math.round(snapshot.freshnessSlaMs / 60_000) : 10} min
-          {semantics?.name ? ` · Ossie ${semantics.name}` : ""}
+          {operatorMode
+            ? `FRESH ≤ ${snapshot ? Math.round(snapshot.freshnessSlaMs / 60_000) : 10} MIN`
+            : `SLA: fresh ≤ ${snapshot ? Math.round(snapshot.freshnessSlaMs / 60_000) : 10} min${semantics?.name ? ` · Ossie ${semantics.name}` : ""}`}
         </button>
         <span className="live">{snapshot ? "● LIVE" : "○ connecting…"}</span>
         <button
@@ -494,9 +531,9 @@ export function App() {
         <button
           className={`history-toggle ${drawer === "history" ? "active" : ""}`}
           onClick={() => toggleDrawer("history")}
-          title="Iceberg history: corridor post-mortem and approval audit"
+          title={operatorMode ? "Yesterday's corridor verdicts and officer approvals" : "Iceberg history: corridor post-mortem and approval audit"}
         >
-          HISTORY
+          {operatorMode ? "YESTERDAY" : "HISTORY"}
         </button>
       </header>
       <div className="main">
@@ -559,6 +596,7 @@ export function App() {
               camera={selectedCamera}
               onClose={() => setSelected(null)}
               serverTime={snapshot?.serverTime}
+              operatorMode={operatorMode}
             />
           </aside>
         )}
@@ -631,7 +669,7 @@ export function App() {
         {drawer ? (
           <aside className="watch-drawer">
             <div className="watch-drawer-head">
-              <h2>{drawerTitle(drawer)}</h2>
+              <h2>{drawerTitle(drawer, operatorMode)}</h2>
               <button type="button" className="history-close" onClick={() => setDrawer(null)}>
                 ✕
               </button>
@@ -667,14 +705,18 @@ export function App() {
             )}
             {drawer === "semantics" && (
               <div className="semantics-banner">
-                <strong>Governed semantics</strong>
+                <strong>{operatorMode ? "Freshness limit" : "Governed semantics"}</strong>
                 {" · "}
-                {semantics?.loaded
-                  ? `${semantics.name} ${semantics.version ?? ""} · model ${semantics.modelVersion ?? "unversioned"}`
-                  : "Ossie model not loaded; SLA falls back to the process default"}
+                {operatorMode
+                  ? `A camera is fresh for ${snapshot ? Math.round(snapshot.freshnessSlaMs / 60_000) : 10} minutes after capture.`
+                  : semantics?.loaded
+                    ? `${semantics.name} ${semantics.version ?? ""} · model ${semantics.modelVersion ?? "unversioned"}`
+                    : "Ossie model not loaded; SLA falls back to the process default"}
                 <p>
-                  {semantics?.instructions ??
-                    "The agent and console share one freshness SLA definition."}
+                  {operatorMode
+                    ? "The duty board and the watchdog use the same limit."
+                    : (semantics?.instructions ??
+                      "The agent and console share one freshness SLA definition.")}
                 </p>
                 {semantics?.metrics?.length ? (
                   <p className="semantics-metrics">Metrics: {semantics.metrics.join(" · ")}</p>
@@ -685,15 +727,18 @@ export function App() {
               <HistoryPanel
                 cameraId={selected}
                 onClose={() => setDrawer(null)}
+                operatorMode={operatorMode}
               />
             )}
           </aside>
         ) : (
           <aside className="feed">
             <AgentFeed
+              key={boardMode}
               actions={agentActions}
               onLocate={locateFromFeed}
               hitlEnforced={hitlEnforced}
+              operatorMode={operatorMode}
             />
           </aside>
         )}
@@ -704,20 +749,21 @@ export function App() {
           cases={(snapshot?.cases ?? []).length}
           disruptedRoads={(snapshot?.roadStatus ?? []).filter((road) => road.disrupted).length}
           pending={pendingCameraIds.length}
+          operatorMode={operatorMode}
         />
       </footer>
     </>
   );
 }
 
-function drawerTitle(drawer: WatchDrawer): string {
+function drawerTitle(drawer: WatchDrawer, operatorMode: boolean): string {
   if (drawer === "air") return "Air quality";
   if (drawer === "cases") return "Duty cases";
   if (drawer === "roads") return "Road status";
   if (drawer === "transit") return "Transit";
   if (drawer === "roadWatch") return "Road watch";
-  if (drawer === "history") return "History";
-  return "Governed semantics";
+  if (drawer === "history") return operatorMode ? "Yesterday" : "History";
+  return operatorMode ? "Freshness limit" : "Governed semantics";
 }
 
 export type { StateSnapshot, AgentAction };

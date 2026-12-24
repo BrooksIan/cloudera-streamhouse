@@ -196,7 +196,7 @@ ever target a hardened engine). One stack, `npm run dev`, one build artifact.
 |---|---|---|
 | Frontend | React 18 + TypeScript + Vite | same toolchain as the once-only console — proven |
 | Map | MapLibre GL JS (OSS, no token) | 889 cameras as a GeoJSON source; city-scale scatter |
-| BFF | Node/Express | owns the Kafka consumer, freshness reads, license enforcement, HITL path |
+| BFF | Node/Express | owns current-state reads (Fluss lookups on the Fluss profile, Kafka consumers on the default stack), freshness math, license enforcement, HITL path |
 | Real-time | SSE from BFF (`EventSource`) | ~1 event/5 min per camera + agent events; simpler than WebSockets |
 | Shared types | `packages/types` workspace | feed cards / HITL gates type-checked against actual Kafka payload schemas |
 | Charts | uPlot or hand-rolled SVG | fleet sparklines; 889 points is trivial |
@@ -238,7 +238,8 @@ with something an executive reads.)
 
 | Stream / table | UI element |
 |---|---|
-| `jamcam.observations` (Kafka) | map dot color, camera detail capture-age |
+| `jamcam.observations` (Kafka) | raw camera feed; Kafka-only serving still consumes compacted `camera_state` |
+| `fluss_camera_state` (Fluss PK) | map dot color, camera detail capture-age on the Fluss profile |
 | `jamcam.health` (Kafka) | red/amber states, SLA strip breach count |
 | current-state table (PK = camera_id) | initial map paint on page load |
 | Iceberg observations | sparklines, corridor trend overlay |
@@ -281,21 +282,24 @@ with something an executive reads.)
 
 ---
 
-## 9. Running the Phase 1 demo (this repo)
+## 9. Running the demo (this repo)
 
-A fully local, all-TypeScript Phase 1 implementation of the smart-city scenario is in
-this repository: real TfL JamCam data → Kafka → Flink SQL → current state → console.
+A fully local smart-city stack is in this repository: real TfL JamCam data →
+Kafka → Flink SQL → current state → console. The default Compose file is
+Kafka-only. The Fluss profile is the current-state path for History, MCP,
+Ossie, and chat.
 
 ```
-docker compose up -d        # kafka + flink + ingest + console
+docker compose up -d        # kafka + flink + ingest + agent + console
 ./tools/e2e-check.sh        # end-to-end verification (should print E2E PASS)
 open http://localhost:8200  # city current-state board
 ```
 
-Phase 1 Fluss slice:
+Fluss profile. Export the serving flags first: `.env` does not set them.
 
 ```
-FLUSS_SINK=1 CAMERA_STATE_SOURCE=fluss docker compose --profile fluss up -d --build
+export FLUSS_SINK=1 CAMERA_STATE_SOURCE=fluss
+docker compose --profile fluss up -d --build
 ./tools/e2e-check.sh        # also asserts BFF restart preserves camera state
 ./tools/iceberg-timetravel.sh   # Phase 3: yesterday's corridor verdicts
 # Phase 4: open http://localhost:8200 → HISTORY → Corridor post-mortem / Approval audit
@@ -308,8 +312,10 @@ Components:
 | Path | What it is |
 |---|---|
 | `ingest/` | TypeScript poller: TfL JamCam API → `jamcam.observations` / `jamcam.health` (Kafka). Enriches every observation with the image's S3 `Last-Modified` — the API's `modified` stamp is sticky and does not track captures. Unit-tested (`npm test`). |
-| `flink/sql/job.sql` | Flink SQL job: latest observation per camera → `camera_state` (compacted topic = current state). Submitted by `flink/submit-job.sh`. |
-| `console/` | TypeScript-only console (React + MapLibre + Express BFF, no Streamlit). BFF owns the Kafka consumer, freshness/SLA math, SSE push, and the TfL image proxy with enforced attribution. |
+| `flink/sql/job.sql` | Kafka-only Flink SQL job: latest observation per camera → `camera_state` (compacted topic = current state). Submitted by `flink/submit-job.sh`. |
+| `flink/sql/job-fluss.sql` | Fluss-profile Flink SQL job: upserts PK tables from the raw Kafka feeds. `FLUSS_PARTIAL=0` selects `job-fluss-full.sql`. |
+| `fluss/lookup/` | HTTP lookup, scan, and changelog sidecar over the Fluss PK tables. |
+| `console/` | TypeScript-only console (React + MapLibre + Express BFF, no Streamlit). On the Fluss profile the BFF reads Fluss through the lookup sidecar and follows changelogs after the cold scan. Kafka-only keeps the Kafka consumers. The BFF still owns freshness/SLA math, SSE push, and the TfL image proxy with enforced attribution. |
 | `tools/e2e-check.sh` | Cold-start verification: broker health, ingest flow, Flink current state, BFF fleet stats + SLA math, SSE, image proxy. |
 
 Data notes (verified live 2026-12-16): 889 cameras, ~764 available, all geo-coded,
@@ -349,6 +355,10 @@ in day-partitioned Iceberg tables on the warehouse. `tools/iceberg-timetravel.sh
 queries yesterday's corridor verdicts. The live console still reads Fluss.
 The warehouse keeps yesterday and today, expires snapshots after an hour, and
 rewrites the tables on submit so streaming commits do not pile up metadata.
+Phase 6.8 tried Fluss 1.0 lake tiering into this warehouse and kept the append
+job: the lake plugin is pinned to Iceberg 1.10.1, History runs Iceberg 1.12.0,
+and the live Fluss tables are current-state PK rows rather than an observation
+log. Details are in [`fluss-baseline.md`](fluss-baseline.md).
 
 ### Phase 4 (implemented): console History panel
 
@@ -374,7 +384,7 @@ means. No new containers.
 
 ## 10. Next phase: Fluss current-state tier + Iceberg history tier
 
-**Status:** Phases 0–4, Ossie, and MCP implemented · **Owner:** Ian Brooks · **Created:** December 2026
+**Status:** Phases 0–4, Ossie, MCP, and the §12 Fluss/Flink performance track implemented · **Owner:** Ian Brooks · **Created:** December 2026
 
 ### 10.1 Motivation
 
@@ -418,8 +428,9 @@ fluss_agent_action    (action_id PRIMARY KEY, entity_id, kind, evidence,
                        recommendation, status, actor, updated_ts)
 ```
 
-**Iceberg (history tier)** — Fluss tiering (or a Flink append job) lands the
-same streams as Iceberg tables on local MinIO/S3:
+**Iceberg (history tier)** — a Flink append job lands the
+same streams as Iceberg tables on local MinIO/S3. Phase 6.8 left Fluss lake
+tiering unused. The tables are:
 
 ```sql
 iceberg_camera_observations  -- every observation, partitioned by day
@@ -466,7 +477,7 @@ Kafka-only until each phase flips its switch; every phase ends with
 | **1.5 — Flink 2.x bump** | **Implemented.** Cluster upgraded 1.20 → 2.3.1: `agent/Dockerfile` (`flink:2.3.1`, `apache-flink==2.3.1`, Python 3.12), connector pins in `init-lib.sh` (Kafka `5.1.0-2.3`, Fluss `fluss-flink-2.3-1.0.0`), compose image tags. Kafka-only e2e stayed separate from the Fluss spike. Flink 2.3 keeps the first row when one `INSERT ... VALUES` repeats a primary key, so `fluss/spike.sql` writes the two CAM-1 upserts as sequential statements | ½ d | SPIKE PASS on Flink 2.3.1; Kafka-only e2e PASS; 65 agent tests green |
 | **2 — Full migration** | **Implemented.** Remaining PK tables dual-written to Fluss (disruption, weather, air, dock, transit, appliance, incident, agent_action, corridor). BFF reads those tables through the lookup sidecar when `CAMERA_STATE_SOURCE=fluss`; live GPS and rail geometry stay on Kafka. Kafka replay prune remains on the rollback path. Fluss action serving keeps live pending decisions plus the newest `MAX_AGENT_ACTIONS` resolved rows | 1 d | e2e PASS; BFF restart preserves camera/dock/transit/appliance state; corridor loop PASS; BFF memory ~52 MiB |
 | **2.5 — Flink Agents adoption** | **Implemented.** Camera proposals run under Apache Flink Agents 0.4.0: `pip install flink-agents==0.4.0` in the PyFlink image, built-in `ReActAgent`, Fluss `lookup_camera` / `lookup_weather` tools, Mistral via the OpenAI-compatible chat connection. PyFlink jobs register the Agents JARs themselves; the fat dist JAR stays out of `lib` because it shadows Fluss catalog classes. `classloader.parent-first-patterns.additional: org.apache.fluss.` keeps the cluster Fluss connector and the Agents-bundled Fluss classes on one loader. Keyless mode uses `react-stub`. HITL gate unchanged: the terminal act stays a `PENDING_APPROVAL` proposal on `agent.actions`. `AGENT_RUNTIME=framework` keeps the pre-2.5 wrapper | ½ d | agent job runs under the Flink Agents runtime; ReAct trace shows real Fluss lookups as tool calls; 72 tests green; e2e PASS; approval flow unchanged end to end |
-| **3 — Iceberg tier** | **Implemented.** MinIO-compatible warehouse (`pgsty/minio`, official `minio/minio` images are unpublished) + JDBC catalog; Flink SQL append job lands `iceberg_camera_observations`, `iceberg_corridor_history`, and `iceberg_agent_audit` from Kafka. Fluss 1.0 lake tiering stays unused: it is pinned to Iceberg 1.10.1, needs `table.datalake.enabled` on the current-state PK tables, and would not produce the append-history tables in §10.2. Day partitions, yesterday+today data window, 1-hour snapshot retention, compact rewrite on submit. A just-started demo seeds yesterday's corridor verdicts so the time-travel exit can run on day one. Iceberg consumes, never serves | 1 d | time-travel query returns yesterday's corridor verdicts |
+| **3 — Iceberg tier** | **Implemented.** MinIO-compatible warehouse (`pgsty/minio`, official `minio/minio` images are unpublished) + JDBC catalog; Flink SQL append job lands `iceberg_camera_observations`, `iceberg_corridor_history`, and `iceberg_agent_audit` from Kafka. Fluss 1.0 lake tiering stays unused: it is pinned to Iceberg 1.10.1, needs `table.datalake.enabled` on the current-state PK tables, and would not produce the append-history tables in §10.2. Phase 6.8 retried that lake path and kept this append job. Day partitions, yesterday+today data window, 1-hour snapshot retention, compact rewrite on submit. A just-started demo seeds yesterday's corridor verdicts so the time-travel exit can run on day one. Iceberg consumes, never serves | 1 d | time-travel query returns yesterday's corridor verdicts |
 | **4 — Demo surface** | **Implemented.** Console History panel (camera/corridor → 24 h of changes); scripted beats: corridor post-mortem, approval audit. Flink SQL sidecar `iceberg-query` serves the beats; BFF proxies `/api/history/*`. Live console still reads Fluss. No Trino in this cut | ½ d | both beats run from the console without typing SQL |
 | **Ossie — semantic layer** | **Implemented.** `semantics/city-semantics.ossie.yaml` over the Fluss and Iceberg tables; spec validator; `ai_context` loaded into Mistral/ReAct drafting; SLA strip and detector share the governed 10-minute threshold. No new containers | ½ d | validator PASS; `/api/semantics` serves the model; SLA clock opens the governance beat |
 
@@ -490,7 +501,8 @@ changes, multi-node deployments, Trino.
   the 5 MB JobManager checkpoint cap.
 - Fluss tiering coverage of the audit stream may be partial → fallback is the
   explicit Flink append job in Phase 3. Phase 3 uses that append job for all
-  three history tables.
+  three history tables. Phase 6.8 confirmed the lake plugin cannot share this
+  cluster's Iceberg 1.12.0 History runtime, so the append job stays.
 
 ### 10.7 Apache Ossie semantic layer
 
@@ -689,11 +701,17 @@ The header groups chips as DUTY, MOBILITY, and AIR. CASES, ROADS, TRANSIT, and A
 
 At city zoom, cameras, buses, and bike docks cluster. Clicking a cluster zooms in until the individual markers appear. Dock squares draw after the cluster zoom. A compact legend under LAYERS lists the layers that are currently on. Hovering a marker shows its name, or the cluster count.
 
+### 10.21 Operator desk
+
+**Status:** Implemented
+
+The board opens in operator mode. The header reads LONDON DUTY BOARD. Map layers start on DUTY. The feed shows pending duty tickets first: corridor blocked, infrastructure fault, dead camera, corridor slow, stale camera. Dock and route cards stay behind the kind chips. **INJECT INCIDENT** and the HITL flip sit behind **PRESENTER**. Operator mode still shows whether decisions wait for the officer. Approve and Reject need a named officer; that name is the audit actor. The BFF feed omits superseded pending rows so the desk is not served tens of thousands of replaced tickets. HITL remains the only write.
+
 ---
 
 ## 11. Next phase: Flink Agents as the city operations job
 
-**Status:** 5.0–5.4 implemented · **Owner:** Ian Brooks · **Created:** 22 December 2026
+**Status:** 5.0–5.8 implemented · **Owner:** Ian Brooks · **Created:** 22 December 2026
 
 Phase 2.5 proved Apache Flink Agents 0.4.0 on this cluster. Gated camera,
 dock, route, and corridor proposals enter the runtime. The detector still
@@ -816,3 +834,30 @@ Mistral key was set. The stub still reads JPEG size and returns
   straight-line fallback when the driving fetch fails.
 - A wrong `blocked` label on a fire route is an operational lie. The HITL
   gate stays mandatory, and the card must show the still the model saw.
+
+---
+
+## 12. Fluss / Flink performance track
+
+**Status:** 6.0–6.8 implemented · **Owner:** Ian Brooks · **Created:** 23 December 2026
+
+This track measured the warm Fluss profile and then changed serving and
+compute so Fluss and Flink share current state more directly. Kafka-only
+`job.sql` stayed unchanged, including `scan.startup.mode=earliest-offset`.
+HITL stayed the only write path. History stayed on the Iceberg append job.
+Numbers and rollback flags are in [`fluss-baseline.md`](fluss-baseline.md).
+
+| Phase | What landed |
+|---|---|
+| **6.0** | Baseline: lookup, BFF poll, checkpoints, restarts, 4-slot / 6 GB TaskManager limits |
+| **6.1** | ReAct lookups talk to Fluss from the TaskManager. `FLUSS_LOOKUP_MODE=sidecar` restores the HTTP hop |
+| **6.2** | Bus and train current state in Fluss PK tables. Kafka remains the raw GPS feed |
+| **6.3** | BFF follows Fluss PK changelogs after the cold scan. `FLUSS_SERVE=scan` restores the full-table poll |
+| **6.4** | Agent reads the `fluss_camera_state` snapshot and changelog. `AGENT_CAMERA_SOURCE=kafka` restores `jamcam.observations` replay |
+| **6.5** | Fluss SQL writes PK tables only and checkpoints. Dual-write rollback is `job-fluss-dual.sql` |
+| **6.6** | Agent looks up disruption, weather, air, transit, and incident context from Fluss at event time. `AGENT_CONTEXT=broadcast` restores the Kafka cache |
+| **6.7** | Camera and corridor PK rows split writers by column. `FLUSS_PARTIAL=0` restores full-row upserts |
+| **6.8** | Decision gate: Fluss lake tiering did not produce queryable History. The Iceberg append job stays |
+
+**Rollback:** `CAMERA_STATE_SOURCE=kafka` returns serving to the Kafka-only
+stack. The flags above restore each Fluss-profile change on its own.

@@ -18,14 +18,18 @@ Speak the **Say** lines. Do the **Do** lines. Hold each shot for the time in **H
 Start the Fluss stack and wait until the board is live:
 
 ```bash
-FLUSS_SINK=1 CAMERA_STATE_SOURCE=fluss docker compose --profile fluss up -d
+export FLUSS_SINK=1 CAMERA_STATE_SOURCE=fluss
+docker compose --profile fluss up -d
 ./tools/e2e-check.sh
 open http://localhost:8200
 ```
 
+The board opens in **OPERATOR** mode. Click **PRESENTER** before this architecture walkthrough so **INJECT INCIDENT** and **HITL GATE** are on screen.
+
 Record only when all of these are true:
 
 - Header shows **● LIVE**
+- **PRESENTER** is selected
 - **HITL GATE: ENFORCED**
 - Freshness strip **fleet % fresh** is well above 0, and **newest capture age** is minutes, not hours
 - **BUSES** is in the thousands and purple clusters reach outer London
@@ -130,7 +134,7 @@ Do not flip **HITL GATE** to AUTO-EXECUTE. Do not bounce Flink during the take.
 
 **Do:** Click **HISTORY**. Click **Corridor post-mortem**. Wait for the Iceberg rows. Then click **Approval audit**.
 
-**Say:** The live board reads current state. History is Iceberg. The post-mortem asks why the corridor was blocked at 14:05. The audit asks what the officer approved. Those answers are queries over the lake, not a reconstruction from logs.
+**Say:** The live board reads Fluss current state. History is Iceberg, landed by the Kafka append job. The post-mortem asks why the corridor was blocked at 14:05. The audit asks what the officer approved. Those answers are queries over the lake, not a reconstruction from logs.
 
 **Hold:** On each result table for 8s.
 

@@ -294,6 +294,31 @@ body {
 .hitl-toggle.enforced { border-color: var(--fresh); color: var(--fresh); }
 .hitl-toggle.auto { border-color: var(--stale); color: var(--stale); }
 .hitl-toggle:disabled { opacity: 0.5; cursor: default; }
+.board-mode { display: flex; gap: 6px; }
+.officer-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--text-dim);
+  letter-spacing: 0.08em;
+}
+.officer-input {
+  font: inherit;
+  font-size: 12px;
+  padding: 4px 8px;
+  border-radius: 3px;
+  border: 1px solid var(--panel-edge);
+  background: #0e1319;
+  color: var(--text);
+  min-width: 140px;
+}
+.react-trace { margin: 4px 0; }
+.react-trace summary {
+  cursor: pointer;
+  color: var(--text-dim);
+  font-size: 11px;
+}
 
 /* Fused city-domain context chips in the header */
 .context-chip {

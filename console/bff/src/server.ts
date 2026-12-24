@@ -966,6 +966,7 @@ app.get("/api/bus-route/:lineId", async (req, res) => {
 
 function agentEventPayload() {
   const actions = [...agentActions.values()]
+    .filter((action) => !action.superseded_by)
     .sort((a, b) => (a.updated_ts < b.updated_ts ? 1 : -1))
     .map((action) => ({ ...action, governance: evaluate(action.kind, "read") }));
   return { actions, hitlEnforced };

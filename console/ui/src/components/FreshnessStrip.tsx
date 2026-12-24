@@ -10,11 +10,13 @@ export function FreshnessStrip({
   cases,
   disruptedRoads,
   pending,
+  operatorMode = false,
 }: {
   stats: FleetStats | null;
   cases: number;
   disruptedRoads: number;
   pending: number;
+  operatorMode?: boolean;
 }) {
   if (!stats || stats.total === 0) {
     return <div className="metric"><div className="label">fleet</div><div className="value">waiting for stream…</div></div>;
@@ -32,7 +34,7 @@ export function FreshnessStrip({
         <div className="value">{fmtP95(stats.p95StalenessMs)}</div>
       </div>
       <div className="metric">
-        <div className="label">SLA breaches</div>
+        <div className="label">{operatorMode ? "late cameras" : "SLA breaches"}</div>
         <div className={`value ${stats.slaBreaches === 0 ? "good" : "bad"}`}>{stats.slaBreaches}</div>
       </div>
       <div className="metric">

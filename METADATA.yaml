@@ -4,7 +4,7 @@
 # --- Identity ---
 name: "Streamhouse Current-State Demo (Smart City)"
 slug: "cloudera-streamhouse"
-description: "A Streamhouse demo on live London open data: Kafka -> Flink current state -> a governance-gated watchdog agent, served on a real-time map."
+description: "A Streamhouse demo on live London open data: Kafka -> Flink current state in Fluss PK tables -> a governance-gated watchdog agent, with Iceberg history, served on a real-time map."
 reprise_link: ""                             # Public reprise link (add when published)
 
 # --- Classification (website filters) ---
@@ -23,6 +23,8 @@ tags:
   - streamhouse
   - kafka
   - flink
+  - fluss
+  - iceberg
   - agents
   - real-time
   - smart-city
@@ -49,5 +51,5 @@ maintainer_name: "Ian Brooks"
 
 # --- Dates ---
 date_created: "2026-12-01"
-date_updated: "2026-12-16"
+date_updated: "2026-12-24"
 published_date: "2026-12-16"                 # Published date / last modified

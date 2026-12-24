@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import type { AgentAction } from "@streamhouse/types";
 import { decide, injectIncident, setHitl } from "../api";
+import { DUTY_KINDS, dutyRank, loadOfficer, saveOfficer } from "../operatorMode";
 
 const KIND_LABEL: Record<string, string> = {
   "camera-dead": "CAMERA DEAD",
@@ -60,7 +61,7 @@ function FeedFilters({
       <button
         className={`feed-chip pending ${pendingOnly ? "active" : ""}`}
         onClick={onPendingToggle}
-        title="Show only decisions waiting at the HITL gate"
+        title="Show only decisions waiting for the officer"
       >
         PENDING ONLY
       </button>
@@ -68,7 +69,7 @@ function FeedFilters({
   );
 }
 
-function reactTrace(evidenceJson: string): string {
+function reactTrace(evidenceJson: string, operatorMode: boolean): string {
   try {
     const ev = JSON.parse(evidenceJson) as {
       react?: { runtime?: string; tool?: string; tools?: string[]; camera_id?: string };
@@ -79,7 +80,9 @@ function reactTrace(evidenceJson: string): string {
       ? react.tools
       : (react.tool ? [react.tool] : []);
     if (tools.length === 0) return "";
-    return `ReAct · ${react.runtime ?? "flink-agents"} · ${tools.join(", ")}`;
+    return operatorMode
+      ? `Looked up ${tools.join(", ")}`
+      : `ReAct · ${react.runtime ?? "flink-agents"} · ${tools.join(", ")}`;
   } catch {
     return "";
   }
@@ -106,7 +109,7 @@ function corridorVision(evidenceJson: string): {
   }
 }
 
-function evidenceSummary(evidenceJson: string): string {
+function evidenceSummary(evidenceJson: string, operatorMode: boolean): string {
   try {
     const ev = JSON.parse(evidenceJson) as {
       staleness_ms?: number; freshness_sla_ms?: number;
@@ -134,7 +137,11 @@ function evidenceSummary(evidenceJson: string): string {
       return `${ev.bikes} bikes · ${ev.empty_docks} free of ${ev.total_docks} docks`;
     }
     if (ev.staleness_ms === undefined || ev.staleness_ms === null) return "capture timestamp missing";
-    return `stale by ${Math.max(0, Math.round(ev.staleness_ms / 60_000))} min vs ${Math.round((ev.freshness_sla_ms ?? 0) / 60_000)} min SLA`;
+    const staleMin = Math.max(0, Math.round(ev.staleness_ms / 60_000));
+    const slaMin = Math.round((ev.freshness_sla_ms ?? 0) / 60_000);
+    return operatorMode
+      ? `stale by ${staleMin} min · freshness limit ${slaMin} min`
+      : `stale by ${staleMin} min vs ${slaMin} min SLA`;
   } catch {
     return "";
   }
@@ -158,13 +165,19 @@ function evidencePoint(evidenceJson: string): { lat: number; lon: number } | nul
 function AgentCard({
   action,
   onLocate,
+  operatorMode,
+  officer,
 }: {
   action: AgentAction;
   onLocate: (cameraId: string, kind?: string, correlations?: string[],
     point?: { lat: number; lon: number }) => void;
+  operatorMode: boolean;
+  officer: string;
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const named = officer.trim();
+  const canDecide = !operatorMode || named.length > 0;
 
   /** Works references from the evidence bag, so the map can ring the zones. */
   const correlate = (): string[] => {
@@ -180,9 +193,13 @@ function AgentCard({
   const locate = () => onLocate(action.camera_id, action.kind, correlate(), evidencePoint(action.evidence) ?? undefined);
 
   const gate = async (decision: "APPROVED" | "REJECTED") => {
+    if (!canDecide) {
+      setError("Enter the officer name before a decision");
+      return;
+    }
     setBusy(true);
     setError(null);
-    const result = await decide(action.action_id, decision);
+    const result = await decide(action.action_id, decision, named || "console-operator");
     if (!result.ok) setError(result.error ?? "decision failed");
     setBusy(false);
   };
@@ -200,7 +217,7 @@ function AgentCard({
       >
         {action.common_name} ⌖
       </button>
-      <div className="evidence">{evidenceSummary(action.evidence)}</div>
+      <div className="evidence">{evidenceSummary(action.evidence, operatorMode)}</div>
       {(() => {
         const vision = corridorVision(action.evidence);
         if (!vision) return null;
@@ -225,10 +242,13 @@ function AgentCard({
           </figure>
         );
       })()}
-      {reactTrace(action.evidence) && (
-        <div className="evidence react-trace">{reactTrace(action.evidence)}</div>
+      {reactTrace(action.evidence, operatorMode) && (
+        <details className="react-trace" open={!operatorMode}>
+          <summary>{operatorMode ? "Why this was proposed" : "Tool trace"}</summary>
+          <div className="evidence">{reactTrace(action.evidence, operatorMode)}</div>
+        </details>
       )}
-      {action.governance && (
+      {!operatorMode && action.governance && (
         <div className="governance" title={action.governance.tags.join(" ")}>
           {action.governance.effect.toUpperCase()} {action.governance.policy_id}
           {action.governance.tags.length ? ` · ${action.governance.tags.join(" ")}` : ""}
@@ -244,8 +264,8 @@ function AgentCard({
       {action.outcome && <div className="evidence">{action.outcome}</div>}
       {action.status === "PENDING_APPROVAL" && !action.superseded_by && (
         <div className="actions" onClick={(e) => e.stopPropagation()}>
-          <button disabled={busy} onClick={() => gate("APPROVED")}>Approve</button>
-          <button className="ghost" disabled={busy} onClick={() => gate("REJECTED")}>Reject</button>
+          <button disabled={busy || !canDecide} onClick={() => gate("APPROVED")}>Approve</button>
+          <button className="ghost" disabled={busy || !canDecide} onClick={() => gate("REJECTED")}>Reject</button>
         </div>
       )}
       {error && <div className="evidence error">{error}</div>}
@@ -253,7 +273,17 @@ function AgentCard({
   );
 }
 
-function HitlSwitch({ enforced }: { enforced: boolean }) {
+function HitlSwitch({
+  enforced,
+  operatorMode,
+  officer,
+  onOfficer,
+}: {
+  enforced: boolean;
+  operatorMode: boolean;
+  officer: string;
+  onOfficer: (name: string) => void;
+}) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -264,6 +294,26 @@ function HitlSwitch({ enforced }: { enforced: boolean }) {
     if (!result.ok) setError(result.error ?? "gate change failed");
     setBusy(false);
   };
+
+  if (operatorMode) {
+    return (
+      <div className="hitl-switch">
+        <span className={`hitl-toggle ${enforced ? "enforced" : "auto"}`} role="status">
+          {enforced ? "DECISIONS WAIT FOR THE OFFICER" : "WRITES ARE RUNNING WITHOUT APPROVAL"}
+        </span>
+        <label className="officer-label">
+          Officer
+          <input
+            className="officer-input"
+            value={officer}
+            maxLength={80}
+            placeholder="Name on the decision"
+            onChange={(event) => onOfficer(event.target.value)}
+          />
+        </label>
+      </div>
+    );
+  }
 
   return (
     <div className="hitl-switch">
@@ -311,25 +361,51 @@ export function AgentFeed({
   actions,
   onLocate,
   hitlEnforced,
+  operatorMode = true,
 }: {
   actions: AgentAction[];
   onLocate: (cameraId: string, kind?: string, correlations?: string[],
     point?: { lat: number; lon: number }) => void;
   hitlEnforced: boolean;
+  operatorMode?: boolean;
 }) {
-  const [selectedKinds, setSelectedKinds] = useState<string[] | null>(null);
-  const [pendingOnly, setPendingOnly] = useState(false);
+  const [selectedKinds, setSelectedKinds] = useState<string[] | null>(
+    operatorMode ? [...DUTY_KINDS] : null,
+  );
+  const [pendingOnly, setPendingOnly] = useState(operatorMode);
+  const [officer, setOfficer] = useState(() => loadOfficer());
+  const live = useMemo(
+    () => actions.filter((action) => !action.superseded_by),
+    [actions],
+  );
   const kindCounts = useMemo(() => {
     const counts = new Map<string, number>();
-    for (const a of actions) counts.set(a.kind, (counts.get(a.kind) ?? 0) + 1);
-    return [...counts.entries()].sort((a, b) => b[1] - a[1]);
-  }, [actions]);
+    for (const a of live) {
+      if (pendingOnly && a.status !== "PENDING_APPROVAL") continue;
+      counts.set(a.kind, (counts.get(a.kind) ?? 0) + 1);
+    }
+    return [...counts.entries()].sort((a, b) => {
+      if (operatorMode) {
+        const rank = dutyRank(a[0]) - dutyRank(b[0]);
+        if (rank !== 0) return rank;
+      }
+      return b[1] - a[1];
+    });
+  }, [live, operatorMode, pendingOnly]);
   const filtered = useMemo(() => {
-    if (selectedKinds === null && !pendingOnly) return actions;
-    return actions.filter((a) =>
+    const rows = live.filter((a) =>
       (!pendingOnly || a.status === "PENDING_APPROVAL")
       && (selectedKinds === null || selectedKinds.includes(a.kind)));
-  }, [actions, selectedKinds, pendingOnly]);
+    if (!operatorMode) return rows;
+    return [...rows].sort((a, b) => {
+      const pendingFirst = Number(b.status === "PENDING_APPROVAL") - Number(a.status === "PENDING_APPROVAL");
+      if (pendingFirst !== 0) return pendingFirst;
+      const rank = dutyRank(a.kind) - dutyRank(b.kind);
+      if (rank !== 0) return rank;
+      return Date.parse(b.updated_ts) - Date.parse(a.updated_ts);
+    });
+  }, [live, selectedKinds, pendingOnly, operatorMode]);
+  const pendingShown = filtered.filter((action) => action.status === "PENDING_APPROVAL").length;
   const toggleKind = (kind: string) => {
     if (kind === "__all__") {
       setSelectedKinds(null);
@@ -344,8 +420,20 @@ export function AgentFeed({
   };
   return (
     <>
-      <h2>Agent activity · HITL gates</h2>
-      <HitlSwitch enforced={hitlEnforced} />
+      <h2>
+        {operatorMode
+          ? `Pending decisions · ${pendingShown}`
+          : "Agent activity · HITL gates"}
+      </h2>
+      <HitlSwitch
+        enforced={hitlEnforced}
+        operatorMode={operatorMode}
+        officer={officer}
+        onOfficer={(name) => {
+          setOfficer(name);
+          saveOfficer(name);
+        }}
+      />
       <FeedFilters
         kindCounts={kindCounts}
         selected={selectedKinds}
@@ -356,13 +444,19 @@ export function AgentFeed({
       <div className="cards">
         {filtered.length === 0 ? (
           <div className="empty">
-            {actions.length === 0
+            {live.length === 0
               ? "Waiting for the watchdog agent to raise its first breach…"
               : "No events match the current filter."}
           </div>
         ) : (
           filtered.slice(0, 30).map((action) => (
-            <AgentCard key={action.action_id} action={action} onLocate={onLocate} />
+            <AgentCard
+              key={action.action_id}
+              action={action}
+              onLocate={onLocate}
+              operatorMode={operatorMode}
+              officer={officer}
+            />
           ))
         )}
       </div>

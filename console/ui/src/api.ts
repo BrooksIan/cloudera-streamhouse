@@ -73,11 +73,12 @@ export function useConsoleState(): {
 export async function decide(
   actionId: string,
   decision: "APPROVED" | "REJECTED",
+  actor = "console-operator",
 ): Promise<{ ok: boolean; error?: string }> {
   const response = await fetch(`/api/agent-actions/${encodeURIComponent(actionId)}/decision`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ decision, actor: "console-operator" }),
+    body: JSON.stringify({ decision, actor: actor.trim() || "console-operator" }),
   });
   if (response.ok) return { ok: true };
   const body = await response.json().catch(() => ({}));

@@ -18,9 +18,11 @@ function cell(row: HistoryRow, key: string): string {
 export function HistoryPanel({
   cameraId,
   onClose,
+  operatorMode = false,
 }: {
   cameraId: string | null;
   onClose: () => void;
+  operatorMode?: boolean;
 }) {
   const [beat, setBeat] = useState<HistoryBeat | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -44,39 +46,41 @@ export function HistoryPanel({
   return (
     <aside className="history">
       <h2>
-        History{" "}
+        {operatorMode ? "Yesterday" : "History"}{" "}
         <button className="ghost history-close" onClick={onClose}>
           ✕
         </button>
       </h2>
       <p className="history-lead">
-        Iceberg time-travel over Flink SQL. The live board still reads Fluss.
+        {operatorMode
+          ? "Yesterday's corridor verdicts and the officer approval trail."
+          : "Iceberg time-travel over Flink SQL. The live board still reads Fluss."}
       </p>
       <div className="history-beats">
         <button
           disabled={busy !== null}
           onClick={() => run("postmortem", "/api/history/corridor/postmortem")}
         >
-          {busy === "postmortem" ? "Querying Iceberg…" : "Corridor post-mortem"}
+          {busy === "postmortem" ? "Querying…" : "Corridor post-mortem"}
         </button>
         <button
           disabled={busy !== null}
           onClick={() => run("audit", "/api/history/audit")}
         >
-          {busy === "audit" ? "Querying Iceberg…" : "Approval audit"}
+          {busy === "audit" ? "Querying…" : "Approval audit"}
         </button>
         <button
           disabled={busy !== null}
           onClick={() => run("corridor", "/api/history/corridor")}
         >
-          {busy === "corridor" ? "Querying Iceberg…" : "Corridor · last 24 h"}
+          {busy === "corridor" ? "Querying…" : "Corridor · last 24 h"}
         </button>
         {cameraId && (
           <button
             disabled={busy !== null}
             onClick={() => run("camera", `/api/history/camera/${encodeURIComponent(cameraId)}`)}
           >
-            {busy === "camera" ? "Querying Iceberg…" : "This camera · 24 h"}
+            {busy === "camera" ? "Querying…" : "This camera · 24 h"}
           </button>
         )}
       </div>
@@ -106,7 +110,11 @@ export function HistoryPanel({
                 ))}
               </tbody>
             </table>
-            {beat.rows.length === 0 && <p className="empty">No Iceberg rows for this beat.</p>}
+            {beat.rows.length === 0 && (
+              <p className="empty">
+                {operatorMode ? "No rows for this beat." : "No Iceberg rows for this beat."}
+              </p>
+            )}
           </div>
         </>
       )}

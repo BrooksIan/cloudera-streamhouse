@@ -169,18 +169,19 @@ function isLayerState(value: unknown): value is MapLayerState {
   );
 }
 
-export function loadMapLayers(): MapLayerState {
+export function loadMapLayers(fallback: MapLayerState = ALL_LAYERS): MapLayerState {
+  const defaults = { ...fallback, cameraFreshness: { ...fallback.cameraFreshness } };
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return { ...ALL_LAYERS, cameraFreshness: { ...ALL_FRESHNESS } };
+    if (!raw) return defaults;
     const parsed: unknown = JSON.parse(raw);
-    if (!isLayerState(parsed)) return { ...ALL_LAYERS, cameraFreshness: { ...ALL_FRESHNESS } };
+    if (!isLayerState(parsed)) return defaults;
     return {
       ...parsed,
       cameraFreshness: { ...parsed.cameraFreshness },
     };
   } catch {
-    return { ...ALL_LAYERS, cameraFreshness: { ...ALL_FRESHNESS } };
+    return defaults;
   }
 }
 

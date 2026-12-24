@@ -13,12 +13,14 @@ export function CameraDetail({
   camera,
   onClose,
   serverTime,
+  operatorMode = false,
 }: {
   camera: CameraView;
   onClose: () => void;
   /** Snapshot time; buckets the frame URL so a failed load is retried as the
    *  live state moves, instead of a permanently cached broken image. */
   serverTime?: string;
+  operatorMode?: boolean;
 }) {
   const [failed, setFailed] = useState(false);
   const [asking, setAsking] = useState(false);
@@ -77,9 +79,12 @@ export function CameraDetail({
             ? (answer.error ?? "ask failed")
             : (
               <>
-                <div>{answer.freshness} · Ossie {answer.ossieModel}</div>
+                <div>
+                  {answer.freshness}
+                  {!operatorMode && answer.ossieModel ? ` · Ossie ${answer.ossieModel}` : ""}
+                </div>
                 <div>{answer.evidence}</div>
-                {answer.governance?.policy_id && (
+                {!operatorMode && answer.governance?.policy_id && (
                   <div>
                     {(answer.governance.effect ?? "allow").toUpperCase()} {answer.governance.policy_id}
                   </div>
