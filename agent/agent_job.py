@@ -19,7 +19,8 @@ When FLUSS_SINK=1 camera observations enter the Flink Agents city-ops
 graph: classify and throttle in short-term memory, then a domain
 sub-agent drafts gated kinds. Dock, route, corridor, and replay
 proposals join that same graph. Corridor tickets also ask the camera
-sub-agent for stills ahead. Arrival records stay informational.
+sub-agent for stills ahead. Each draft stamps a compact Trace Log.
+Arrival records stay informational.
 AGENT_RUNTIME=framework keeps the pre-2.5 wrapper.
 """
 

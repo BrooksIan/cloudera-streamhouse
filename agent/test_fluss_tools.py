@@ -378,6 +378,38 @@ class MergeRecommendationTest(unittest.TestCase):
         self.assertIn("lookup_vision", evidence["react"]["tools"])
         self.assertEqual(merged["status"], "PENDING_APPROVAL")
 
+    def test_draft_stamps_compact_trace_log(self):
+        action = {
+            "action_id": "cor-1",
+            "camera_id": "E422",
+            "kind": "corridor-blocked",
+            "evidence": json.dumps({
+                "incident_id": "INC-1",
+                "vision": {"label": "queued", "camera_id": "JamCams_1"},
+            }),
+            "recommendation": "Hold the corridor.",
+            "status": "PENDING_APPROVAL",
+        }
+        merged = react_enrich.merge_recommendation(
+            action,
+            {
+                "action_id": "cor-1",
+                "recommendation": "Reroute around the blockage.",
+                "tools": ["lookup_appliance", "lookup_vision"],
+                "subagents": ["emergency", "camera"],
+                "elapsed_ms": 840,
+            },
+        )
+        evidence = json.loads(merged["evidence"])
+        trace = evidence["trace"]
+        self.assertEqual(trace["model"], react_enrich.chat_model_name())
+        self.assertEqual(trace["subagents"], ["emergency", "camera"])
+        self.assertEqual(trace["tools"], ["lookup_appliance", "lookup_vision"])
+        self.assertEqual(trace["vision"], "queued")
+        self.assertEqual(trace["elapsed_ms"], 840)
+        self.assertEqual(merged["status"], "PENDING_APPROVAL")
+        self.assertLess(len(merged["evidence"]), 2000)
+
     def test_action_from_row_extracts_disruption_id(self):
         row = (
             "act-1", "JamCams_1", "A10", "infrastructure-fault",

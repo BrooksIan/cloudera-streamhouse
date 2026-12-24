@@ -2,7 +2,9 @@
 
 When the Agents runtime is on, city_ops_agent.CityOpsAgent owns classify,
 throttle, and the HITL gate. Domain ReAct sub-agents draft camera, mobility,
-transit, and emergency tickets. detector.py stays the pure SLA functions.
+transit, and emergency tickets. Each draft stamps a compact Trace Log on
+the ticket evidence: model, sub-agents, tools, vision label, and draft time.
+detector.py stays the pure SLA functions.
 Tools are Fluss point lookups, Iceberg history lookups, the TfL Journey
 Planner, JamCam vision labels, and the read-only city MCP toolkit. Arrival
 records stay informational and skip the graph.
@@ -199,11 +201,35 @@ def merge_recommendation(action: dict, react: dict | None) -> dict:
         subagents = [str(name) for name in (react.get("subagents") or []) if name]
         if subagents:
             evidence["react"]["subagents"] = subagents
+        evidence["trace"] = compact_trace(action, react, evidence)
     recommendation = (react or {}).get("recommendation") or action.get("recommendation")
     merged["evidence"] = json.dumps(evidence)
     merged["recommendation"] = recommendation
     merged["status"] = action.get("status") or "PENDING_APPROVAL"
     return merged
+
+
+def compact_trace(action: dict, react: dict, evidence: dict) -> dict:
+    """Card-sized Trace Log: model, sub-agents, tools, vision label, draft time."""
+    tools = list(react.get("tools") or []) or tools_for_kind(action.get("kind"))
+    trace: dict = {
+        "model": chat_model_name(),
+        "tools": [str(name) for name in tools if name],
+    }
+    subagents = [str(name) for name in (react.get("subagents") or []) if name]
+    if subagents:
+        trace["subagents"] = subagents
+    vision = evidence.get("vision")
+    if isinstance(vision, dict):
+        label = vision.get("label")
+        if isinstance(label, str) and label.strip():
+            trace["vision"] = label.strip()[:32]
+        elif vision.get("visually_blind"):
+            trace["vision"] = "blind"
+    elapsed = react.get("elapsed_ms")
+    if isinstance(elapsed, (int, float)) and elapsed >= 0:
+        trace["elapsed_ms"] = int(elapsed)
+    return trace
 
 
 def chat_connection_descriptor():

@@ -69,31 +69,76 @@ function FeedFilters({
   );
 }
 
-function reactTrace(evidenceJson: string, operatorMode: boolean): string {
+type TraceSlice = {
+  model?: string;
+  tools?: string[];
+  subagents?: string[];
+  vision?: string;
+  elapsed_ms?: number;
+};
+
+function parseTrace(evidenceJson: string): TraceSlice | null {
   try {
     const ev = JSON.parse(evidenceJson) as {
+      trace?: TraceSlice;
       react?: {
         runtime?: string;
         tool?: string;
         tools?: string[];
         subagents?: string[];
-        camera_id?: string;
       };
+      vision?: { label?: string; visually_blind?: boolean };
     };
+    if (ev.trace && (ev.trace.tools?.length || ev.trace.subagents?.length || ev.trace.model)) {
+      return ev.trace;
+    }
     const react = ev.react;
-    if (!react) return "";
+    if (!react) return null;
     const tools = (react.tools && react.tools.length > 0)
       ? react.tools
       : (react.tool ? [react.tool] : []);
     const subagents = (react.subagents ?? []).filter(Boolean);
-    if (tools.length === 0 && subagents.length === 0) return "";
-    const lineage = subagents.length > 0 ? `${subagents.join(" → ")} · ` : "";
-    return operatorMode
-      ? `Looked up ${lineage}${tools.join(", ")}`
-      : `ReAct · ${react.runtime ?? "flink-agents"} · ${lineage}${tools.join(", ")}`;
+    if (tools.length === 0 && subagents.length === 0) return null;
+    const vision = ev.vision?.label
+      || (ev.vision?.visually_blind ? "blind" : undefined);
+    return {
+      model: react.runtime,
+      tools,
+      subagents,
+      vision,
+    };
   } catch {
-    return "";
+    return null;
   }
+}
+
+function traceLines(evidenceJson: string, operatorMode: boolean): string[] {
+  const trace = parseTrace(evidenceJson);
+  if (!trace) return [];
+  const lines: string[] = [];
+  if (trace.model) {
+    lines.push(operatorMode ? `Model ${trace.model}` : `model ${trace.model}`);
+  }
+  const subagents = (trace.subagents ?? []).filter(Boolean);
+  if (subagents.length > 0) {
+    lines.push(operatorMode
+      ? `Sub-agent ${subagents.join(" → ")}`
+      : `sub-agent ${subagents.join(" → ")}`);
+  }
+  const tools = (trace.tools ?? []).filter(Boolean);
+  if (tools.length > 0) {
+    lines.push(operatorMode
+      ? `Looked up ${tools.join(", ")}`
+      : `tools ${tools.join(", ")}`);
+  }
+  if (trace.vision) {
+    lines.push(operatorMode ? `Vision ${trace.vision}` : `vision ${trace.vision}`);
+  }
+  if (typeof trace.elapsed_ms === "number" && Number.isFinite(trace.elapsed_ms)) {
+    const ms = Math.max(0, Math.round(trace.elapsed_ms));
+    lines.push(operatorMode ? `Draft ${ms} ms` : `draft ${ms} ms`);
+  }
+  return lines;
 }
 
 function corridorVision(evidenceJson: string): {
@@ -250,10 +295,12 @@ function AgentCard({
           </figure>
         );
       })()}
-      {reactTrace(action.evidence, operatorMode) && (
+      {traceLines(action.evidence, operatorMode).length > 0 && (
         <details className="react-trace" open={!operatorMode}>
-          <summary>{operatorMode ? "Why this was proposed" : "Tool trace"}</summary>
-          <div className="evidence">{reactTrace(action.evidence, operatorMode)}</div>
+          <summary>{operatorMode ? "Why this was proposed" : "Trace Log"}</summary>
+          {traceLines(action.evidence, operatorMode).map((line) => (
+            <div key={line} className="evidence">{line}</div>
+          ))}
         </details>
       )}
       {!operatorMode && action.governance && (

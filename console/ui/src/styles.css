@@ -360,6 +360,7 @@ body {
 .agent-card .corridor-still img { width: 100%; max-width: 220px; border-radius: 4px; display: block; }
 .agent-card .corridor-still figcaption { font-size: 10px; opacity: 0.8; margin-top: 2px; }
 .agent-card .react-trace { color: var(--accent); }
+.agent-card .react-trace .evidence { margin-top: 2px; }
 .agent-card .governance {
   margin-top: 4px;
   font-size: 10px;

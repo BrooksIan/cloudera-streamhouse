@@ -3,13 +3,14 @@
 Camera observations enter this parent. Classify and throttle use detector.py
 and short-term memory. Drafting delegates to camera, mobility, transit, or
 emergency ReAct sub-agents. Corridor tickets also ask the camera sub-agent
-for stills ahead. The output stays PENDING_APPROVAL; the executor is still
-the only EXECUTED writer.
+for stills ahead. The draft stamps a compact Trace Log. The output stays
+PENDING_APPROVAL; the executor is still the only EXECUTED writer.
 """
 
 from __future__ import annotations
 
 import json
+import time
 from typing import Any, cast
 
 from flink_agents.api.agents.agent import Agent
@@ -141,6 +142,7 @@ class CityOpsAgent(Agent):
         subagents = [domain]
         tools: list[str] = []
         draft = None
+        started = time.monotonic()
         try:
             result = await _ask_subagent(ctx, domain, fields, action_id)
             draft = _draft_from_result(result, action)
@@ -168,6 +170,7 @@ class CityOpsAgent(Agent):
         if draft is not None:
             draft["tools"] = tools or draft.get("tools") or []
             draft["subagents"] = subagents
+            draft["elapsed_ms"] = int((time.monotonic() - started) * 1000)
         merged = react_enrich.merge_recommendation(action, draft)
         merged["recommendation"] = city_ops.clip_recommendation(
             merged.get("recommendation")
