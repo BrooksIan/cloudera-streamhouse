@@ -1,6 +1,6 @@
 # Fluss / Flink performance baseline (phase 6.0)
 
-Measured 23 Dec 2026 on the warm Fluss profile (`FLUSS_SINK=1`, `CAMERA_STATE_SOURCE=fluss`). Later phases cite these numbers. No serving or compute path changed in 6.0. Phase 6.1 through 6.7 numbers are at the end of this page.
+Measured 23 Dec 2026 on the warm Fluss profile (`FLUSS_SINK=1`, `CAMERA_STATE_SOURCE=fluss`). Later phases cite these numbers. No serving or compute path changed in 6.0. Phase 6.1 through 6.8 numbers are at the end of this page.
 
 Stack at measurement: 889 cameras, ~5,500–6,000 live buses, `fluss_agent_action` 233,766 keys, `jamcam.observations` 2.11 million records, `city.bus-gps` 21.2 million records. BFF poll interval is `FLUSS_POLL_MS=10000`.
 
@@ -174,3 +174,25 @@ Measured 24 Dec 2026. Camera and corridor PK tables gained nullable stamp column
 | Console | BFF 889 cameras, `cameraStateSource=fluss`, changelog follow |
 
 The first e2e attempt hit the same TaskManager **OOMKilled (exit 137)** cluster limit as earlier phases, during BFF recreate plus Iceberg history lookups. After `docker start streamhouse-flink-taskmanager-1`, the delayed corridor card arrived after the appliance had already left `en-route`, so the approved reroute was skipped. `./tools/e2e-check.sh 1200` then printed **E2E PASS in 638s**. Host tests: 130 OK.
+
+## Phase 6.8 — Fluss lake tiering decision gate
+
+Measured 24 Dec 2026. The spike tried Fluss 1.0 lake tiering into Iceberg on MinIO and kept the Kafka append job `flink/sql/job-iceberg.sql`. History still reads `iceberg.history.iceberg_camera_observations`, `iceberg_corridor_history`, and `iceberg_agent_audit`. Union read of lake history and the existing History queries did not pass, so the append job stays.
+
+Live Fluss tables remain the 12 current-state PK tables. There is no Fluss log of `jamcam.observations`. A PK lake table would keep the latest row, which is a different shape from the day-partitioned append history the console, MCP, and Ossie already query.
+
+| Check | Result |
+|---|---|
+| Cluster datalake | Dynamic `datalake.enabled=true`, Iceberg JDBC catalog, warehouse `s3://iceberg/fluss-lake-spike`. History warehouse stayed `s3://iceberg/warehouse` |
+| Probe | Log table `lake_obs_probe` with two rows: `JamCams_probe` at **2026-12-23T14:05:00Z** and **2026-12-24T16:38:00Z** |
+| Union read | Returned those **2** Fluss rows when `fluss-lake-iceberg-1.0.0.jar` was on the SQL client classpath |
+| Lake-only `` `lake_obs_probe$lake` `` | Failed: `FlinkCatalogFactory.createCatalog(String, Map)` — Fluss lake plugin is Iceberg **1.10.1**; the History cluster runtime is Iceberg **1.12.0** |
+| S3 tiering job `de20a627` | Assigned the probe split (`startingOffset=-2`, `stoppingOffset=2`) and stayed RUNNING. MinIO kept only the 972 B table metadata. **0** data files |
+| Lake writer | Retried `ApplyUserAgentInterceptor` / `ExecutionInterceptor` while Iceberg AWS **1.10.1** sat beside the History **1.12.0** bundle |
+| Shared lib mix | The same 1.10.1 jars on `flink-lib` made History `SELECT` fail with `InvalidClassException` on `SupportsIndexProjection`. Camera History returned **502** until the spike jars were removed |
+| Slots | Tiering took the last of **4** slots. SQL, agent, and Iceberg append stayed RUNNING |
+| Hadoop local warehouse | Coordinator wrote metadata under `/tmp/fluss-lake-spike`. Flink could not load `fluss.lake_obs_probe` from that coordinator-local path |
+
+After the jars came off the shared volume, `/api/history/camera/JamCams_00001.01429` returned **80** rows and the corridor post-mortem returned the **ICEBERG-SEED** 14:05 verdict. Iceberg append job `ef092bcd` stayed RUNNING (checkpoint **145**, 5,895 bytes). BFF stayed at **889** cameras, `cameraStateSource=fluss`, changelog follow. Lookup listed 889 cameras. The probe table was dropped, `datalake.enabled` set back to `false`, and the spike prefix was removed from MinIO. `flink/init-lib.sh` now drops leftover lake and Iceberg 1.10.1 jars so a persisted volume cannot mix those runtimes with History 1.12.0.
+
+The TaskManager then **OOMKilled (exit 137)** during a History `SELECT`, the same 4-slot / 6 GB cluster limit recorded in 6.0. After `docker start streamhouse-flink-taskmanager-1`, SQL `680f596a`, agent `5c5c97e0`, and Iceberg append `ef092bcd` recovered to RUNNING from their checkpoints.

@@ -6,7 +6,8 @@ set -euo pipefail
 # Drop connector jars from a previous Flink line so a leftover volume cannot
 # mix 1.20 and 2.3 artifacts after the Phase 1.5 bump.
 rm -f /flink-lib/flink-sql-connector-kafka-*.jar /flink-lib/fluss-flink-*.jar \
-      /flink-lib/flink-agents-*.jar
+      /flink-lib/flink-agents-*.jar /flink-lib/fluss-lake-*.jar \
+      /flink-lib/fluss-flink-tiering-*.jar
 cp -n /opt/flink/lib/* /flink-lib/ 2>/dev/null || true
 # Shared checkpoint volume is mounted here only so this root init can make it
 # writable for the Flink user on jobmanager/taskmanager.
@@ -33,8 +34,12 @@ fi
 # Iceberg history tier (Phase 3). JDBC catalog + S3FileIO on MinIO.
 # Fluss 1.0 lake tiering is pinned to Iceberg 1.10.1 and would rewrite the
 # current-state PK tables; the design Iceberg tables are append history, so
-# the Flink SQL append job is the Phase 3 path. Drop leftover Iceberg jars
-# from a previous pin so a persisted volume cannot mix runtimes.
+# the Flink SQL append job is the Phase 3 path. Phase 6.8 confirmed that
+# mixing the lake 1.10.1 jars onto this volume breaks History reads.
+# Drop leftover Iceberg jars from a previous pin so a persisted volume
+# cannot mix runtimes.
+rm -f /flink-lib/iceberg-aws-1.10.1.jar /flink-lib/fluss-lake-iceberg-*.jar \
+      /flink-lib/fluss-flink-tiering-*.jar
 for jar in /flink-lib/iceberg-flink-runtime-*.jar /flink-lib/iceberg-aws-bundle-*.jar \
            /flink-lib/hadoop-apache-*.jar; do
   [ -e "$jar" ] || continue
