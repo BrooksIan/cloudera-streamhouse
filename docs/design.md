@@ -861,6 +861,7 @@ Numbers and rollback flags are in [`fluss-baseline.md`](fluss-baseline.md).
 | **6.6** | Agent looks up disruption, weather, air, transit, and incident context from Fluss at event time. `AGENT_CONTEXT=broadcast` restores the Kafka cache |
 | **6.7** | Camera and corridor PK rows split writers by column. `FLUSS_PARTIAL=0` restores full-row upserts |
 | **6.8** | Decision gate: Fluss lake tiering did not produce queryable History. The Iceberg append job stays |
+| **serving retain** | Lookup deletes stale GPS, resolved incidents, and action keys outside the live window. `FLUSS_RETAIN=0` disables the loop. Ingest drops bus GPS older than three minutes so republished stale fixes cannot restore deleted rows. New bus/train tables set `table.kv.ttl` |
 
 **Rollback:** `CAMERA_STATE_SOURCE=kafka` returns serving to the Kafka-only
 stack. The flags above restore each Fluss-profile change on its own.

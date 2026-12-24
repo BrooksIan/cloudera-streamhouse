@@ -478,6 +478,7 @@ services:
       FLUSS_DATABASE: fluss
       FLUSS_CAMERA_TABLE: fluss_camera_state
       FLUSS_SCAN_LIMIT: "${FLUSS_SCAN_LIMIT:-300000}"
+      FLUSS_RETAIN: "${FLUSS_RETAIN:-1}"
       PORT: "8088"
 
   # Phase 3 Iceberg warehouse. Separate from Fluss remote storage so a

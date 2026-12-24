@@ -158,7 +158,8 @@ CREATE TABLE IF NOT EXISTS fluss.fluss.fluss_bus_state (
   `timestamp` STRING,
   PRIMARY KEY (vehicle_id) NOT ENFORCED
 ) WITH (
-  'bucket.num' = '4'
+  'bucket.num' = '4',
+  'table.kv.ttl' = '5 min'
 );
 
 CREATE TABLE IF NOT EXISTS fluss.fluss.fluss_train_state (
@@ -175,7 +176,8 @@ CREATE TABLE IF NOT EXISTS fluss.fluss.fluss_train_state (
   `timestamp` STRING,
   PRIMARY KEY (train_id) NOT ENFORCED
 ) WITH (
-  'bucket.num' = '1'
+  'bucket.num' = '1',
+  'table.kv.ttl' = '5 min'
 );
 
 CREATE TABLE observations (

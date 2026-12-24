@@ -8,7 +8,7 @@
 
 import { Kafka, type Producer } from "kafkajs";
 import { transformPlaces, type TfLPlace } from "./transform.js";
-import { fetchBusArrivals, joinBusArrivals, pollBusGps, pollFusion, pollRailGeometry, pollTrains, tflAuthParams, tombstonesFor, transformBusGps } from "./fusion.js";
+import { fetchBusArrivals, joinBusArrivals, keepFreshGps, pollBusGps, pollFusion, pollRailGeometry, pollTrains, tflAuthParams, tombstonesFor, transformBusGps } from "./fusion.js";
 import { fetchBodsVehicles } from "./bods.js";
 import { startEmergencyFeed } from "./emergency.js";
 
@@ -239,7 +239,7 @@ export async function runLoop(): Promise<void> {
       } catch (error) {
         console.error(`[bus-gps] arrival join failed: ${String(error).slice(0, 160)}`);
       }
-      const joined = joinBusArrivals(
+      const joined = keepFreshGps(joinBusArrivals(
         vehicles.map((v) => ({
           vehicle_id: v.vehicle_id,
           line_id: v.line_id,
@@ -254,7 +254,7 @@ export async function runLoop(): Promise<void> {
           timestamp: v.recorded_at || now,
         })),
         arrivals,
-      );
+      ));
       await produceRecords(
         joined.map((v) => ({
           topic: "city.bus-gps",

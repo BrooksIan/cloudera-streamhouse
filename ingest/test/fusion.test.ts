@@ -9,6 +9,7 @@ import {
   transformAir,
   transformBikeDocks,
   joinBusArrivals,
+  keepFreshGps,
   transformBusGps,
   transformDisruptions,
   transformTransitLines,
@@ -406,6 +407,15 @@ test("joinBusArrivals copies the countdown and keeps the GPS fix", () => {
   assert.equal(joined[0].stop_name, "Waterloo Station");
   assert.equal(joined[0].lat, 51.49);
   assert.equal(joined[1].time_to_station_s, null);
+});
+
+test("keepFreshGps drops fixes older than three minutes", () => {
+  const now = Date.parse("2026-12-24T22:50:00Z");
+  const kept = keepFreshGps([
+    { vehicle_id: "LIVE", timestamp: "2026-12-24T22:48:30Z" },
+    { vehicle_id: "STALE", timestamp: "2026-12-24T22:46:00Z" },
+  ], now);
+  assert.deepEqual(kept.map((row) => row.vehicle_id), ["LIVE"]);
 });
 
 test("pollBusGps produces to city.bus-gps and survives a failing stop", async () => {

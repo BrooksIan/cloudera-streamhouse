@@ -13,7 +13,9 @@ owns the Fluss connection and exposes current-state tables as JSON:
 
 The sidecar keeps a bounded live action cache after one warmup scan, then
 follows the action changelog. Health counts cameras and the other small
-tables; it does not rescan fluss_agent_action.
+tables; it does not rescan fluss_agent_action. A background retain loop
+deletes stale GPS rows, resolved incidents, and action keys that have
+fallen out of the live window. FLUSS_RETAIN=0 disables that loop.
 
 pyfluss poll() returns at most 500 records from one bucket. The changelog
 handler drains every subscribed bucket and collapses each poll to the latest
@@ -34,9 +36,14 @@ import fluss
 import uvicorn
 from fastapi import FastAPI, HTTPException
 
+from retain import action_ids_to_drop, gps_expired, incident_expired
+
 BOOTSTRAP = os.environ.get("FLUSS_BOOTSTRAP", "fluss-coordinator:9123")
 DATABASE = os.environ.get("FLUSS_DATABASE", "fluss")
 PORT = int(os.environ.get("PORT", "8088"))
+RETAIN = os.environ.get("FLUSS_RETAIN", "1") != "0"
+RETAIN_GPS_S = int(os.environ.get("FLUSS_RETAIN_GPS_S", "60"))
+RETAIN_ACTIONS_S = int(os.environ.get("FLUSS_RETAIN_ACTIONS_S", "300"))
 # Per-bucket scan cap. The agent-action PK table is past 200k keys on a
 # long-running demo; a cap below the bucket size drops corridor / dock /
 # route rows and the console HITL feed never sees them.
@@ -180,6 +187,8 @@ async def startup() -> None:
     # Do not block HTTP bind: tables appear only after Flink DDL.
     asyncio.create_task(_warm_tables())
     asyncio.create_task(_run_action_cache())
+    if RETAIN:
+        asyncio.create_task(_run_retain())
 
 
 async def _warm_tables() -> None:
@@ -548,6 +557,86 @@ async def list_live_actions(resolved_limit: int = 1000) -> dict[str, Any]:
     except Exception as error:  # noqa: BLE001
         raise HTTPException(status_code=503, detail=str(error)[:200]) from error
     return {"rows": rows, "count": len(rows), "table": "actions"}
+
+
+async def _flush_writer(writer: Any) -> None:
+    flushed = writer.flush()
+    if asyncio.iscoroutine(flushed):
+        await flushed
+
+
+async def _delete_keys(name: str, keys: list[str]) -> int:
+    if not keys:
+        return 0
+    table, _lookuper, pk = await _ensure_table(name)
+    writer = table.new_upsert().create_writer()
+    deleted = 0
+    for key in keys:
+        writer.delete({pk: key})
+        deleted += 1
+        if deleted % 500 == 0:
+            await _flush_writer(writer)
+            await asyncio.sleep(0)
+    await _flush_writer(writer)
+    return deleted
+
+
+async def _retain_gps_and_incidents() -> None:
+    now_ms = time.time() * 1000
+    bus_keys = [
+        str(row["vehicle_id"])
+        for row in await scan_table("buses")
+        if row.get("vehicle_id") and gps_expired(row, now_ms)
+    ]
+    train_keys = [
+        str(row["train_id"])
+        for row in await scan_table("trains")
+        if row.get("train_id") and gps_expired(row, now_ms)
+    ]
+    incident_keys = [
+        str(row["incident_id"])
+        for row in await scan_table("incidents")
+        if row.get("incident_id") and incident_expired(row, now_ms)
+    ]
+    buses = await _delete_keys("buses", bus_keys)
+    trains = await _delete_keys("trains", train_keys)
+    incidents = await _delete_keys("incidents", incident_keys)
+    if buses or trains or incidents:
+        print(
+            f"[lookup] retain gps/incidents: buses={buses} trains={trains} incidents={incidents}",
+            flush=True,
+        )
+
+
+async def _retain_actions() -> None:
+    global _action_count
+    now_ms = time.time() * 1000
+    rows = await scan_table("actions")
+    drop = action_ids_to_drop(rows, now_ms)
+    deleted = await _delete_keys("actions", drop)
+    if deleted:
+        async with _action_cache_lock:
+            for key in drop:
+                _action_ids.discard(key)
+                _live_actions.pop(key, None)
+            _action_count = len(_action_ids)
+        print(f"[lookup] retain actions: deleted={deleted} remaining={_action_count}", flush=True)
+
+
+async def _run_retain() -> None:
+    last_actions = 0.0
+    while True:
+        try:
+            await _ensure_table("buses")
+            await _retain_gps_and_incidents()
+            now = time.monotonic()
+            if _action_cache_ready and now - last_actions >= RETAIN_ACTIONS_S:
+                await _ensure_table("actions")
+                await _retain_actions()
+                last_actions = now
+        except Exception as error:  # noqa: BLE001
+            print(f"[lookup] retain wait: {error}", flush=True)
+        await asyncio.sleep(max(15, RETAIN_GPS_S))
 
 
 @app.get("/tables/{name}/{row_id}")

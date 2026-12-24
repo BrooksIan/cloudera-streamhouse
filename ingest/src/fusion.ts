@@ -814,6 +814,20 @@ export interface BusGpsEvent {
   timestamp: string;
 }
 
+/** Drop GPS fixes the console already treats as stale. BODS republishes
+ *  vehicles whose RecordedAtTime is older than this, and rewriting those
+ *  rows would undo Fluss retain deletes. */
+export const GPS_FRESH_MS = 3 * 60_000;
+
+export function gpsFixFresh(timestamp: string | undefined, now = Date.now()): boolean {
+  const ts = Date.parse(timestamp ?? "");
+  return Number.isFinite(ts) && now - ts <= GPS_FRESH_MS;
+}
+
+export function keepFreshGps<T extends { timestamp: string }>(rows: T[], now = Date.now()): T[] {
+  return rows.filter((row) => gpsFixFresh(row.timestamp, now));
+}
+
 /** Curated central-London interchange stops (ids verified against the API). */
 export const BUS_STOPS: { id: string; name: string; lat: number; lon: number }[] = [
   { id: "490000254Z", name: "Waterloo Station", lat: 51.50365, lon: -0.11543 },
@@ -907,7 +921,7 @@ export async function pollBusGps(
 ): Promise<void> {
   try {
     const arrivals = await fetchBusArrivals();
-    const events = transformBusGps(arrivals);
+    const events = keepFreshGps(transformBusGps(arrivals));
     if (events.length > 0) {
       await produce(
         events.map((e) => ({ topic: "city.bus-gps", key: e.vehicle_id, value: e })),

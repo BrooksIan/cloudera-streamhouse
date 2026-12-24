@@ -55,6 +55,9 @@ const STATE_TOPIC = "camera_state";
 const CAMERA_STATE_SOURCE = (process.env.CAMERA_STATE_SOURCE ?? "kafka").toLowerCase();
 const FLUSS_LOOKUP_URL = (process.env.FLUSS_LOOKUP_URL ?? "http://fluss-lookup:8088").replace(/\/$/, "");
 const HISTORY_QUERY_URL = (process.env.HISTORY_QUERY_URL ?? "").replace(/\/$/, "");
+const HISTORY_CACHE_MS = Number(process.env.HISTORY_CACHE_MS ?? 60_000);
+const IMAGE_CACHE_MS = Number(process.env.IMAGE_CACHE_MS ?? 30_000);
+const IMAGE_CACHE_MAX = Number(process.env.IMAGE_CACHE_MAX ?? 64);
 const MCP_URL = (process.env.MCP_URL ?? "").replace(/\/$/, "");
 const CAMERA_ID_RE = /^JamCams_[A-Za-z0-9._-]+$/;
 const FLUSS_POLL_MS = Number(process.env.FLUSS_POLL_MS ?? 2000);
@@ -155,6 +158,7 @@ const cityIncidents = new Map<string, CityIncident>();
  *  lagging Fluss upsert cannot put a stale truck or open incident back on the board. */
 const kafkaAppliances = new Map<string, CityAppliance>();
 const kafkaIncidents = new Map<string, CityIncident>();
+const imageCache = new Map<string, { at: number; type: string; body: Buffer }>();
 const railLines = new Map<string, RailLine>();
 let controlProducer: { send(args: { topic: string; messages: { key: string; value: string }[] }): Promise<unknown> } | null = null;
 /**
@@ -1100,9 +1104,17 @@ app.get("/api/health", (_req, res) => {
   });
 });
 
+const historyCache = new Map<string, { at: number; status: number; body: unknown }>();
+
 async function proxyHistory(path: string, res: Response): Promise<void> {
   if (!HISTORY_QUERY_URL) {
     res.status(503).json({ error: "Iceberg history tier is not enabled" });
+    return;
+  }
+  const cached = historyCache.get(path);
+  if (cached && Date.now() - cached.at < HISTORY_CACHE_MS) {
+    res.setHeader("X-History-Cache", "hit");
+    res.status(cached.status).json(cached.body);
     return;
   }
   try {
@@ -1110,6 +1122,10 @@ async function proxyHistory(path: string, res: Response): Promise<void> {
       signal: AbortSignal.timeout(90_000),
     });
     const body = await upstream.json().catch(() => ({ error: `history HTTP ${upstream.status}` }));
+    if (upstream.ok) {
+      historyCache.set(path, { at: Date.now(), status: upstream.status, body });
+    }
+    res.setHeader("X-History-Cache", "miss");
     res.status(upstream.status).json(body);
   } catch (error) {
     res.status(502).json({ error: `history query failed: ${String(error).slice(0, 160)}` });
@@ -1452,12 +1468,29 @@ app.get("/api/camera-image/:id", async (req, res) => {
     // Only hosts whitelisted by policy may be proxied.
     return res.status(403).json({ error: "image host not permitted by license policy" });
   }
+  const bucket = typeof req.query.t === "string" ? req.query.t : "";
+  const cacheKey = `${req.params.id}:${bucket || camera.image_url}`;
+  const cached = imageCache.get(cacheKey);
+  if (cached && Date.now() - cached.at < IMAGE_CACHE_MS) {
+    res.setHeader("Content-Type", cached.type);
+    res.setHeader("X-Attribution", "Transport for London Open Data (JamCams)");
+    res.setHeader("X-Image-Cache", "hit");
+    res.send(cached.body);
+    return;
+  }
   try {
     const upstream = await fetch(url, { signal: AbortSignal.timeout(10_000) });
     if (!upstream.ok) return res.status(502).json({ error: `upstream HTTP ${upstream.status}` });
-    res.setHeader("Content-Type", upstream.headers.get("content-type") ?? "image/jpeg");
-    res.setHeader("X-Attribution", "Transport for London Open Data (JamCams)");
+    const type = upstream.headers.get("content-type") ?? "image/jpeg";
     const buffer = Buffer.from(await upstream.arrayBuffer());
+    imageCache.set(cacheKey, { at: Date.now(), type, body: buffer });
+    if (imageCache.size > IMAGE_CACHE_MAX) {
+      const oldest = imageCache.keys().next().value;
+      if (oldest) imageCache.delete(oldest);
+    }
+    res.setHeader("Content-Type", type);
+    res.setHeader("X-Attribution", "Transport for London Open Data (JamCams)");
+    res.setHeader("X-Image-Cache", "miss");
     res.send(buffer);
   } catch (error) {
     res.status(502).json({ error: `upstream fetch failed: ${String(error).slice(0, 120)}` });
