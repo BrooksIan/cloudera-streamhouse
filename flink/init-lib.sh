@@ -23,6 +23,13 @@ if [ ! -f /flink-lib/fluss-flink-2.3-1.0.0.jar ]; then
   curl -fsSL -o /flink-lib/fluss-flink-2.3-1.0.0.jar \
     https://repo1.maven.org/maven2/org/apache/fluss/fluss-flink-2.3/1.0.0/fluss-flink-2.3-1.0.0.jar
 fi
+# PK snapshot reads fetch kv files from remote storage (s3://). The Flink
+# connector needs Fluss's own S3 filesystem plugin; Flink's s3-fs jars do
+# not register the Fluss scheme.
+if [ ! -f /flink-lib/fluss-fs-s3-1.0.0.jar ]; then
+  curl -fsSL -o /flink-lib/fluss-fs-s3-1.0.0.jar \
+    https://repo1.maven.org/maven2/org/apache/fluss/fluss-fs-s3/1.0.0/fluss-fs-s3-1.0.0.jar
+fi
 # Iceberg history tier (Phase 3). JDBC catalog + S3FileIO on MinIO.
 # Fluss 1.0 lake tiering is pinned to Iceberg 1.10.1 and would rewrite the
 # current-state PK tables; the design Iceberg tables are append history, so

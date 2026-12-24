@@ -1,12 +1,13 @@
 """Streamhouse watchdog agent — a checkpointed PyFlink stream job.
 
 The agent is a stream job on the same Flink cluster as the current-state job
-(the §4b pitch): it consumes jamcam.observations, detects freshness-SLA
-breaches, drafts recommendations (Mistral when MISTRAL_API_KEY is set,
-rule-based otherwise) and holds every consequential action at a HITL gate
-(agent.actions, PENDING_APPROVAL). Approvals arrive on agent.control and are
-executed by a second pipeline in the same job — the Ratatoskr recommend →
-approve → act phasing, with an audit event per decision.
+(the §4b pitch): it consumes jamcam.observations, or the fluss_camera_state
+changelog in the Fluss profile, detects freshness-SLA breaches, drafts
+recommendations (Mistral when MISTRAL_API_KEY is set, rule-based otherwise)
+and holds every consequential action at a HITL gate (agent.actions,
+PENDING_APPROVAL). Approvals arrive on agent.control and are executed by a
+second pipeline in the same job — the Ratatoskr recommend → approve → act
+phasing, with an audit event per decision.
 
 I/O is Table API (SQL DDL over the Kafka connector already on the cluster);
 logic is framework-free code in detector.py / executor.py / mistral.py.
@@ -23,7 +24,7 @@ import time
 import uuid
 from datetime import datetime, timezone
 
-from pyflink.common import Row, Types
+from pyflink.common import Row, RowKind, Types
 from pyflink.datastream import StreamExecutionEnvironment
 from pyflink.datastream.checkpointing_mode import CheckpointingMode
 from pyflink.datastream.functions import (
@@ -54,6 +55,12 @@ import vision
 
 KAFKA = "kafka:9092"
 FLUSS_SINK = os.environ.get("FLUSS_SINK", "") == "1"
+# Fluss profile reads the camera PK snapshot + changelog. Kafka-only, and
+# AGENT_CAMERA_SOURCE=kafka, keep jamcam.observations from earliest offset.
+AGENT_CAMERA_SOURCE = os.environ.get(
+    "AGENT_CAMERA_SOURCE", "fluss" if FLUSS_SINK else "kafka"
+).lower()
+USE_FLUSS_CAMERAS = FLUSS_SINK and AGENT_CAMERA_SOURCE != "kafka"
 SLA_MS = ossie.freshness_sla_ms()
 RE_EMIT_MS = float(__import__("os").environ.get("RE_EMIT_MS", 1_800_000))
 
@@ -588,22 +595,44 @@ def enrich_actions(env, t_env, actions):
             .process(ReactJoin(), output_type=ACTION_ROW))
 
 
+def _camera_upsert(row) -> bool:
+    kind = row.get_row_kind()
+    return kind in (RowKind.INSERT, RowKind.UPDATE_AFTER)
+
+
+def _camera_obs_row(row) -> Row:
+    return Row(
+        row[0], row[1], row[2], row[3], row[4], row[5], row[6],
+        None if row[7] is None else str(row[7]),
+        None if row[8] is None else str(row[8]),
+    )
+
+
 def build(env: StreamExecutionEnvironment):
     t_env = StreamTableEnvironment.create(env)
     brokers = KAFKA
 
-    t_env.execute_sql(f"""
-        CREATE TABLE observations (
-          camera_id STRING, common_name STRING, lat DOUBLE, lon DOUBLE,
-          available BOOLEAN, `view` STRING,
-          image_url STRING, capture_ts STRING, ingested_at STRING
-        ) WITH (
-          'connector'='kafka', 'topic'='jamcam.observations',
-          'properties.bootstrap.servers'='{brokers}',
-          'properties.group.id'='flink-agent-detector',
-          'scan.startup.mode'='earliest-offset',
-          'format'='json', 'json.ignore-parse-errors'='true'
-        )""")
+    if FLUSS_SINK:
+        t_env.execute_sql("""
+            CREATE CATALOG fluss WITH (
+              'type' = 'fluss',
+              'bootstrap.servers' = 'fluss-coordinator:9123'
+            )""")
+        t_env.execute_sql("CREATE DATABASE IF NOT EXISTS fluss.fluss")
+
+    if not USE_FLUSS_CAMERAS:
+        t_env.execute_sql(f"""
+            CREATE TABLE observations (
+              camera_id STRING, common_name STRING, lat DOUBLE, lon DOUBLE,
+              available BOOLEAN, `view` STRING,
+              image_url STRING, capture_ts STRING, ingested_at STRING
+            ) WITH (
+              'connector'='kafka', 'topic'='jamcam.observations',
+              'properties.bootstrap.servers'='{brokers}',
+              'properties.group.id'='flink-agent-detector',
+              'scan.startup.mode'='earliest-offset',
+              'format'='json', 'json.ignore-parse-errors'='true'
+            )""")
 
     t_env.execute_sql(f"""
         CREATE TABLE context_disruptions (
@@ -753,12 +782,6 @@ def build(env: StreamExecutionEnvironment):
               'format'='json', 'json.ignore-parse-errors'='true'
             )""")
         t_env.execute_sql("""
-            CREATE CATALOG fluss WITH (
-              'type' = 'fluss',
-              'bootstrap.servers' = 'fluss-coordinator:9123'
-            )""")
-        t_env.execute_sql("CREATE DATABASE IF NOT EXISTS fluss.fluss")
-        t_env.execute_sql("""
             CREATE TABLE IF NOT EXISTS fluss.fluss.fluss_agent_action (
               action_id STRING,
               camera_id STRING,
@@ -783,12 +806,26 @@ def build(env: StreamExecutionEnvironment):
               'bucket.num' = '1'
             )""")
 
-    # Pipeline A: observations + broadcast city context -> breach detection
-    # -> correlated pending actions.
-    obs = t_env.sql_query(
-        "SELECT camera_id, common_name, lat, lon, available, `view`, image_url, "
-        "capture_ts, ingested_at FROM observations")
-    obs_stream = t_env.to_append_stream(obs, OBS_ROW)
+    # Pipeline A: camera current state + broadcast city context -> breach
+    # detection -> correlated pending actions. Fluss profile reads the PK
+    # snapshot then the changelog; Kafka-only still replays observations.
+    if USE_FLUSS_CAMERAS:
+        camera_table = t_env.sql_query(
+            "SELECT camera_id, common_name, lat, lon, available, `view`, image_url, "
+            "CAST(capture_ts AS STRING) AS capture_ts, "
+            "CAST(ingested_at AS STRING) AS ingested_at "
+            "FROM fluss.fluss.fluss_camera_state "
+            "/*+ OPTIONS('scan.startup.mode' = 'full') */")
+        obs_stream = (
+            t_env.to_changelog_stream(camera_table)
+            .filter(_camera_upsert)
+            .map(_camera_obs_row, output_type=OBS_ROW)
+        )
+    else:
+        obs = t_env.sql_query(
+            "SELECT camera_id, common_name, lat, lon, available, `view`, image_url, "
+            "capture_ts, ingested_at FROM observations")
+        obs_stream = t_env.to_append_stream(obs, OBS_ROW)
 
     # City context: tag each domain record, union, broadcast to every
     # detector subtask so a camera breach can correlate across domains.

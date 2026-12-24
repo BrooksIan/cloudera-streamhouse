@@ -1,6 +1,6 @@
 # Fluss / Flink performance baseline (phase 6.0)
 
-Measured 23 Dec 2026 on the warm Fluss profile (`FLUSS_SINK=1`, `CAMERA_STATE_SOURCE=fluss`). Later phases cite these numbers. No serving or compute path changed in 6.0. Phase 6.1, 6.2, and 6.3 numbers are at the end of this page.
+Measured 23 Dec 2026 on the warm Fluss profile (`FLUSS_SINK=1`, `CAMERA_STATE_SOURCE=fluss`). Later phases cite these numbers. No serving or compute path changed in 6.0. Phase 6.1, 6.2, 6.3, and 6.4 numbers are at the end of this page.
 
 Stack at measurement: 889 cameras, ~5,500–6,000 live buses, `fluss_agent_action` 233,766 keys, `jamcam.observations` 2.11 million records, `city.bus-gps` 21.2 million records. BFF poll interval is `FLUSS_POLL_MS=10000`.
 
@@ -104,3 +104,18 @@ Measured 24 Dec 2026. Cold start still captures latest changelog offsets, scans 
 The console strip showed 889 cameras, 675 buses, 3 trains, 797 docks, and the replay pending card. Live trains were sparse at 01:48 London time. The TaskManager later OOMKilled (exit 137) at **6.66 GiB**, the same 6 GB cluster limit as earlier phases. `docker start streamhouse-flink-taskmanager-1` restored the TaskManager; the SQL job was submitted again.
 
 `./tools/fluss-baseline.sh` now also times idle changelog polls and records `FLUSS_SERVE`.
+
+## Phase 6.4 — agent reads the camera PK changelog
+
+Measured 24 Dec 2026. In the Fluss profile the detector consumes `fluss_camera_state` with `scan.startup.mode=full`: current PK snapshot, then the changelog. Insert and update-after rows become observation records; freshness stays `ingested_at − capture_ts` against the Ossie SLA. Kafka-only, and `AGENT_CAMERA_SOURCE=kafka`, still read `jamcam.observations` from earliest offset. Flink keeps throttle and HITL state only. Replay still publishes `agent.replay` and does not write `jamcam.observations`. PK snapshot reads need `fluss-fs-s3-1.0.0.jar` on the Flink lib volume.
+
+| Path | Result |
+|---|---|
+| Agent cancel → RUNNING | **43.7 s** (6.0: **89 s**) |
+| Camera PK snapshot, 4 buckets | buckets 0–2 finished **~52 s** after cancel; bucket 3 finished **~87 s** after cancel |
+| Observation replay after restart | **none**. `flink-agent-detector` stayed at offset **2,369,185** with no active members while `jamcam.observations` grew with ingest |
+| 6.0 earliest-offset replay | **~144 records/s**; 2.10 million records ⇒ **about 4 hours** |
+| Stale camera after restart | pending card `act-f726649fc4d9` / `JamCams_00001.06742` at snapshot time |
+| Replay freshness | `replay-2808aa1e1741` on `agent.replay`; live PK `capture_ts` stayed `2026-12-24T14:00:27+00:00`; last observation record was a live JamCam row |
+
+`./tools/e2e-check.sh 1200` printed **E2E PASS in 549s**. Host tests: 126 OK. The TaskManager stayed up (`oom=false`) for the restart sample and the e2e run.
