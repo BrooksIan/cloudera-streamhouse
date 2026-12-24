@@ -24,7 +24,7 @@ docker compose --profile fluss up -d
 open http://localhost:8200
 ```
 
-The board opens in **OPERATOR** mode. Click **PRESENTER** before this architecture walkthrough so **INJECT INCIDENT** and **HITL GATE** are on screen.
+The board opens in **OPERATOR** mode. Click **PRESENTER** before this architecture walkthrough so **INJECT INCIDENT** and **HITL GATE** are on screen. The operator desk uses **CREATE INCIDENT** for the same fire beat.
 
 Record only when all of these are true:
 

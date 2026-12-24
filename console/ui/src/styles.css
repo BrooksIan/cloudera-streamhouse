@@ -279,7 +279,7 @@ body {
 .feed .empty { color: var(--text-dim); padding: 12px; }
 
 /* HITL enforcement switch */
-.hitl-switch { display: flex; align-items: center; gap: 8px; padding: 0 12px 4px; }
+.hitl-switch { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 0 12px 4px; }
 .hitl-toggle {
   font: inherit;
   font-size: 11px;

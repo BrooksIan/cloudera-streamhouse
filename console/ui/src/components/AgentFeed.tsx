@@ -298,6 +298,7 @@ function HitlSwitch({
   if (operatorMode) {
     return (
       <div className="hitl-switch">
+        <InjectButton operatorMode />
         <span className={`hitl-toggle ${enforced ? "enforced" : "auto"}`} role="status">
           {enforced ? "DECISIONS WAIT FOR THE OFFICER" : "WRITES ARE RUNNING WITHOUT APPROVAL"}
         </span>
@@ -335,22 +336,28 @@ function HitlSwitch({
   );
 }
 
-function InjectButton() {
+function InjectButton({ operatorMode = false }: { operatorMode?: boolean }) {
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<string | null>(null);
   const fire = async () => {
     setBusy(true);
     setNote(null);
     const result = await injectIncident();
-    setNote(result.ok ? "incident dispatched" : (result.error ?? "inject failed"));
+    setNote(
+      result.ok
+        ? (operatorMode ? "incident created" : "incident dispatched")
+        : (result.error ?? "incident failed"),
+    );
     setBusy(false);
     if (result.ok) setTimeout(() => setNote(null), 4000);
   };
   return (
     <>
       <button className="hitl-toggle enforced" disabled={busy} onClick={fire}
-        title="Publish a demo incident to emergency.inject: the nearest appliance is assigned and the agent verifies its corridor live">
-        {busy ? "DISPATCHING…" : "INJECT INCIDENT"}
+        title="Create a fire incident: the nearest appliance is assigned and the agent verifies its corridor live">
+        {busy
+          ? (operatorMode ? "CREATING…" : "DISPATCHING…")
+          : (operatorMode ? "CREATE INCIDENT" : "INJECT INCIDENT")}
       </button>
       {note && <span className="evidence">{note}</span>}
     </>

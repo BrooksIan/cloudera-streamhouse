@@ -38,7 +38,9 @@ import type {
   CityWeather,
   FleetStats,
   RailLine,
+  StateDelta,
   StateSnapshot,
+  StateTick,
 } from "@streamhouse/types";
 import { loadOssieSummary } from "./ossie.js";
 import { corridorCases } from "./cases.js";
@@ -95,20 +97,37 @@ const agentActions = new Map<string, AgentAction>();
 const pendingByEntity = new Map<string, string>();
 // Bounded agent-action store: the Flink job's startup replays the whole
 // retained agent.actions history, and an unbounded Map OOMs the BFF. Keep
-// every pending decision plus the newest MAX_AGENT_ACTIONS resolved ones —
+// every live pending decision plus the newest MAX_AGENT_ACTIONS resolved
+// ones. Corridor, dock, route, and arrival rows count toward that cap —
 // the UI only renders the top 30.
 const MAX_AGENT_ACTIONS = Number(process.env.MAX_AGENT_ACTIONS ?? 1000);
-function pruneAgentActions(): void {
-  if (agentActions.size <= MAX_AGENT_ACTIONS) return;
-  const sorted = [...agentActions.values()].sort((a, b) =>
-    a.updated_ts < b.updated_ts ? 1 : -1);
-  for (let i = MAX_AGENT_ACTIONS; i < sorted.length; i += 1) {
-    const candidate = sorted[i];
-    // A still-live pending decision (not superseded, awaiting its executed
-    // record) must survive; superseded history older than the window goes.
-    const isLiveDecision = candidate.status === "PENDING_APPROVAL" && !candidate.superseded_by;
-    if (!isLiveDecision) agentActions.delete(candidate.action_id);
+
+function isLivePending(action: AgentAction): boolean {
+  return action.status === "PENDING_APPROVAL" && !action.superseded_by;
+}
+
+function boundAgentActions(rows: Iterable<AgentAction>): Map<string, AgentAction> {
+  const ranked = [...rows].sort((a, b) => (a.updated_ts < b.updated_ts ? 1 : -1));
+  const kept = new Map<string, AgentAction>();
+  let keptResolved = 0;
+  for (const action of ranked) {
+    if (isLivePending(action)) {
+      kept.set(action.action_id, action);
+      continue;
+    }
+    if (keptResolved < MAX_AGENT_ACTIONS) {
+      kept.set(action.action_id, action);
+      keptResolved += 1;
+    }
   }
+  return kept;
+}
+
+function pruneAgentActions(): void {
+  const kept = boundAgentActions(agentActions.values());
+  if (kept.size === agentActions.size) return;
+  agentActions.clear();
+  for (const [id, action] of kept) agentActions.set(id, action);
 }
 const cityDisruptions = new Map<string, CityDisruption>();
 let cityWeather: CityWeather | null = null;
@@ -222,6 +241,7 @@ async function startConsumer(): Promise<void> {
                     if (now - Date.parse(a.timestamp) > BUS_GPS_TTL_MS) cityAppliances.delete(aid);
                   }
                 }
+                dirty.scan = true;
               }
               return;
             }
@@ -234,6 +254,7 @@ async function startConsumer(): Promise<void> {
                 } else {
                   cityIncidents.set(incident.incident_id, incident);
                 }
+                dirty.scan = true;
               }
               return;
             }
@@ -241,9 +262,13 @@ async function startConsumer(): Promise<void> {
               const train = JSON.parse(message.value.toString()) as CityTrain;
               if (train.train_id) {
                 cityTrains.set(train.train_id, train);
+                markDirty("trains", train.train_id);
                 const now = Date.now();
                 for (const [tid, t] of cityTrains) {
-                  if (now - Date.parse(t.timestamp) > BUS_GPS_TTL_MS) cityTrains.delete(tid);
+                  if (now - Date.parse(t.timestamp) > BUS_GPS_TTL_MS) {
+                    cityTrains.delete(tid);
+                    markDirty("removedTrains", tid);
+                  }
                 }
               }
               return;
@@ -259,22 +284,34 @@ async function startConsumer(): Promise<void> {
             }
             if (topic === CAR_PARKS_TOPIC) {
               const park = JSON.parse(message.value.toString()) as CityCarPark;
-              if (park.car_park_id) cityCarParks.set(park.car_park_id, park);
+              if (park.car_park_id) {
+                cityCarParks.set(park.car_park_id, park);
+                dirty.scan = true;
+              }
               return;
             }
             if (topic === CHARGE_POINTS_TOPIC) {
               const point = JSON.parse(message.value.toString()) as CityChargePoint;
-              if (point.charge_id) cityChargePoints.set(point.charge_id, point);
+              if (point.charge_id) {
+                cityChargePoints.set(point.charge_id, point);
+                dirty.scan = true;
+              }
               return;
             }
             if (topic === ROAD_STATUS_TOPIC) {
               const road = JSON.parse(message.value.toString()) as CityRoadStatus;
-              if (road.road_id) cityRoadStatus.set(road.road_id, road);
+              if (road.road_id) {
+                cityRoadStatus.set(road.road_id, road);
+                dirty.scan = true;
+              }
               return;
             }
             if (topic === AIR_RAW_TOPIC) {
               const air = JSON.parse(message.value.toString()) as CityAir;
-              if (air.location) kafkaAir = air;
+              if (air.location) {
+                kafkaAir = air;
+                dirty.scan = true;
+              }
               return;
             }
             if (topic === LINE_DISRUPTIONS_TOPIC || topic === STATION_DISRUPTIONS_TOPIC) {
@@ -292,6 +329,7 @@ async function startConsumer(): Promise<void> {
               } else {
                 cityStationDisruptions.set(id, notice as CityStationDisruption);
               }
+              dirty.scan = true;
               return;
             }
             if (topic === BUS_GPS_TOPIC) {
@@ -300,10 +338,14 @@ async function startConsumer(): Promise<void> {
               const bus = JSON.parse(message.value.toString()) as CityBus;
               if (bus.vehicle_id) {
                 cityBuses.set(bus.vehicle_id, bus);
+                markDirty("buses", bus.vehicle_id);
                 // TTL prune: drop vehicles the feed stopped reporting.
                 const now = Date.now();
                 for (const [vid, b] of cityBuses) {
-                  if (now - Date.parse(b.timestamp) > BUS_GPS_TTL_MS) cityBuses.delete(vid);
+                  if (now - Date.parse(b.timestamp) > BUS_GPS_TTL_MS) {
+                    cityBuses.delete(vid);
+                    markDirty("removedBuses", vid);
+                  }
                 }
               }
               return;
@@ -324,14 +366,19 @@ async function startConsumer(): Promise<void> {
               const value = JSON.parse(message.value.toString());
               if (topic === DISRUPTIONS_TOPIC) {
                 cityDisruptions.set(id, { ...(value as CityDisruption), disruption_id: id });
+                dirty.scan = true;
               } else if (topic === WEATHER_TOPIC) {
                 cityWeather = { ...(value as CityWeather), location: id };
+                dirty.scan = true;
               } else if (topic === AIR_TOPIC) {
                 cityAir = { ...(value as CityAir), location: id };
+                dirty.scan = true;
               } else if (topic === BIKES_TOPIC) {
                 cityBikes.set(id, { ...(value as CityBikeDock), dock_id: id });
+                markDirty("bikes", id);
               } else {
                 cityTransit.set(id, { ...(value as CityTransitLine), line_id: id });
+                dirty.scan = true;
               }
               return;
             }
@@ -374,6 +421,7 @@ async function startConsumer(): Promise<void> {
                     console.error(`[hitl] auto-approve failed: ${String(error).slice(0, 120)}`));
                 }
                 pruneAgentActions();
+                dirty.agents = true;
               }
               return;
             }
@@ -384,10 +432,14 @@ async function startConsumer(): Promise<void> {
               ? (JSON.parse(message.key.toString()) as { camera_id?: string }).camera_id
               : undefined;
             const state = JSON.parse(message.value.toString()) as CameraState;
-            if (key) cameras.set(key, { ...state, camera_id: key });
+            if (key) {
+              cameras.set(key, { ...state, camera_id: key });
+              markDirty("cameras", key);
+            }
           } catch (error) {
             console.error(`[state] bad record skipped: ${String(error)}`);
           }
+          scheduleLivePush();
         },
       });
       console.log(`[state] consuming ${USE_FLUSS ? "appliance routes + rail geometry" : "camera_state + agent.actions + city domains + live GPS"} from ${BROKERS.join(",")}`);
@@ -512,23 +564,9 @@ function indexPendingActions(rows: AgentAction[]): void {
         console.error(`[hitl] auto-approve failed: ${String(error).slice(0, 120)}`));
     }
   }
+  const kept = boundAgentActions(next.values());
   agentActions.clear();
-  const ranked = [...next.values()].sort((a, b) => (a.updated_ts < b.updated_ts ? 1 : -1));
-  let keptResolved = 0;
-  const alwaysKeep = new Set([
-    "corridor-blocked",
-    "corridor-degraded",
-    "arrival-confirmed",
-    "dock-rebalance",
-    "route-advisory",
-  ]);
-  for (const action of ranked) {
-    const livePending = action.status === "PENDING_APPROVAL" && !action.superseded_by;
-    if (livePending || alwaysKeep.has(action.kind) || keptResolved < MAX_AGENT_ACTIONS) {
-      agentActions.set(action.action_id, action);
-      if (!livePending && !alwaysKeep.has(action.kind)) keptResolved += 1;
-    }
-  }
+  for (const [id, action] of kept) agentActions.set(id, action);
 }
 
 async function refreshScanTables(): Promise<void> {
@@ -548,6 +586,8 @@ async function refreshScanTables(): Promise<void> {
   replaceMap(cityIncidents, incidentRows, (row) => row.incident_id);
   cityWeather = weatherRows[0] ?? null;
   cityAir = airRows[0] ?? null;
+  dirty.scan = true;
+  scheduleLivePush();
 }
 
 async function refreshFromFluss(): Promise<void> {
@@ -578,15 +618,24 @@ async function refreshFromFluss(): Promise<void> {
   cityWeather = weatherRows[0] ?? null;
   cityAir = airRows[0] ?? null;
   indexPendingActions(actionRows);
+  dirty.all = true;
+  dirty.agents = true;
+  scheduleLivePush();
 }
 
 function pruneGpsMaps(): void {
   const now = Date.now();
   for (const [vid, bus] of cityBuses) {
-    if (!gpsFresh(bus.timestamp, now)) cityBuses.delete(vid);
+    if (!gpsFresh(bus.timestamp, now)) {
+      cityBuses.delete(vid);
+      markDirty("removedBuses", vid);
+    }
   }
   for (const [tid, train] of cityTrains) {
-    if (!gpsFresh(train.timestamp, now)) cityTrains.delete(tid);
+    if (!gpsFresh(train.timestamp, now)) {
+      cityTrains.delete(tid);
+      markDirty("removedTrains", tid);
+    }
   }
 }
 
@@ -606,31 +655,49 @@ async function catchUpChangelog(
     }
     if (moved === 0) return;
   }
+  scheduleLivePush();
 }
 
 function applyChangelogRecords(name: ChangelogTable, records: ChangelogRecord[]): void {
   if (records.length === 0) return;
   if (name === "cameras") {
-    for (const record of records) applyKeyChange(cameras, record, (row) => row.camera_id);
+    for (const record of records) {
+      const id = typeof record.row.camera_id === "string" ? record.row.camera_id : undefined;
+      applyKeyChange(cameras, record, (row) => row.camera_id);
+      if (id) markDirty(record.change === "-D" ? "removedCameras" : "cameras", id);
+    }
     return;
   }
   if (name === "docks") {
-    for (const record of records) applyKeyChange(cityBikes, record, (row) => row.dock_id);
+    for (const record of records) {
+      const id = typeof record.row.dock_id === "string" ? record.row.dock_id : undefined;
+      applyKeyChange(cityBikes, record, (row) => row.dock_id);
+      if (id) markDirty(record.change === "-D" ? "removedBikes" : "bikes", id);
+    }
     return;
   }
   if (name === "buses") {
-    for (const record of records) applyKeyChange(cityBuses, record, (row) => row.vehicle_id);
+    for (const record of records) {
+      const id = typeof record.row.vehicle_id === "string" ? record.row.vehicle_id : undefined;
+      applyKeyChange(cityBuses, record, (row) => row.vehicle_id);
+      if (id) markDirty(record.change === "-D" ? "removedBuses" : "buses", id);
+    }
     pruneGpsMaps();
     return;
   }
   if (name === "trains") {
-    for (const record of records) applyKeyChange(cityTrains, record, (row) => row.train_id);
+    for (const record of records) {
+      const id = typeof record.row.train_id === "string" ? record.row.train_id : undefined;
+      applyKeyChange(cityTrains, record, (row) => row.train_id);
+      if (id) markDirty(record.change === "-D" ? "removedTrains" : "trains", id);
+    }
     pruneGpsMaps();
     return;
   }
   const next = new Map(agentActions);
   for (const record of records) applyKeyChange(next, record, (row) => row.action_id);
   indexPendingActions([...next.values()]);
+  dirty.agents = true;
 }
 
 async function startFlussPoll(): Promise<void> {
@@ -650,6 +717,7 @@ async function startFlussPoll(): Promise<void> {
           try {
             await catchUpChangelog(offsets);
             pruneGpsMaps();
+            scheduleLivePush();
           } catch (error) {
             console.error(`[state] Fluss changelog follow failed: ${String(error).slice(0, 160)}`);
           } finally {
@@ -730,6 +798,42 @@ function currentGeneration<T extends { ingested_at: string }>(rows: Map<string, 
   return [...rows.values()].filter((row) => Date.parse(row.ingested_at) >= newest - 5_000);
 }
 
+type DirtyKey =
+  | "cameras" | "bikes" | "buses" | "trains"
+  | "removedCameras" | "removedBikes" | "removedBuses" | "removedTrains";
+
+const dirty = {
+  all: false,
+  scan: false,
+  agents: false,
+  cameras: new Set<string>(),
+  bikes: new Set<string>(),
+  buses: new Set<string>(),
+  trains: new Set<string>(),
+  removedCameras: new Set<string>(),
+  removedBikes: new Set<string>(),
+  removedBuses: new Set<string>(),
+  removedTrains: new Set<string>(),
+};
+
+function markDirty(key: DirtyKey, id: string): void {
+  dirty[key].add(id);
+}
+
+function clearDirty(): void {
+  dirty.all = false;
+  dirty.scan = false;
+  dirty.agents = false;
+  dirty.cameras.clear();
+  dirty.bikes.clear();
+  dirty.buses.clear();
+  dirty.trains.clear();
+  dirty.removedCameras.clear();
+  dirty.removedBikes.clear();
+  dirty.removedBuses.clear();
+  dirty.removedTrains.clear();
+}
+
 function snapshot(): StateSnapshot {
   const now = Date.now();
   const views = [...cameras.values()].map((c) => freshnessView(c, now));
@@ -764,6 +868,147 @@ function snapshot(): StateSnapshot {
     appliances,
     incidents,
   };
+}
+
+const LIVE_PUSH_MS = Number(process.env.LIVE_PUSH_MS ?? 150);
+const sseClients = new Set<Response>();
+let livePushTimer: ReturnType<typeof setTimeout> | null = null;
+
+function scheduleLivePush(): void {
+  if (sseClients.size === 0 || livePushTimer) return;
+  livePushTimer = setTimeout(() => {
+    livePushTimer = null;
+    broadcastLive();
+  }, LIVE_PUSH_MS);
+}
+
+function writeSse(res: Response, event: string, payload: unknown): void {
+  res.write(`event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`);
+}
+
+let lastScanSig = "";
+
+function rememberScan(snap: StateSnapshot): void {
+  lastScanSig = JSON.stringify(scanFields(snap));
+}
+
+function scanFields(snap: StateSnapshot): Pick<
+  StateDelta,
+  | "disruptions" | "weather" | "air" | "transit" | "lineDisruptions"
+  | "stationDisruptions" | "carParks" | "roadStatus" | "cases"
+  | "chargeAlerts" | "chargeTotal" | "chargeAvailable" | "appliances" | "incidents"
+> {
+  return {
+    disruptions: snap.disruptions,
+    weather: snap.weather,
+    air: snap.air,
+    transit: snap.transit,
+    lineDisruptions: snap.lineDisruptions,
+    stationDisruptions: snap.stationDisruptions,
+    carParks: snap.carParks,
+    roadStatus: snap.roadStatus,
+    cases: snap.cases,
+    chargeAlerts: snap.chargeAlerts,
+    chargeTotal: snap.chargeTotal,
+    chargeAvailable: snap.chargeAvailable,
+    appliances: snap.appliances,
+    incidents: snap.incidents,
+  };
+}
+
+function buildDelta(): StateDelta | null {
+  const snap = snapshot();
+  const delta: StateDelta = {
+    serverTime: snap.serverTime,
+    stats: snap.stats,
+    freshnessSlaMs: snap.freshnessSlaMs,
+  };
+  let changed = false;
+  if (dirty.all) {
+    delta.cameras = snap.cameras;
+    delta.bikes = snap.bikes;
+    delta.buses = snap.buses;
+    delta.trains = snap.trains;
+    Object.assign(delta, scanFields(snap));
+    changed = true;
+  } else {
+    if (dirty.cameras.size) {
+      delta.cameras = snap.cameras.filter((row) => dirty.cameras.has(row.camera_id));
+      changed = true;
+    }
+    if (dirty.bikes.size) {
+      delta.bikes = snap.bikes.filter((row) => dirty.bikes.has(row.dock_id));
+      changed = true;
+    }
+    if (dirty.buses.size) {
+      delta.buses = snap.buses.filter((row) => dirty.buses.has(row.vehicle_id));
+      changed = true;
+    }
+    if (dirty.trains.size) {
+      delta.trains = snap.trains.filter((row) => dirty.trains.has(row.train_id));
+      changed = true;
+    }
+    if (dirty.scan) {
+      const fields = scanFields(snap);
+      const sig = JSON.stringify(fields);
+      if (sig !== lastScanSig) {
+        lastScanSig = sig;
+        Object.assign(delta, fields);
+        changed = true;
+      }
+    }
+  }
+  const removed = {
+    cameras: [...dirty.removedCameras],
+    bikes: [...dirty.removedBikes],
+    buses: [...dirty.removedBuses],
+    trains: [...dirty.removedTrains],
+  };
+  if (removed.cameras.length || removed.bikes.length || removed.buses.length || removed.trains.length) {
+    delta.removed = removed;
+    changed = true;
+  }
+  return changed ? delta : null;
+}
+
+function buildTick(): StateTick {
+  const now = Date.now();
+  const views = [...cameras.values()].map((c) => freshnessView(c, now));
+  return {
+    serverTime: new Date(now).toISOString(),
+    stats: computeStats(views, now),
+    cameras: views.map((row) => ({
+      camera_id: row.camera_id,
+      freshness: row.freshness,
+      ageMs: row.ageMs,
+    })),
+  };
+}
+
+function broadcastLive(): void {
+  if (sseClients.size === 0) {
+    clearDirty();
+    return;
+  }
+  const full = dirty.all;
+  const delta = full ? null : buildDelta();
+  const agents = dirty.agents;
+  clearDirty();
+  if (!full && !delta && !agents) return;
+  const snap = full ? snapshot() : null;
+  if (snap) rememberScan(snap);
+  const agentPayload = agents ? agentEventPayload() : null;
+  for (const client of sseClients) {
+    if (snap) writeSse(client, "snapshot", snap);
+    if (delta) writeSse(client, "delta", delta);
+    if (agentPayload) writeSse(client, "agent", agentPayload);
+  }
+}
+
+function broadcastTick(): void {
+  if (sseClients.size === 0) return;
+  const tick = buildTick();
+  for (const client of sseClients) writeSse(client, "tick", tick);
 }
 
 // ---------------------------------------------------------------------------
@@ -1109,13 +1354,12 @@ app.get("/api/events", (req, res) => {
     "Cache-Control": "no-cache",
     Connection: "keep-alive",
   });
-  const send = () => {
-    res.write(`event: snapshot\ndata: ${JSON.stringify(snapshot())}\n\n`);
-    res.write(`event: agent\ndata: ${JSON.stringify(agentEventPayload())}\n\n`);
-  };
-  send();
-  const timer = setInterval(send, 5_000);
-  req.on("close", () => clearInterval(timer));
+  const snap = snapshot();
+  rememberScan(snap);
+  writeSse(res, "snapshot", snap);
+  writeSse(res, "agent", agentEventPayload());
+  sseClients.add(res);
+  req.on("close", () => sseClients.delete(res));
 });
 
 /**
@@ -1189,4 +1433,5 @@ if (USE_FLUSS) {
 startControlProducer().catch((error) => {
   console.error(`[bff] control producer failed: ${String(error)}`);
 });
+setInterval(broadcastTick, 5_000);
 app.listen(PORT, () => console.log(`[bff] listening on :${PORT}`));

@@ -332,6 +332,44 @@ export interface AgentEventsFrame {
   hitlEnforced: boolean;
 }
 
+/** Changed rows after the first full SSE snapshot. */
+export interface StateDelta {
+  serverTime: string;
+  stats: FleetStats;
+  freshnessSlaMs: number;
+  cameras?: CameraView[];
+  bikes?: CityBikeDock[];
+  buses?: CityBus[];
+  trains?: CityTrain[];
+  disruptions?: CityDisruption[];
+  weather?: CityWeather | null;
+  air?: CityAir | null;
+  transit?: CityTransitLine[];
+  lineDisruptions?: CityLineDisruption[];
+  stationDisruptions?: CityStationDisruption[];
+  carParks?: CityCarPark[];
+  roadStatus?: CityRoadStatus[];
+  cases?: CityCorridorCase[];
+  chargeAlerts?: CityChargePoint[];
+  chargeTotal?: number;
+  chargeAvailable?: number;
+  appliances?: CityAppliance[];
+  incidents?: CityIncident[];
+  removed?: {
+    cameras?: string[];
+    bikes?: string[];
+    buses?: string[];
+    trains?: string[];
+  };
+}
+
+/** Freshness heartbeat: ages move even when no entity row changed. */
+export interface StateTick {
+  serverTime: string;
+  stats: FleetStats;
+  cameras: { camera_id: string; freshness: FreshnessState; ageMs: number | null }[];
+}
+
 /** One Iceberg history row as returned by Flink SQL through the BFF. */
 export type HistoryRow = Record<string, string>;
 

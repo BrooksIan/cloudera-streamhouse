@@ -42,6 +42,27 @@ function dockColor(dock: CityBikeDock): string {
   return "#4da3ff";
 }
 
+/** Skip MapLibre setData when the rebuilt GeoJSON is byte-identical. */
+function useSourceData(
+  mapRef: { current: maplibregl.Map | null },
+  sourceId: string,
+  data: unknown,
+  mapEpoch: number,
+): void {
+  const last = useRef("");
+  useEffect(() => {
+    last.current = "";
+  }, [mapEpoch]);
+  useEffect(() => {
+    const source = mapRef.current?.getSource(sourceId);
+    if (!source || !("setData" in source)) return;
+    const sig = JSON.stringify(data);
+    if (sig === last.current) return;
+    last.current = sig;
+    (source as maplibregl.GeoJSONSource).setData(data as never);
+  }, [data, mapEpoch, mapRef, sourceId]);
+}
+
 /** Dock state label for the detail panel. */
 export function dockState(dock: CityBikeDock): string {
   if (!dock.installed) return "UNINSTALLED";
@@ -295,6 +316,7 @@ export function MapPanel({
   const layersRef = useRef(layers);
   layersRef.current = layers;
   const [hover, setHover] = useState<{ x: number; y: number; label: string } | null>(null);
+  const [mapEpoch, setMapEpoch] = useState(0);
 
   useEffect(() => {
     if (!container.current || mapRef.current) return;
@@ -699,6 +721,7 @@ export function MapPanel({
       };
       rafRef.current = requestAnimationFrame(animate);
       applyLayerVisibility(map, layersRef.current);
+      setMapEpoch((epoch) => epoch + 1);
     });
     mapRef.current = map;
     const resize = () => map.resize();
@@ -736,12 +759,7 @@ export function MapPanel({
     [cameras, layers],
   );
 
-  useEffect(() => {
-    const source = mapRef.current?.getSource("cameras");
-    if (source && "setData" in source) {
-      (source as maplibregl.GeoJSONSource).setData(geojson as never);
-    }
-  }, [geojson]);
+  useSourceData(mapRef, "cameras", geojson, mapEpoch);
 
   // Rings over cameras with an open agent action. Recomputed whenever the
   // live feed pushes; setData is a no-op visually when ids are unchanged.
@@ -763,12 +781,7 @@ export function MapPanel({
     [cameras, pendingCameraIds],
   );
 
-  useEffect(() => {
-    const source = mapRef.current?.getSource("pending");
-    if (source && "setData" in source) {
-      (source as maplibregl.GeoJSONSource).setData(pendingGeojson as never);
-    }
-  }, [pendingGeojson]);
+  useSourceData(mapRef, "pending", pendingGeojson, mapEpoch);
 
   const disruptionGeojson = useMemo(
     () => ({
@@ -788,12 +801,7 @@ export function MapPanel({
     [disruptions],
   );
 
-  useEffect(() => {
-    const source = mapRef.current?.getSource("disruptions");
-    if (source && "setData" in source) {
-      (source as maplibregl.GeoJSONSource).setData(disruptionGeojson as never);
-    }
-  }, [disruptionGeojson]);
+  useSourceData(mapRef, "disruptions", disruptionGeojson, mapEpoch);
 
   const bikeGeojson = useMemo(
     () => ({
@@ -812,12 +820,7 @@ export function MapPanel({
     [bikes],
   );
 
-  useEffect(() => {
-    const source = mapRef.current?.getSource("bike-docks");
-    if (source && "setData" in source) {
-      (source as maplibregl.GeoJSONSource).setData(bikeGeojson as never);
-    }
-  }, [bikeGeojson]);
+  useSourceData(mapRef, "bike-docks", bikeGeojson, mapEpoch);
 
   const bikePointGeojson = useMemo(
     () => ({
@@ -833,12 +836,7 @@ export function MapPanel({
     [bikes],
   );
 
-  useEffect(() => {
-    const source = mapRef.current?.getSource("bike-dock-points");
-    if (source && "setData" in source) {
-      (source as maplibregl.GeoJSONSource).setData(bikePointGeojson as never);
-    }
-  }, [bikePointGeojson]);
+  useSourceData(mapRef, "bike-dock-points", bikePointGeojson, mapEpoch);
 
   const roadStatusGeojson = useMemo(
     () => ({
@@ -859,12 +857,7 @@ export function MapPanel({
     [roadStatus],
   );
 
-  useEffect(() => {
-    const source = mapRef.current?.getSource("road-status");
-    if (source && "setData" in source) {
-      (source as maplibregl.GeoJSONSource).setData(roadStatusGeojson as never);
-    }
-  }, [roadStatusGeojson]);
+  useSourceData(mapRef, "road-status", roadStatusGeojson, mapEpoch);
 
   const carParkGeojson = useMemo(
     () => ({
@@ -887,12 +880,7 @@ export function MapPanel({
     [carParks],
   );
 
-  useEffect(() => {
-    const source = mapRef.current?.getSource("car-parks");
-    if (source && "setData" in source) {
-      (source as maplibregl.GeoJSONSource).setData(carParkGeojson as never);
-    }
-  }, [carParkGeojson]);
+  useSourceData(mapRef, "car-parks", carParkGeojson, mapEpoch);
 
   const chargeGeojson = useMemo(
     () => ({
@@ -910,12 +898,7 @@ export function MapPanel({
     [chargeAlerts],
   );
 
-  useEffect(() => {
-    const source = mapRef.current?.getSource("charge-faults");
-    if (source && "setData" in source) {
-      (source as maplibregl.GeoJSONSource).setData(chargeGeojson as never);
-    }
-  }, [chargeGeojson]);
+  useSourceData(mapRef, "charge-faults", chargeGeojson, mapEpoch);
 
   const busGeojson = useMemo(
     () => ({
@@ -929,12 +912,7 @@ export function MapPanel({
     [buses],
   );
 
-  useEffect(() => {
-    const source = mapRef.current?.getSource("bus-gps");
-    if (source && "setData" in source) {
-      (source as maplibregl.GeoJSONSource).setData(busGeojson as never);
-    }
-  }, [busGeojson]);
+  useSourceData(mapRef, "bus-gps", busGeojson, mapEpoch);
 
   const busRouteGeojson = useMemo(
     () => ({
@@ -950,11 +928,11 @@ export function MapPanel({
     [busRoute],
   );
 
+  useSourceData(mapRef, "bus-route", busRouteGeojson, mapEpoch);
+
   useEffect(() => {
     const map = mapRef.current;
-    const source = map?.getSource("bus-route");
-    if (!map || !source || !("setData" in source)) return;
-    (source as maplibregl.GeoJSONSource).setData(busRouteGeojson as never);
+    if (!map) return;
     if (!busRoute || busRoute.paths.length === 0) return;
     const bounds = new maplibregl.LngLatBounds();
     for (const path of busRoute.paths) {
@@ -965,7 +943,7 @@ export function MapPanel({
     if (!bounds.isEmpty()) {
       map.fitBounds(bounds, { padding: 48, maxZoom: 13, duration: 600 });
     }
-  }, [busRoute, busRouteGeojson]);
+  }, [busRoute, mapEpoch]);
 
   const responseGeojson = useMemo(
     () => ({
@@ -981,12 +959,7 @@ export function MapPanel({
     [responseRoute],
   );
 
-  useEffect(() => {
-    const map = mapRef.current;
-    const source = map?.getSource("response-route");
-    if (!map || !source || !("setData" in source)) return;
-    (source as maplibregl.GeoJSONSource).setData(responseGeojson as never);
-  }, [responseGeojson]);
+  useSourceData(mapRef, "response-route", responseGeojson, mapEpoch);
 
   useEffect(() => {
     const map = mapRef.current;
@@ -1022,12 +995,7 @@ export function MapPanel({
     [railLines],
   );
 
-  useEffect(() => {
-    const source = mapRef.current?.getSource("rail-lines");
-    if (source && "setData" in source) {
-      (source as maplibregl.GeoJSONSource).setData(railGeojson as never);
-    }
-  }, [railGeojson]);
+  useSourceData(mapRef, "rail-lines", railGeojson, mapEpoch);
 
   const trainGeojson = useMemo(
     () => ({
@@ -1045,12 +1013,7 @@ export function MapPanel({
     [trains, railLines],
   );
 
-  useEffect(() => {
-    const source = mapRef.current?.getSource("train-gps");
-    if (source && "setData" in source) {
-      (source as maplibregl.GeoJSONSource).setData(trainGeojson as never);
-    }
-  }, [trainGeojson]);
+  useSourceData(mapRef, "train-gps", trainGeojson, mapEpoch);
 
   const applianceGeojson = useMemo(
     () => ({
@@ -1069,12 +1032,7 @@ export function MapPanel({
     [appliances],
   );
 
-  useEffect(() => {
-    const source = mapRef.current?.getSource("fleet-gps");
-    if (source && "setData" in source) {
-      (source as maplibregl.GeoJSONSource).setData(applianceGeojson as never);
-    }
-  }, [applianceGeojson]);
+  useSourceData(mapRef, "fleet-gps", applianceGeojson, mapEpoch);
 
   const incidentGeojson = useMemo(
     () => ({
@@ -1090,12 +1048,7 @@ export function MapPanel({
     [incidents],
   );
 
-  useEffect(() => {
-    const source = mapRef.current?.getSource("incidents");
-    if (source && "setData" in source) {
-      (source as maplibregl.GeoJSONSource).setData(incidentGeojson as never);
-    }
-  }, [incidentGeojson]);
+  useSourceData(mapRef, "incidents", incidentGeojson, mapEpoch);
 
   // White ring around the dock selected in the detail panel; fly to it once.
   const focusDockSigRef = useRef("");
