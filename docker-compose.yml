@@ -139,6 +139,7 @@ services:
       FLUSS_DATABASE: "${FLUSS_DATABASE:-fluss}"
       AGENT_CAMERA_SOURCE: "${AGENT_CAMERA_SOURCE:-}"
       AGENT_CONTEXT: "${AGENT_CONTEXT:-}"
+      FLUSS_PARTIAL: "${FLUSS_PARTIAL:-}"
       AGENT_RUNTIME: "${AGENT_RUNTIME:-agents}"
       REACT_STUB_URL: "${REACT_STUB_URL:-http://react-stub:8090/v1}"
       MCP_URL: "${MCP_URL:-http://mcp:8092/mcp/read}"
@@ -175,6 +176,7 @@ services:
       FLINK_PROPERTIES: "rest.address: flink-jobmanager\nrest.port: 8081"
       # Set FLUSS_SINK=1 with --profile fluss to upsert Fluss PK current state.
       FLUSS_SINK: "${FLUSS_SINK:-}"
+      FLUSS_PARTIAL: "${FLUSS_PARTIAL:-}"
 
   # Keyless ReAct planner: OpenAI-compatible stub that always issues Fluss
   # lookup tool calls, then drafts a recommendation. Used when MISTRAL_API_KEY
@@ -239,6 +241,7 @@ services:
       FLUSS_DATABASE: "${FLUSS_DATABASE:-fluss}"
       AGENT_CAMERA_SOURCE: "${AGENT_CAMERA_SOURCE:-}"
       AGENT_CONTEXT: "${AGENT_CONTEXT:-}"
+      FLUSS_PARTIAL: "${FLUSS_PARTIAL:-}"
       AGENT_RUNTIME: "${AGENT_RUNTIME:-agents}"
       MISTRAL_API_KEY: "${MISTRAL_API_KEY:-}"
       MISTRAL_BASE_URL: "${MISTRAL_BASE_URL:-}"

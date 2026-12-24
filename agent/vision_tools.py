@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime, timezone
 
+import fluss_tools
+import partial_update
 import vision
 
 
@@ -73,4 +76,18 @@ def lookup_vision(camera_id: str = "", appliance_id: str = "") -> str:
         f"elapsed_ms={result.get('elapsed_ms')}",
         flush=True,
     )
+    _stamp_vision(chosen, appliance_id, result)
     return json.dumps(result, default=str)
+
+
+def _stamp_vision(camera_id: str, appliance_id: str, result: dict) -> None:
+    """Partial-update the still label. Identity and capture stay untouched."""
+    stamped_at = datetime.now(timezone.utc).isoformat(timespec="milliseconds")
+    camera_row = partial_update.camera_vision_fields(camera_id, result, stamped_at)
+    if camera_row:
+        fluss_tools.partial_upsert(
+            "cameras", partial_update.CAMERA_VISION_COLUMNS, camera_row)
+    corridor_row = partial_update.corridor_vision_fields(appliance_id, result, stamped_at)
+    if corridor_row:
+        fluss_tools.partial_upsert(
+            "corridors", partial_update.CORRIDOR_VISION_COLUMNS, corridor_row)

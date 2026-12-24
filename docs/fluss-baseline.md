@@ -1,6 +1,6 @@
 # Fluss / Flink performance baseline (phase 6.0)
 
-Measured 23 Dec 2026 on the warm Fluss profile (`FLUSS_SINK=1`, `CAMERA_STATE_SOURCE=fluss`). Later phases cite these numbers. No serving or compute path changed in 6.0. Phase 6.1 through 6.6 numbers are at the end of this page.
+Measured 23 Dec 2026 on the warm Fluss profile (`FLUSS_SINK=1`, `CAMERA_STATE_SOURCE=fluss`). Later phases cite these numbers. No serving or compute path changed in 6.0. Phase 6.1 through 6.7 numbers are at the end of this page.
 
 Stack at measurement: 889 cameras, ~5,500–6,000 live buses, `fluss_agent_action` 233,766 keys, `jamcam.observations` 2.11 million records, `city.bus-gps` 21.2 million records. BFF poll interval is `FLUSS_POLL_MS=10000`.
 
@@ -154,3 +154,23 @@ Measured 24 Dec 2026. In the Fluss profile the camera, dock, and corridor detect
 | `jamcam.observations` consumer | `flink-agent-detector` stayed idle; offset **2,369,185** |
 
 The first e2e attempt hit the same TaskManager **OOMKilled (exit 137)** cluster limit as earlier phases. After `docker start streamhouse-flink-taskmanager-1`, a second run raised a corridor card after the appliance had already left `en-route`, so the approved reroute was skipped. The corridor detector then PK-looked up the GPS `incident_id` instead of scanning every incident. `./tools/e2e-check.sh 1200` printed **E2E PASS in 467s**. Host tests: 128 OK.
+
+## Phase 6.7 — split Fluss writers by column
+
+Measured 24 Dec 2026. Camera and corridor PK tables gained nullable stamp columns. Current-state SQL upserts camera identity and capture only. The agent upserts last ticket and correlation. Vision upserts the still label. Fluss LastRow merge keeps unspecified columns. Changelog still emits the full merged row, so lookup and the BFF keep replacing the served camera. `CaptureChangeFilter` drops changelog rows whose capture signature is unchanged, so ticket and vision stamps do not re-fire detectors. `FLUSS_PARTIAL=0` restores `job-fluss-full.sql`, which writes the whole camera row and clears the stamps. Kafka-only `job.sql` is unchanged, including `scan.startup.mode=earliest-offset`.
+
+| Path | Result |
+|---|---|
+| SQL camera insert | identity and capture columns only; camera writer running on `680f596a` |
+| Live camera schema | **19** columns after `ALTER TABLE ... ADD` |
+| Ticket stamp | `JamCams_00001.01429` kept `Grt Cambridge Rd/Bullsmore Ln` / lat **51.6799** with `act-3ac1b0fa484d` |
+| Vision stamp | same camera kept identity, capture, and ticket after `vision_label=queued`; later SQL ingest moved `ingested_at` to **15:56:49** and left the stamps in place |
+| Corridor verdict | `E422` wrote `corridor-blocked` with `disruption_id=TIMS-LIVE-58-REJECT3`; vision then stamped `JamCams_00001.01401` without clearing verdict or disruption |
+| Live stamp counts after e2e | **615** cameras with `last_action_id`, **189** with correlation, **4** with `vision_label` |
+| Agent camera ticket sink | partial `INSERT` into `fluss_camera_state` (`fluss_camera_state` writer on job `5c5c97e0`) |
+| SQL checkpoint after catch-up | **860,944 bytes**, **110 ms** |
+| Agent checkpoint after restore and e2e | **51.1 MB**, **24 s** |
+| HITL | approve of `cor-965edb93fbe4` reached `EXECUTED` and changed the drawn route; `hitlEnforced` stayed true |
+| Console | BFF 889 cameras, `cameraStateSource=fluss`, changelog follow |
+
+The first e2e attempt hit the same TaskManager **OOMKilled (exit 137)** cluster limit as earlier phases, during BFF recreate plus Iceberg history lookups. After `docker start streamhouse-flink-taskmanager-1`, the delayed corridor card arrived after the appliance had already left `en-route`, so the approved reroute was skipped. `./tools/e2e-check.sh 1200` then printed **E2E PASS in 638s**. Host tests: 130 OK.

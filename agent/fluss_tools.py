@@ -5,7 +5,8 @@ FLUSS_LOOKUP_MODE=sidecar keeps the HTTP hop to the lookup sidecar.
 Unset uses native when FLUSS_SINK=1 and the Fluss client is installed;
 otherwise sidecar. Host tests stay on sidecar. Each call is a real PK
 lookup, not a scan of the broadcast cache. Detector correlation scans
-the same tables at event time when AGENT_CONTEXT is lookup.
+the same tables at event time when AGENT_CONTEXT is lookup. Partial
+upserts write only the columns a caller owns.
 """
 
 from __future__ import annotations
@@ -34,6 +35,7 @@ TABLES: dict[str, tuple[str, str]] = {
     "transit": ("fluss_transit_state", "line_id"),
     "appliances": ("fluss_appliance_state", "appliance_id"),
     "incidents": ("fluss_incident_state", "incident_id"),
+    "corridors": ("fluss_corridor_state", "appliance_id"),
 }
 
 _BOOL_FIELDS = (
@@ -50,11 +52,21 @@ _native_lock: asyncio.Lock | None = None
 _conn: Any = None
 _lookupers: dict[str, Any] = {}
 _tables: dict[str, Any] = {}
+_writers: dict[tuple[str, tuple[str, ...]], Any] = {}
 _scan_cache: dict[str, tuple[float, list[dict[str, Any]]]] = {}
 
 
 def lookup_base() -> str:
     return (os.environ.get("FLUSS_LOOKUP_URL") or DEFAULT_LOOKUP).rstrip("/")
+
+
+def partial_enabled() -> bool:
+    requested = (os.environ.get("FLUSS_PARTIAL") or "").strip().lower()
+    if requested in ("0", "false", "off"):
+        return False
+    if requested in ("1", "true", "on"):
+        return True
+    return os.environ.get("FLUSS_SINK") == "1"
 
 
 def lookup_mode() -> str:
@@ -139,6 +151,7 @@ async def _reset_native() -> None:
     global _conn, _native_lock
     _lookupers.clear()
     _tables.clear()
+    _writers.clear()
     conn = _conn
     _conn = None
     if conn is None:
@@ -245,6 +258,32 @@ def _sidecar_scan(name: str, timeout_s: float = 8.0) -> list[dict[str, Any]]:
         return []
     rows = payload.get("rows") or []
     return [row for row in rows if isinstance(row, dict)]
+
+
+async def _partial_upsert(name: str, columns: tuple[str, ...], row: dict[str, Any]) -> None:
+    table = await _ensure_table(name)
+    key = (name, columns)
+    writer = _writers.get(key)
+    if writer is None:
+        writer = table.new_upsert().partial_update_by_name(list(columns)).create_writer()
+        _writers[key] = writer
+    writer.upsert({column: row.get(column) for column in columns})
+    writer.flush()
+
+
+def partial_upsert(name: str, columns: tuple[str, ...], row: dict[str, Any]) -> bool:
+    """Write only `columns` on one PK row. Failures stay local to the stamp."""
+    if not partial_enabled() or lookup_mode() != "native":
+        return False
+    try:
+        _run_native(_partial_upsert(name, columns, row), 8.0)
+        return True
+    except Exception:
+        try:
+            _run_native(_reset_native(), 8.0)
+        except Exception:
+            pass
+        return False
 
 
 def scan_table(name: str) -> list[dict[str, Any]]:

@@ -10,6 +10,8 @@ second pipeline in the same job — the Ratatoskr recommend → approve → act
 phasing, with an audit event per decision. In the Fluss profile, camera,
 dock, and corridor correlation looks up city context from Fluss at event
 time; AGENT_CONTEXT=broadcast restores the Kafka broadcast cache.
+When FLUSS_PARTIAL is on, camera ticket columns and corridor verdict
+columns are partial upserts; vision stamps the still label from Python.
 
 I/O is Table API (SQL DDL over the Kafka connector already on the cluster);
 logic is framework-free code in detector.py / executor.py / mistral.py.
@@ -25,6 +27,8 @@ import os
 import time
 import uuid
 from datetime import datetime, timezone
+
+import partial_update
 
 from pyflink.common import Row, RowKind, Types
 from pyflink.datastream import StreamExecutionEnvironment
@@ -71,6 +75,9 @@ AGENT_CONTEXT = os.environ.get(
     "AGENT_CONTEXT", "lookup" if FLUSS_SINK else "broadcast"
 ).lower()
 USE_LOOKUP_CONTEXT = FLUSS_SINK and AGENT_CONTEXT != "broadcast"
+FLUSS_PARTIAL = os.environ.get(
+    "FLUSS_PARTIAL", "1" if FLUSS_SINK else "0"
+).strip().lower() not in ("0", "false", "off")
 SLA_MS = ossie.freshness_sla_ms()
 RE_EMIT_MS = float(__import__("os").environ.get("RE_EMIT_MS", 1_800_000))
 
@@ -78,6 +85,15 @@ ACTION_ROW = Types.ROW_NAMED(
     ["action_id", "camera_id", "common_name", "kind", "evidence",
      "recommendation", "status", "updated_ts"],
     [Types.STRING()] * 8,
+)
+TICKET_ROW = Types.ROW_NAMED(
+    ["camera_id", "last_action_id", "last_kind", "last_status",
+     "last_ticket_ts", "correlation"],
+    [Types.STRING()] * 6,
+)
+CORRIDOR_ROW = Types.ROW_NAMED(
+    ["appliance_id", "verdict", "evidence", "updated_ts", "disruption_id"],
+    [Types.STRING()] * 5,
 )
 OBS_ROW = Types.ROW_NAMED(
     ["camera_id", "common_name", "lat", "lon", "available", "view", "image_url",
@@ -839,6 +855,49 @@ def _camera_obs_row(row) -> Row:
     )
 
 
+class CaptureChangeFilter(KeyedProcessFunction):
+    """Drop camera changelog rows that only stamp ticket or vision columns."""
+
+    def open(self, ctx):
+        self.state = ctx.get_state(ValueStateDescriptor("capture_sig", Types.STRING()))
+
+    def process_element(self, value, ctx):
+        sig = "|".join("" if value[i] is None else str(value[i]) for i in (4, 5, 6, 7, 8))
+        if self.state.value() == sig:
+            return
+        self.state.update(sig)
+        yield value
+
+
+def _camera_ticket_row(action_row):
+    fields = partial_update.camera_ticket_fields({
+        "action_id": action_row[0],
+        "camera_id": action_row[1],
+        "kind": action_row[3],
+        "evidence": action_row[4],
+        "status": action_row[6],
+        "updated_ts": action_row[7],
+    })
+    if not fields:
+        return Row("", "", "", "", "", "")
+    return Row(
+        fields["camera_id"], fields["last_action_id"], fields["last_kind"],
+        fields["last_status"], fields["last_ticket_ts"], fields["correlation"],
+    )
+
+
+def _corridor_verdict_row(action_row):
+    evidence = action_row[4]
+    disruption_id = None
+    try:
+        payload = json.loads(evidence) if isinstance(evidence, str) else evidence
+        if isinstance(payload, dict):
+            disruption_id = payload.get("disruption_id")
+    except ValueError:
+        disruption_id = None
+    return Row(action_row[1], action_row[3], evidence, action_row[7], disruption_id)
+
+
 def build(env: StreamExecutionEnvironment):
     t_env = StreamTableEnvironment.create(env)
     brokers = KAFKA
@@ -1032,6 +1091,11 @@ def build(env: StreamExecutionEnvironment):
               verdict STRING,
               evidence STRING,
               updated_ts STRING,
+              disruption_id STRING,
+              vision_label STRING,
+              vision_caption STRING,
+              vision_camera_id STRING,
+              vision_ts STRING,
               PRIMARY KEY (appliance_id) NOT ENFORCED
             ) WITH (
               'bucket.num' = '1'
@@ -1051,6 +1115,8 @@ def build(env: StreamExecutionEnvironment):
             t_env.to_changelog_stream(camera_table)
             .filter(_camera_upsert)
             .map(_camera_obs_row, output_type=OBS_ROW)
+            .key_by(lambda r: r[0])
+            .process(CaptureChangeFilter(), output_type=OBS_ROW)
         )
     else:
         obs = t_env.sql_query(
@@ -1168,6 +1234,7 @@ def build(env: StreamExecutionEnvironment):
                 ACTION_ROW)
         )
 
+    published = None
     if react_enrich.agents_enabled():
         gated = (actions
                  .union(docks_stream)
@@ -1183,13 +1250,11 @@ def build(env: StreamExecutionEnvironment):
         transit_table = None
         fleet_table = t_env.from_data_stream(fleet_stream)
     else:
-        actions_table = t_env.from_data_stream(actions)
+        published = actions if replay_stream is None else actions.union(replay_stream)
+        actions_table = t_env.from_data_stream(published)
         docks_table = t_env.from_data_stream(docks_stream)
         transit_table = t_env.from_data_stream(transit_stream)
         fleet_table = t_env.from_data_stream(fleet_stream)
-        if replay_stream is not None:
-            actions_table = t_env.from_data_stream(
-                actions.union(replay_stream))
 
     # Pipeline B: control decisions -> executed/rejected records + audit
     control = t_env.sql_query(
@@ -1234,14 +1299,39 @@ def build(env: StreamExecutionEnvironment):
             statement.add_insert("fluss.fluss.fluss_agent_action", fleet_table)
         statement.add_insert("fluss.fluss.fluss_agent_action", decided_table)
         t_env.create_temporary_view("fleet_actions", fleet_table)
-        statement.add_insert(
-            "fluss.fluss.fluss_corridor_state",
-            t_env.sql_query(
-                "SELECT camera_id AS appliance_id, kind AS verdict, "
-                "evidence, updated_ts FROM fleet_actions "
-                "WHERE kind IN ('corridor-blocked', 'corridor-degraded', 'arrival-confirmed')"
-            ),
-        )
+        if FLUSS_PARTIAL:
+            ticket_source = published.union(actions_out) if published is not None else actions_out
+            ticket_rows = (ticket_source
+                           .map(_camera_ticket_row, output_type=TICKET_ROW)
+                           .filter(lambda row: bool(row[0])))
+            t_env.create_temporary_view(
+                "camera_tickets", t_env.from_data_stream(ticket_rows))
+            statement.add_insert_sql(
+                "INSERT INTO fluss.fluss.fluss_camera_state ("
+                "camera_id, last_action_id, last_kind, last_status, "
+                "last_ticket_ts, correlation) "
+                "SELECT camera_id, last_action_id, last_kind, last_status, "
+                "last_ticket_ts, correlation FROM camera_tickets")
+            corridor_rows = (fleet_stream
+                             .filter(lambda row: row[3] in (
+                                 "corridor-blocked", "corridor-degraded", "arrival-confirmed"))
+                             .map(_corridor_verdict_row, output_type=CORRIDOR_ROW))
+            t_env.create_temporary_view(
+                "corridor_verdicts", t_env.from_data_stream(corridor_rows))
+            statement.add_insert_sql(
+                "INSERT INTO fluss.fluss.fluss_corridor_state ("
+                "appliance_id, verdict, evidence, updated_ts, disruption_id) "
+                "SELECT appliance_id, verdict, evidence, updated_ts, disruption_id "
+                "FROM corridor_verdicts")
+        else:
+            statement.add_insert(
+                "fluss.fluss.fluss_corridor_state",
+                t_env.sql_query(
+                    "SELECT camera_id AS appliance_id, kind AS verdict, "
+                    "evidence, updated_ts FROM fleet_actions "
+                    "WHERE kind IN ('corridor-blocked', 'corridor-degraded', 'arrival-confirmed')"
+                ),
+            )
     statement.execute()
 
 

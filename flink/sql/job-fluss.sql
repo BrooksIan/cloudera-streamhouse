@@ -1,8 +1,10 @@
--- Streamhouse Phase 6.5: Fluss PK current state only.
+-- Streamhouse Phase 6.7: Fluss PK current state with partial camera updates.
 --
 -- Compacted Kafka *_state topics stay on the Kafka-only job.sql path
--- (CAMERA_STATE_SOURCE=kafka). This job upserts Fluss PK tables from the
--- raw Kafka feeds. Restore job-fluss-dual.sql to dual-write again.
+-- (CAMERA_STATE_SOURCE=kafka). This job upserts identity and capture columns
+-- only. The agent owns last ticket and correlation; vision owns the still
+-- label. Restore job-fluss-full.sql with FLUSS_PARTIAL=0 for full-row
+-- upserts. Restore job-fluss-dual.sql to dual-write again.
 -- SQL client jobs do not inherit the JobManager checkpoint interval.
 SET 'execution.checkpointing.interval' = '10s';
 SET 'execution.checkpointing.mode' = 'EXACTLY_ONCE';
@@ -25,6 +27,15 @@ CREATE TABLE IF NOT EXISTS fluss.fluss.fluss_camera_state (
   video_url STRING,
   capture_ts TIMESTAMP_LTZ(3),
   ingested_at TIMESTAMP_LTZ(3),
+  last_action_id STRING,
+  last_kind STRING,
+  last_status STRING,
+  last_ticket_ts STRING,
+  correlation STRING,
+  vision_label STRING,
+  vision_caption STRING,
+  vision_camera_id STRING,
+  vision_ts STRING,
   PRIMARY KEY (camera_id) NOT ENFORCED
 ) WITH (
   'bucket.num' = '4'
@@ -390,7 +401,9 @@ CREATE TABLE incident_source (
 -- Current-state sinks: all Fluss PK upserts run as ONE statement-set job;
 BEGIN STATEMENT SET;
 
-INSERT INTO fluss.fluss.fluss_camera_state
+INSERT INTO fluss.fluss.fluss_camera_state (
+  camera_id, common_name, lat, lon, available, `view`, image_url, video_url, capture_ts, ingested_at
+)
 SELECT camera_id, common_name, lat, lon, available, `view`, image_url, video_url, capture_ts, ingested_at
 FROM (
   SELECT *,

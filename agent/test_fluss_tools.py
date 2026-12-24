@@ -10,6 +10,7 @@ import fluss_tools
 import history_tools
 import mcp_tools
 import openai_stub
+import partial_update
 import react_enrich
 
 
@@ -52,8 +53,16 @@ class LookupModeTest(unittest.TestCase):
             self.assertEqual(fluss_tools.lookup_mode(), "sidecar")
 
     def test_fluss_sink_without_client_stays_sidecar(self):
+        real_import = __import__
+
+        def guarded(name, globals=None, locals=None, fromlist=(), level=0):
+            if name == "fluss" or name.startswith("fluss."):
+                raise ImportError("host tests have no Fluss client")
+            return real_import(name, globals, locals, fromlist, level)
+
         with mock.patch.dict(os.environ, {"FLUSS_LOOKUP_MODE": "", "FLUSS_SINK": "1"}, clear=False):
-            self.assertEqual(fluss_tools.lookup_mode(), "sidecar")
+            with mock.patch("builtins.__import__", side_effect=guarded):
+                self.assertEqual(fluss_tools.lookup_mode(), "sidecar")
 
     def test_sidecar_rollback_uses_http(self):
         payload = {"camera_id": "JamCams_1", "available": True}
@@ -133,6 +142,34 @@ class LookupModeTest(unittest.TestCase):
         self.assertEqual(city["incidents"]["A222"]["incident_id"], "INC-1")
         self.assertNotIn("B332", city["incidents"])
         self.assertEqual(city["weather"]["location"], "london")
+
+    def test_camera_ticket_fields_keep_jamcam_identity(self):
+        fields = partial_update.camera_ticket_fields({
+            "action_id": "act-1",
+            "camera_id": "JamCams_1",
+            "kind": "infrastructure-fault",
+            "status": "PENDING_APPROVAL",
+            "updated_ts": "2026-12-24T15:00:00.000+00:00",
+            "evidence": {"correlation": {"disruptions": [{"disruption_id": "TIMS-1", "distance_m": 98}]}},
+        })
+        self.assertEqual(fields["camera_id"], "JamCams_1")
+        self.assertEqual(fields["last_action_id"], "act-1")
+        self.assertIn("TIMS-1", fields["correlation"])
+        self.assertIsNone(partial_update.camera_ticket_fields({
+            "action_id": "dock-1",
+            "camera_id": "BikePoints_1",
+            "kind": "dock-rebalance",
+        }))
+
+    def test_vision_fields_do_not_carry_camera_identity(self):
+        fields = partial_update.camera_vision_fields(
+            "JamCams_1",
+            {"label": "queued", "caption": "still", "camera_id": "JamCams_1"},
+            "2026-12-24T15:00:00.000+00:00",
+        )
+        self.assertEqual(set(fields), set(partial_update.CAMERA_VISION_COLUMNS))
+        self.assertNotIn("common_name", fields)
+        self.assertNotIn("lat", fields)
 
     def test_row_json_matches_sidecar_shape(self):
         from datetime import datetime, timezone

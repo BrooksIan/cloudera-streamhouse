@@ -20,6 +20,9 @@ FLUSS_SINK="${FLUSS_SINK:-}"
 SQL_FILE=/sql/job.sql
 if [ "$FLUSS_SINK" = "1" ]; then
   SQL_FILE=/sql/job-fluss.sql
+  if [ "${FLUSS_PARTIAL:-1}" = "0" ]; then
+    SQL_FILE=/sql/job-fluss-full.sql
+  fi
   echo "waiting for Fluss coordinator..."
   for _ in $(seq 1 60); do
     if bash -c 'echo >/dev/tcp/fluss-coordinator/9123' 2>/dev/null; then
@@ -27,6 +30,36 @@ if [ "$FLUSS_SINK" = "1" ]; then
       break
     fi
     sleep 2
+  done
+  echo "ensuring 6.7 partial-update columns..."
+  for stmt in \
+    "ALTER TABLE fluss.fluss.fluss_camera_state ADD last_action_id STRING" \
+    "ALTER TABLE fluss.fluss.fluss_camera_state ADD last_kind STRING" \
+    "ALTER TABLE fluss.fluss.fluss_camera_state ADD last_status STRING" \
+    "ALTER TABLE fluss.fluss.fluss_camera_state ADD last_ticket_ts STRING" \
+    "ALTER TABLE fluss.fluss.fluss_camera_state ADD correlation STRING" \
+    "ALTER TABLE fluss.fluss.fluss_camera_state ADD vision_label STRING" \
+    "ALTER TABLE fluss.fluss.fluss_camera_state ADD vision_caption STRING" \
+    "ALTER TABLE fluss.fluss.fluss_camera_state ADD vision_camera_id STRING" \
+    "ALTER TABLE fluss.fluss.fluss_camera_state ADD vision_ts STRING" \
+    "ALTER TABLE fluss.fluss.fluss_corridor_state ADD disruption_id STRING" \
+    "ALTER TABLE fluss.fluss.fluss_corridor_state ADD vision_label STRING" \
+    "ALTER TABLE fluss.fluss.fluss_corridor_state ADD vision_caption STRING" \
+    "ALTER TABLE fluss.fluss.fluss_corridor_state ADD vision_camera_id STRING" \
+    "ALTER TABLE fluss.fluss.fluss_corridor_state ADD vision_ts STRING"
+  do
+    printf '%s\n' \
+      "CREATE CATALOG fluss WITH ('type' = 'fluss', 'bootstrap.servers' = 'fluss-coordinator:9123');" \
+      "$stmt;" >/tmp/fluss-alter-one.sql
+    /opt/flink/bin/sql-client.sh -f /tmp/fluss-alter-one.sql >/tmp/fluss-alter-one.out 2>&1 || true
+    if grep -q 'already exists' /tmp/fluss-alter-one.out; then
+      echo "column already present: $stmt"
+    elif grep -q 'Execute statement succeeded' /tmp/fluss-alter-one.out; then
+      echo "altered: $stmt"
+    else
+      echo "alter skipped or pending: $stmt"
+      tail -5 /tmp/fluss-alter-one.out || true
+    fi
   done
 fi
 
