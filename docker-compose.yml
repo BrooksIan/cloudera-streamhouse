@@ -172,7 +172,7 @@ services:
       # sql-client submits via the REST API; inside the compose network the
       # JobManager is at flink-jobmanager:8081, not localhost.
       FLINK_PROPERTIES: "rest.address: flink-jobmanager\nrest.port: 8081"
-      # Set FLUSS_SINK=1 with --profile fluss to dual-write camera state.
+      # Set FLUSS_SINK=1 with --profile fluss to upsert Fluss PK current state.
       FLUSS_SINK: "${FLUSS_SINK:-}"
 
   # Keyless ReAct planner: OpenAI-compatible stub that always issues Fluss

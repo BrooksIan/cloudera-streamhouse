@@ -71,7 +71,7 @@ flink = {
         "jid": sql["jid"],
         "checkpoints": ckpt(sql["jid"]),
         "camera_fluss_sink": subtask(sql["jid"], "Sink(fluss.fluss_camera_state)"),
-        "camera_kafka_sink": subtask(sql["jid"], "camera_state[4]"),
+        "camera_kafka_sink": subtask(sql["jid"], "camera_state["),
     },
     "agent": None if not agent else {
         "jid": agent["jid"],

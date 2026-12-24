@@ -28,11 +28,25 @@ until [ "$(count_topic jamcam.observations)" -ge 700 ]; do
 done
 step "ingest flowing: $(count_topic jamcam.observations) observation records"
 
-until [ "$(count_topic camera_state)" -ge 700 ]; do
-  timed_out && { echo "TIMEOUT waiting for Flink current state (have $(count_topic camera_state))"; exit 1; }
-  sleep 15
-done
-step "flink current state built: $(count_topic camera_state) cameras"
+# Kafka-only current state lands on compacted camera_state. The Fluss SQL
+# job writes PK tables only, so wait on the lookup sidecar when it is up.
+lookup_up=$(docker compose --profile fluss ps fluss-lookup --status running -q 2>/dev/null || true)
+if [ -n "$lookup_up" ]; then
+  until docker compose --profile fluss exec -T fluss-lookup python3 -c '
+import json,urllib.request
+print(json.load(urllib.request.urlopen("http://127.0.0.1:8088/health", timeout=8))["cameras"])
+' 2>/dev/null | python3 -c 'import sys; raise SystemExit(0 if int(sys.stdin.read() or 0) >= 700 else 1)'; do
+    timed_out && { echo "TIMEOUT waiting for Fluss current state"; exit 1; }
+    sleep 15
+  done
+  step "flink current state built: $(docker compose --profile fluss exec -T fluss-lookup python3 -c 'import json,urllib.request; print(json.load(urllib.request.urlopen("http://127.0.0.1:8088/health", timeout=8))["cameras"])') Fluss cameras"
+else
+  until [ "$(count_topic camera_state)" -ge 700 ]; do
+    timed_out && { echo "TIMEOUT waiting for Flink current state (have $(count_topic camera_state))"; exit 1; }
+    sleep 15
+  done
+  step "flink current state built: $(count_topic camera_state) cameras"
+fi
 
 until curl -sf http://localhost:8200/api/health | python3 -c 'import json,sys; d=json.load(sys.stdin); exit(0 if d["cameras"]>=700 else 1)' 2>/dev/null; do
   timed_out && { echo "TIMEOUT waiting for BFF state"; exit 1; }

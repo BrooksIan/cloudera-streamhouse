@@ -2,8 +2,9 @@
 # Submits the Flink SQL current-state job, then exits; the job runs detached
 # on the cluster. Idempotent: skips if the matching job is already running.
 #
-# FLUSS_SINK=1 selects job-fluss.sql (Kafka + Fluss dual-write). Otherwise
+# FLUSS_SINK=1 selects job-fluss.sql (Fluss PK tables only). Otherwise
 # the Kafka-only job.sql keeps the default stack unchanged.
+# Restore job-fluss-dual.sql to dual-write compacted Kafka *_state topics.
 #
 # FLINK_PROPERTIES is normally applied by the image's docker-entrypoint, which
 # this container bypasses, so fold it into the config files here.
@@ -77,10 +78,10 @@ PY
 
 if [ "$FLUSS_SINK" = "1" ]; then
   if job_running 'fluss_bus_state'; then
-    echo 'fluss dual-write job already running; skipping submit'
+    echo 'fluss current-state job already running; skipping submit'
     exit 0
   fi
-  # A leftover Kafka-only job, or a Fluss dual-write from before bus/train
+  # A leftover Kafka-only job, or a Fluss job from before bus/train
   # PK tables, would occupy slots and skip the full migration.
   cancel_running 'camera_state' 'fluss_bus_state' | while read -r jid; do
     [ -n "$jid" ] || continue

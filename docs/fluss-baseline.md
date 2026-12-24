@@ -1,6 +1,6 @@
 # Fluss / Flink performance baseline (phase 6.0)
 
-Measured 23 Dec 2026 on the warm Fluss profile (`FLUSS_SINK=1`, `CAMERA_STATE_SOURCE=fluss`). Later phases cite these numbers. No serving or compute path changed in 6.0. Phase 6.1, 6.2, 6.3, and 6.4 numbers are at the end of this page.
+Measured 23 Dec 2026 on the warm Fluss profile (`FLUSS_SINK=1`, `CAMERA_STATE_SOURCE=fluss`). Later phases cite these numbers. No serving or compute path changed in 6.0. Phase 6.1 through 6.5 numbers are at the end of this page.
 
 Stack at measurement: 889 cameras, ~5,500–6,000 live buses, `fluss_agent_action` 233,766 keys, `jamcam.observations` 2.11 million records, `city.bus-gps` 21.2 million records. BFF poll interval is `FLUSS_POLL_MS=10000`.
 
@@ -119,3 +119,20 @@ Measured 24 Dec 2026. In the Fluss profile the detector consumes `fluss_camera_s
 | Replay freshness | `replay-2808aa1e1741` on `agent.replay`; live PK `capture_ts` stayed `2026-12-24T14:00:27+00:00`; last observation record was a live JamCam row |
 
 `./tools/e2e-check.sh 1200` printed **E2E PASS in 549s**. Host tests: 126 OK. The TaskManager stayed up (`oom=false`) for the restart sample and the e2e run.
+
+## Phase 6.5 — Fluss SQL writes PK tables only
+
+Measured 24 Dec 2026. `job-fluss.sql` upserts Fluss PK tables from the raw Kafka feeds and no longer writes compacted `camera_state`, `city_disruption_state`, `city_weather_state`, `city_air_state`, `city_bike_state`, or `city_transit_state`. Those topics stay on Kafka-only `job.sql`, which is unchanged, including `scan.startup.mode=earliest-offset`. Restore `flink/sql/job-fluss-dual.sql` to dual-write again. The Fluss SQL job now checkpoints every 10 s (`EXACTLY_ONCE`); SQL client jobs do not inherit the JobManager interval.
+
+| Path | Result |
+|---|---|
+| SQL job graph | `insert-into_fluss.fluss.fluss_camera_state,...`; no `camera_state[` Kafka sink |
+| Compacted `camera_state` log end | froze at **122,403,360** after the dual-write job stopped |
+| SQL checkpoint after catch-up | **857,792 bytes**, **41–243 ms**, 122 completed |
+| 6.0 SQL checkpoint | **none** (0 completed) |
+| Camera Fluss writer busy after catch-up | **2 ms/s** |
+| 6.0 camera Kafka path busy during replay | **862 ms/s** |
+| Console / MCP / agent | BFF 889 cameras, changelog follow; MCP `city_camera_state` returned a live Fluss row; agent still opened HITL cards |
+| SQL TaskManager restore | checkpoint **21** restored after `docker start streamhouse-flink-taskmanager-1` |
+
+The first e2e attempt hit the same TaskManager **OOMKilled (exit 137)** cluster limit as earlier phases, during an Iceberg history `SELECT` plus the checkpointed SQL job. After the TaskManager restart, SQL recovered from its checkpoint. `./tools/e2e-check.sh 1200` then printed **E2E PASS in 778s**. Kafka-only `job.sql` was left unchanged for `CAMERA_STATE_SOURCE=kafka`.
