@@ -72,17 +72,25 @@ function FeedFilters({
 function reactTrace(evidenceJson: string, operatorMode: boolean): string {
   try {
     const ev = JSON.parse(evidenceJson) as {
-      react?: { runtime?: string; tool?: string; tools?: string[]; camera_id?: string };
+      react?: {
+        runtime?: string;
+        tool?: string;
+        tools?: string[];
+        subagents?: string[];
+        camera_id?: string;
+      };
     };
     const react = ev.react;
     if (!react) return "";
     const tools = (react.tools && react.tools.length > 0)
       ? react.tools
       : (react.tool ? [react.tool] : []);
-    if (tools.length === 0) return "";
+    const subagents = (react.subagents ?? []).filter(Boolean);
+    if (tools.length === 0 && subagents.length === 0) return "";
+    const lineage = subagents.length > 0 ? `${subagents.join(" → ")} · ` : "";
     return operatorMode
-      ? `Looked up ${tools.join(", ")}`
-      : `ReAct · ${react.runtime ?? "flink-agents"} · ${tools.join(", ")}`;
+      ? `Looked up ${lineage}${tools.join(", ")}`
+      : `ReAct · ${react.runtime ?? "flink-agents"} · ${lineage}${tools.join(", ")}`;
   } catch {
     return "";
   }

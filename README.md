@@ -34,7 +34,7 @@ Streamhouse architectures capture, transport, transform, govern, and serve the *
 ## Key Features
 
 - **Live current state per entity** — newest-wins per camera, dock, bus, train, and appliance, computed by Flink and served over SSE to a real-time map (no batch refresh). The Fluss profile keeps that state in PK tables; Kafka-only keeps compacted `*_state` topics.
-- **Agent as a stream job, not a bystander** — the watchdog runs on the same Flink cluster, keyed by entity, checkpointed. In Fluss mode camera observations enter a Flink Agents 0.4 `@action` graph that classifies, throttles, and remembers the last ticket per camera, then drafts with ReAct. Dock, route, corridor, and replay proposals join that graph. Tools are Fluss lookups, Iceberg history, the durable TfL Journey Planner, JamCam vision, and the read-only city MCP toolkit; arrival records skip the graph. Without a Mistral key a local stub still drives the tool loop. Corridor events carry a vision label and capture age from that stub when no vision model is configured. The corridor card shows the still ahead of the truck, capture age, and caption, or marks the route visually blind when no fresh JamCam is ahead. After HITL Approve on corridor-blocked, ingest re-asks OSRM around the blocked segment and the appliance follows the new polyline; Reject leaves the original route.
+- **Agent as a stream job, not a bystander** — the watchdog runs on the same Flink cluster, keyed by entity, checkpointed. In Fluss mode camera observations enter a Flink Agents 0.4 `@action` graph that classifies, throttles, and remembers the last ticket per camera, then delegates to a camera, mobility, transit, or emergency ReAct sub-agent. Corridor tickets also ask the camera sub-agent for stills ahead. Dock, route, corridor, and replay proposals join that graph. Tools are Fluss lookups, Iceberg history, the durable TfL Journey Planner, JamCam vision, and the read-only city MCP toolkit; arrival records skip the graph. Without a Mistral key a local stub still drives the tool loop. Corridor events carry a vision label and capture age from that stub when no vision model is configured. The corridor card shows the still ahead of the truck, capture age, and caption, or marks the route visually blind when no fresh JamCam is ahead. After HITL Approve on corridor-blocked, ingest re-asks OSRM around the blocked segment and the appliance follows the new polyline; Reject leaves the original route.
 - **Human-in-the-loop gate on the stream** — recommendations land on `agent.actions` as `PENDING_APPROVAL`; only human `APPROVED` events on `agent.control` reach the executor; every outcome lands on `agent.audit`.
 - **TypeScript-only console** — React + MapLibre London map with Express BFF (no Streamlit), filter chips on the agent activity feed, camera image proxy with enforced TfL attribution.
 - **Fully local, fully open** — `docker compose up -d` runs Kafka, Flink, ingest, agent and console; `--profile fluss` adds Fluss, MinIO, Iceberg, MCP, and the pull agent. A cold-start e2e check verifies the whole path.
@@ -103,7 +103,7 @@ flowchart LR
     K([Kafka topics<br/>obs · health · GPS · agent.*])
     subgraph Transform["Flink 2.3 cluster"]
         SQL["Flink SQL<br/>latest-wins per entity"]
-        AGENT["Flink Agents watchdog<br/>detector → ReAct lookups → HITL gate → executor"]
+        AGENT["Flink Agents watchdog<br/>city-ops parent → domain sub-agents → HITL gate → executor"]
         ICE["Iceberg append<br/>observations · corridor · audit"]
     end
     FLUSS[("Fluss PK tables<br/>current state")]
@@ -139,7 +139,7 @@ The Fluss profile uses the solid Fluss path. The default Compose stack uses the 
 | Fluss | Current-state PK tables for cameras, docks, buses, trains, actions, and the other city entities |
 | Lookup sidecar | HTTP point lookup, scan, and changelog follow over those PK tables (`:8088`, Compose network only) |
 | Iceberg on MinIO | Day-partitioned observation, corridor, and HITL audit history. The append job reads Kafka; History queries read Iceberg |
-| Flink Agents watchdog | Freshness-SLA detector, ReAct Fluss lookups plus MCP reads and JamCam vision, Mistral-backed (or stub/rule) recommender, HITL gate, executor |
+| Flink Agents watchdog | Freshness-SLA detector, city-ops parent with camera, mobility, transit, and emergency ReAct sub-agents, Fluss lookups plus MCP reads and JamCam vision, Mistral-backed (or stub/rule) recommender, HITL gate, executor |
 | MCP city tools | Streamable HTTP on `:8092/mcp`: camera/dock/transit lookups, corridor history, pending actions, HITL decide, audit tail |
 | Pull agent | Keyless chat on `:8093/ask` over those MCP tools; camera answers cite the Ossie SLA |
 | Camera replay | One Iceberg observation, classified by the agent detector, enters the ReAct join as a `replay-freshness` proposal |
@@ -166,7 +166,7 @@ On Cloudera, the same topology maps to Cloudera Flow Management (NiFi) for captu
 | `semantics/` | Apache Ossie city model: governed SLA, metrics, and agent `ai_context` |
 | `mcp/` | City MCP server: Fluss/Iceberg reads, HITL `agent_decide` write |
 | `chat/` | Keyless pull agent over the MCP city tools |
-| `agent/` | Watchdog agent: detector, Flink Agents ReAct tools, HITL gate, executor (+ Dockerfile, tests) |
+| `agent/` | Watchdog agent: detector, city-ops parent, domain ReAct sub-agents, HITL gate, executor (+ Dockerfile, tests) |
 | `console/` | TypeScript console: React + MapLibre UI, Express BFF, shared types (+ Dockerfile) |
 | `tools/` | `e2e-check.sh`, `iceberg-timetravel.sh`, `validate-ossie.sh`, `mcp-call.sh`, `ask-city.sh`, and `fluss-baseline.sh` |
 | `docs/` | Extended design documentation (`design.md`), the Fluss/Flink baseline (`fluss-baseline.md`), and the demo script (`demo-script.md`) |

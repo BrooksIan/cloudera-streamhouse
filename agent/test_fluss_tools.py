@@ -355,6 +355,29 @@ class MergeRecommendationTest(unittest.TestCase):
         self.assertEqual(merged["recommendation"], "Hold at the gate.")
         self.assertEqual(merged["status"], "PENDING_APPROVAL")
 
+    def test_draft_stamps_domain_subagents(self):
+        action = {
+            "action_id": "cor-1",
+            "camera_id": "E422",
+            "kind": "corridor-blocked",
+            "evidence": "{\"incident_id\": \"INC-1\"}",
+            "recommendation": "Hold the corridor.",
+            "status": "PENDING_APPROVAL",
+        }
+        merged = react_enrich.merge_recommendation(
+            action,
+            {
+                "action_id": "cor-1",
+                "recommendation": "Reroute around the blockage.",
+                "tools": ["lookup_appliance", "lookup_vision"],
+                "subagents": ["emergency", "camera"],
+            },
+        )
+        evidence = json.loads(merged["evidence"])
+        self.assertEqual(evidence["react"]["subagents"], ["emergency", "camera"])
+        self.assertIn("lookup_vision", evidence["react"]["tools"])
+        self.assertEqual(merged["status"], "PENDING_APPROVAL")
+
     def test_action_from_row_extracts_disruption_id(self):
         row = (
             "act-1", "JamCams_1", "A10", "infrastructure-fault",
@@ -550,6 +573,47 @@ class DomainStubTest(unittest.TestCase):
             corridor["choices"][0]["message"]["tool_calls"][0]["function"]["name"],
             "lookup_appliance",
         )
+
+    def test_camera_child_on_corridor_looks_up_vision(self):
+        tools = [
+            {"type": "function", "function": {"name": name}}
+            for name in (
+                "lookup_camera", "lookup_disruption", "lookup_weather",
+                "lookup_camera_history", "lookup_vision", "city_camera_state",
+            )
+        ]
+        first = openai_stub.plan({
+            "messages": [{
+                "role": "user",
+                "content": (
+                    "kind: corridor-blocked\nappliance_id: A222\n"
+                    "incident_id: INC-9\ncamera_id: A222"
+                ),
+            }],
+            "tools": tools,
+        })
+        self.assertEqual(
+            first["choices"][0]["message"]["tool_calls"][0]["function"]["name"],
+            "lookup_weather",
+        )
+        vision = openai_stub.plan({
+            "messages": [
+                {
+                    "role": "user",
+                    "content": (
+                        "kind: corridor-blocked\nappliance_id: A222\n"
+                        "incident_id: INC-9\ncamera_id: A222"
+                    ),
+                },
+                {"role": "assistant", "tool_calls": [{"function": {"name": "lookup_weather"}}]},
+                {"role": "tool", "content": "{\"location\":\"london\"}"},
+            ],
+            "tools": tools,
+        })
+        call = vision["choices"][0]["message"]["tool_calls"][0]
+        self.assertEqual(call["function"]["name"], "lookup_vision")
+        args = json.loads(call["function"]["arguments"])
+        self.assertEqual(args["appliance_id"], "A222")
 
 
 class McpToolkitTest(unittest.TestCase):

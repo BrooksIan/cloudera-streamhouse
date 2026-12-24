@@ -136,7 +136,7 @@ Why this is the differentiator for the Cloudera story:
 3. **The Ratatoskr patterns carry over directly**: phased/gated actions with human-in-the-loop approval (recommend → approve → heal), agent catalog + manifest, Control API, and the Agent Designer/Studio dashboard — reuse as the streamhouse console.
 4. **Hybrid agents.** Both models coexist: Flink Agents act on streams (push); the governed chat agent (agentic-360 pattern) serves users on demand (pull) — over the same governed tables. The MCP lab from the community workshop is the pull-side sketch.
 
-Phase 2.5 landed the first cut: camera proposals rewrite through ReActAgent with Fluss lookups. Shared MCP reads, four-domain ReAct, Iceberg history tools, corridor vision, and the 5.9 `@action` graph are in §11. The remaining Agents work is domain sub-agents and the console Trace Log.
+Phase 2.5 landed the first cut: camera proposals rewrite through ReActAgent with Fluss lookups. Shared MCP reads, four-domain ReAct, Iceberg history tools, corridor vision, the 5.9 `@action` graph, and 5.10 domain sub-agents are in §11. The remaining Agents work is the console Trace Log.
 
 **Lab translation map** (community workshop → this project):
 
@@ -340,11 +340,13 @@ checkpointed, single StatementSet job with three Kafka sinks):
   published to `agent.control` by the BFF, so the human decision is itself an
   auditable stream event.
 
-Framework note: Phase 5.9 is implemented. With `FLUSS_SINK=1` camera
+Framework note: Phase 5.10 is implemented. With `FLUSS_SINK=1` camera
 observations run through Apache Flink Agents 0.4.0 (`CityOpsAgent`): classify
-and throttle in short-term memory, then ReAct with Fluss point lookups.
-Detector, executor, and the HITL gate stay in the framework-free modules;
-`AGENT_RUNTIME=framework` restores the pre-2.5 wrapper.
+and throttle in short-term memory, then a camera, mobility, transit, or
+emergency ReAct sub-agent drafts the ticket. Corridor tickets also ask the
+camera sub-agent for stills ahead. Detector, executor, and the HITL gate stay
+in the framework-free modules; `AGENT_RUNTIME=framework` restores the pre-2.5
+wrapper.
 Without `MISTRAL_API_KEY` a local OpenAI-compatible stub still drives the ReAct
 tool loop so the keyless demo produces a real lookup trace.
 
@@ -712,12 +714,13 @@ The board opens in operator mode. The header reads LONDON DUTY BOARD. Map layers
 
 ## 11. Next phase: Flink Agents as the city operations job
 
-**Status:** 5.0–5.9 implemented · **Owner:** Ian Brooks · **Created:** 22 December 2026
+**Status:** 5.0–5.10 implemented · **Owner:** Ian Brooks · **Created:** 22 December 2026
 
 Phase 2.5 proved Apache Flink Agents 0.4.0 on this cluster. Camera
 observations enter a custom `@action` graph keyed by camera. Classify and
-throttle use `detector.py` and short-term memory. ReAct then looks up the
-matching Fluss rows and rewrites the recommendation. Dock, route, corridor,
+throttle use `detector.py` and short-term memory. The parent then delegates
+to a camera, mobility, transit, or emergency ReAct sub-agent. Corridor
+tickets also ask the camera sub-agent for stills ahead. Dock, route, corridor,
 and replay proposals join the same graph. Arrival records stay informational
 `EXECUTED` and skip it. The pull agent stays outside Agents.
 
@@ -786,7 +789,7 @@ detectors.
 | **5.7 — Corridor vision on the gate** | **Implemented.** Corridor tickets select fresh cameras ahead on the remaining polyline, using `view` and freshness, with no fallback to a camera behind or a stale capture. TIMS, TfL road status, weather, and vision fuse into `fused_kind`. Live corridor-degraded `cor-83cf9c45ecdb` showed JamCam `JamCams_00001.04214` still, label `queued`, capture age 301 s, view, and caption; the ReAct trace included `lookup_vision`. Blind corridor `cor-fe669beefa40` said visually blind with no fresh JamCam ahead. `VISION_MODEL` stayed unset, so the stub labeled stills `queued` and did not escalate to corridor-blocked. HITL stayed enforced; pending infra-fault cards still showed Approve/Reject. Corridor-degraded remains informational `EXECUTED`. | 1 d | Corridor card shows the still and the label. Blind corridors say so. HITL still required to reroute. |
 | **5.8 — Approved reroute** | **Implemented.** After APPROVED on a vision- or TIMS-blocked corridor, the executor publishes `fleet.reroute` and ingest re-asks OSRM with an avoid on the blocked segment. The simulator follows the new polyline. REJECTED leaves the original route. Live reject `cor-ee70c38f1b27` kept E422 on 235 route points; audit recorded officer `live-5.8-reject` and `recommendation rejected`. Live approve `cor-17025d56bfa1` published `fleet.reroute` for E422, ingest logged `reroute for E422: 88 road points (OSRM avoid)`, and the drawn route changed from 235 to 88 points. Audit recorded officer `live-5.8-approve` and `OSRM reroute requested around the blocked segment`. HITL stayed enforced. | 1 d | Approve changes the drawn route. Reject does not. Audit records the officer and the outcome. |
 | **5.9 — `@action` graph and short-term memory** | **Implemented.** `detector.py` stays the pure functions. `CityOpsAgent` classifies and throttles camera observations in `@action` methods keyed by camera. Short-term memory holds throttle state plus the last kind and last recommendation. ReAct runs only on stale, dead, infrastructure-fault, dock extreme, route-advisory, corridor blockage, and replay. The gate still emits `PENDING_APPROVAL`; corridor-degraded stays informational `EXECUTED`. A bounded two-observation run on `JamCams_00001.01403` produced `act-b91be357f28a` then `act-cb50b9cb4b03` with `evidence.memory.seen_before` true and `last_action_id` of the first ticket. Live job `7aa269bb` stayed RUNNING; pending camera tickets kept `evidence.memory` and the ReAct tool trace, and a second breach on the same camera set `seen_before`. Last recommendations stay card-sized so the Kafka Action State Store records remain under the broker limit. | 1 d | One Agents path owns the camera key from observation to pending ticket. Memory survives a second breach on the same camera. |
-| **5.10 — Domain sub-agents** | Parent city-ops agent delegates to camera, mobility, transit, and emergency ReAct sub-agents in the same job. A corridor-blocked event can ask the camera sub-agent for stills ahead. Durable sub-agent results reused on recovery. | 1 d | Emergency ticket shows a camera sub-agent lookup. Checkpoint restore reuses the recorded sub-agent result. |
+| **5.10 — Domain sub-agents** | **Implemented.** Parent `CityOpsAgent` delegates to camera, mobility, transit, and emergency ReAct sub-agents in the same job. Camera kinds go to camera, dock-rebalance to mobility, route-advisory to transit, and corridor tickets to emergency, which then asks the camera sub-agent for stills ahead. `evidence.react.subagents` records that lineage. Live job `bc01de72` stayed RUNNING. Corridor-degraded `cor-8efde6877c2d` and `cor-607ca241f9f4` showed `emergency → camera` and `lookup_vision`. After a TaskManager restart the job restored from checkpoint and those action ids were not submitted to the sub-agents again. HITL approve `act-e4d0fc604a3e` reached `EXECUTED`; reject `act-23f49f8e8393` reached `REJECTED`. `MISTRAL_API_KEY` stayed unset, so the stub still produced real lookups. `e2e-check.sh` printed E2E PASS in 520s; the injected corridor `cor-e8d52b362814` also carried `emergency → camera` and `lookup_vision`. | 1 d | Emergency ticket shows a camera sub-agent lookup. Checkpoint restore reuses the recorded sub-agent result. |
 | **5.11 — Trace Log on the console** | Persist a compact Trace Log slice on action evidence: model call, tools, sub-agent, vision label. Agent card shows the lineage. Optional: surface Agents input/tool latency next to the existing freshness strip. | ½ d | Opening a pending card shows how the recommendation was produced. |
 | **5.12 — Deferred pack** | Decision models for a typed risk score; long-term vector memory over the audit trail; a city-ops Skill that packages Ossie and HITL instructions. SQL over `iceberg_agent_audit` remains the first history tool. Ossie YAML remains the governed definition. | — | Documented only. Start after 5.11 if a scoring model or vector store is actually on the stack. |
 

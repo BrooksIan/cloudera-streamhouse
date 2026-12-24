@@ -1,8 +1,10 @@
-"""City-ops Flink Agent: classify → draft → gate, keyed by entity.
+"""City-ops Flink Agent: classify → domain sub-agents → gate, keyed by entity.
 
-Camera observations enter this agent. Classify and throttle use detector.py
-and short-term memory. ReAct runs only for gated kinds. The output stays
-PENDING_APPROVAL; the executor is still the only EXECUTED writer.
+Camera observations enter this parent. Classify and throttle use detector.py
+and short-term memory. Drafting delegates to camera, mobility, transit, or
+emergency ReAct sub-agents. Corridor tickets also ask the camera sub-agent
+for stills ahead. The output stays PENDING_APPROVAL; the executor is still
+the only EXECUTED writer.
 """
 
 from __future__ import annotations
@@ -11,64 +13,16 @@ import json
 from typing import Any, cast
 
 from flink_agents.api.agents.agent import Agent
-from flink_agents.api.chat_message import ChatMessage, MessageRole
-from flink_agents.api.decorators import action, chat_model_setup, prompt
-from flink_agents.api.events.chat_event import ChatRequestEvent, ChatResponseEvent
+from flink_agents.api.decorators import action
 from flink_agents.api.events.event import Event, InputEvent, OutputEvent
 from flink_agents.api.events.event_type import EventType
-from flink_agents.api.prompts.prompt import Prompt
-from flink_agents.api.resource import ResourceDescriptor, ResourceName, ResourceType
+from flink_agents.api.resource import ResourceType
 from flink_agents.api.runner_context import RunnerContext
+from flink_agents.api.subagent import InternalSubagentResourceDescriptorBuilder
 
 import city_ops
-import ossie
+import domain_agents
 import react_enrich
-
-SYSTEM_PROMPT = ossie.drafting_system_prompt(
-    "You are a city operations agent. Use the ticket kind to "
-    "choose lookups. For camera-stale, camera-dead, or "
-    "infrastructure-fault: call lookup_camera with camera_id, "
-    "lookup_disruption when disruption_id is set, lookup_weather "
-    "for london, lookup_camera_history with camera_id so the "
-    "draft can cite yesterday, and city_camera_state with "
-    "camera_id. For replay-freshness: call lookup_camera for "
-    "the live PK row, lookup_camera_history for yesterday, and "
-    "lookup_weather. Live camera state must stay on the current "
-    "capture. For dock-rebalance: call lookup_dock with dock_id and "
-    "lookup_weather, and lookup_transit when line_id is set. "
-    "For route-advisory: call lookup_transit "
-    "with line_id, lookup_journey with line_id and action_id "
-    "for the live TfL re-route, and lookup_weather. "
-    "For corridor-blocked or "
-    "corridor-degraded: call lookup_appliance with appliance_id, "
-    "lookup_incident with incident_id, lookup_disruption when "
-    "disruption_id is set, lookup_weather, "
-    "lookup_corridor_history with appliance_id, and "
-    "lookup_vision with appliance_id so the draft can cite a "
-    "JamCam still label and capture age. If previous_kind is set, "
-    "this key already had a ticket: keep the new draft consistent "
-    "with that last recommendation unless the live lookup changed. "
-    "Do not approve or reject any action. Copy action_id into the answer. "
-    "Reply with JSON only: "
-    '{"action_id":"...","recommendation":"...","tools":["lookup_camera"]}. '
-    "Keep the recommendation under 30 words and leave the HITL "
-    "gate in place."
-)
-
-USER_PROMPT = (
-    "action_id: {action_id}\n"
-    "camera_id: {camera_id}\n"
-    "dock_id: {dock_id}\n"
-    "line_id: {line_id}\n"
-    "appliance_id: {appliance_id}\n"
-    "incident_id: {incident_id}\n"
-    "disruption_id: {disruption_id}\n"
-    "kind: {kind}\n"
-    "previous_kind: {previous_kind}\n"
-    "previous_recommendation: {previous_recommendation}\n"
-    "evidence: {evidence}\n"
-    "recommendation: {recommendation}"
-)
 
 
 def _read_memory(ctx: RunnerContext) -> dict[str, Any]:
@@ -117,29 +71,43 @@ def _load_proposal(ctx: RunnerContext) -> dict[str, Any]:
     return payload
 
 
+def _tools_from_draft(draft: dict[str, Any] | None, kind: str | None) -> list[str]:
+    tools = list((draft or {}).get("tools") or [])
+    if tools:
+        return [str(name) for name in tools if name]
+    return react_enrich.tools_for_kind(kind)
+
+
+async def _ask_subagent(ctx: RunnerContext, name: str, fields: dict[str, str], action_id: str):
+    child = ctx.get_resource(name, ResourceType.AGENT)
+    print(f"[subagent] {name} {action_id} submit", flush=True)
+    future = await child.submit(ctx, fields)
+    result = await future
+    print(
+        f"[subagent] {name} {action_id} ok={bool(getattr(result, 'success', False))}",
+        flush=True,
+    )
+    return result
+
+
+def _draft_from_result(result: Any, action: dict[str, Any]) -> dict[str, Any] | None:
+    if result is None or not getattr(result, "success", False):
+        return None
+    value = getattr(result, "result", None)
+    if isinstance(value, (list, tuple)) and value:
+        value = value[0]
+    draft = react_enrich.normalize_react(value if value is not None else domain_agents.subagent_text(result))
+    if not draft.get("recommendation"):
+        text = domain_agents.subagent_text(result)
+        if text:
+            draft = react_enrich.normalize_react(text)
+    if not draft.get("action_id"):
+        draft["action_id"] = action.get("action_id") or ""
+    return draft
+
+
 class CityOpsAgent(Agent):
-    """One Agents path from camera observation, or a gated proposal, to the HITL ticket."""
-
-    @prompt
-    @staticmethod
-    def city_ops_prompt() -> Prompt:
-        return Prompt.from_messages(
-            messages=[
-                ChatMessage.of(MessageRole.SYSTEM, SYSTEM_PROMPT),
-                ChatMessage.of(MessageRole.USER, USER_PROMPT),
-            ],
-        )
-
-    @chat_model_setup
-    @staticmethod
-    def city_ops_model() -> ResourceDescriptor:
-        return ResourceDescriptor(
-            clazz=ResourceName.ChatModel.OPENAI_COMPLETIONS_SETUP,
-            connection="mistral_connection",
-            model=react_enrich.chat_model_name(),
-            prompt="city_ops_prompt",
-            tools=list(react_enrich.REACT_ALL_TOOLS),
-        )
+    """Parent path from camera observation, or a gated proposal, to the HITL ticket."""
 
     @action(EventType.InputEvent)
     @staticmethod
@@ -165,28 +133,41 @@ class CityOpsAgent(Agent):
 
     @action(city_ops.DRAFT_EVENT)
     @staticmethod
-    def draft(event: Event, ctx: RunnerContext) -> None:
+    async def draft(event: Event, ctx: RunnerContext) -> None:
         action = _load_proposal(ctx)
         fields = city_ops.draft_prompt_fields(action, _read_memory(ctx))
-        prompt_resource = cast("Prompt", ctx.get_resource("city_ops_prompt", ResourceType.PROMPT))
-        messages = prompt_resource.format_messages(role=MessageRole.USER, **fields)
-        ctx.send_event(
-            ChatRequestEvent(
-                model=city_ops.CHAT_MODEL,
-                messages=messages,
-            )
-        )
-
-    @action(EventType.ChatResponseEvent)
-    @staticmethod
-    def gate(event: Event, ctx: RunnerContext) -> None:
-        chat_response = cast("ChatResponseEvent", event)
-        action = _load_proposal(ctx)
+        action_id = str(action.get("action_id") or "")
+        domain = city_ops.domain_for_kind(action.get("kind"))
+        subagents = [domain]
+        tools: list[str] = []
         draft = None
-        if chat_response.response is not None:
-            draft = react_enrich.normalize_react(chat_response.response.text)
-            if not draft.get("action_id"):
-                draft["action_id"] = action.get("action_id") or ""
+        try:
+            result = await _ask_subagent(ctx, domain, fields, action_id)
+            draft = _draft_from_result(result, action)
+            tools.extend(_tools_from_draft(draft, action.get("kind")))
+        except Exception as error:  # noqa: BLE001 — detector text stays the fallback
+            print(f"[subagent] {domain} {action_id} failed {error}", flush=True)
+        if city_ops.asks_camera_subagent(action.get("kind")):
+            try:
+                camera_result = await _ask_subagent(ctx, "camera", fields, action_id)
+                camera_draft = _draft_from_result(camera_result, action)
+                subagents.append("camera")
+                for name in _tools_from_draft(camera_draft, "corridor-blocked"):
+                    if name not in tools:
+                        tools.append(name)
+                camera_text = str((camera_draft or {}).get("recommendation") or "")
+                if draft and camera_text and camera_text not in str(draft.get("recommendation") or ""):
+                    draft["recommendation"] = (
+                        f"{draft.get('recommendation') or action.get('recommendation') or ''} "
+                        f"{camera_text}"
+                    ).strip()
+                elif draft is None and camera_draft:
+                    draft = camera_draft
+            except Exception as error:  # noqa: BLE001 — corridor draft can stand without vision
+                print(f"[subagent] camera {action_id} failed {error}", flush=True)
+        if draft is not None:
+            draft["tools"] = tools or draft.get("tools") or []
+            draft["subagents"] = subagents
         merged = react_enrich.merge_recommendation(action, draft)
         merged["recommendation"] = city_ops.clip_recommendation(
             merged.get("recommendation")
@@ -204,6 +185,37 @@ class CityOpsAgent(Agent):
         )
         _write_memory(ctx, memory)
         ctx.send_event(OutputEvent(output=merged))
+
+
+def build_city_ops_agent() -> CityOpsAgent:
+    """Register the four domain ReAct children on the parent agent."""
+    agent = CityOpsAgent()
+    for name, spec in domain_agents.DOMAINS.items():
+        agent.add_resource(
+            name,
+            ResourceType.AGENT,
+            InternalSubagentResourceDescriptorBuilder()
+            .agent(domain_agents.build_domain_agent(name))
+            .description(spec["description"])
+            .input_schema(
+                '{"type":"object","properties":{'
+                '"action_id":{"type":"string"},'
+                '"camera_id":{"type":"string"},'
+                '"dock_id":{"type":"string"},'
+                '"line_id":{"type":"string"},'
+                '"appliance_id":{"type":"string"},'
+                '"incident_id":{"type":"string"},'
+                '"disruption_id":{"type":"string"},'
+                '"kind":{"type":"string"},'
+                '"previous_kind":{"type":"string"},'
+                '"previous_recommendation":{"type":"string"},'
+                '"evidence":{"type":"string"},'
+                '"recommendation":{"type":"string"}'
+                '},"required":["action_id","kind"]}'
+            )
+            .build(),
+        )
+    return agent
 
 
 def action_from_agent_output(value: Any) -> dict[str, Any]:

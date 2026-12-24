@@ -44,6 +44,7 @@ import type {
 } from "@streamhouse/types";
 import { loadOssieSummary } from "./ossie.js";
 import { corridorCases } from "./cases.js";
+import { injectScene } from "./inject.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT ?? 8200);
@@ -1261,25 +1262,23 @@ app.get("/api/agent-events", (_req, res) => {
 });
 
 app.post("/api/emergency/incident", async (_req, res) => {
-  // Operator-injected incident: pin it on an active closure-form disruption
-  // when one exists, so the agent's corridor verification is guaranteed a
-  // blockage to find; otherwise fall back to a central-London location.
-  const closures = [...cityDisruptions.values()].filter((d) => d.active && d.has_closures
-    && d.lat !== null && d.lon !== null);
-  const works = closures.length
-    ? closures[Math.floor(Math.random() * closures.length)]
-    : null;
-  const seed = works
-    ? { type: "Dwelling fire", address: `${works.road ?? "nearby road"} (near works)`,
-        lat: works.lat as number, lon: works.lon as number }
-    : { type: "Dwelling fire", address: "Shaftesbury Ave, West End", lat: 51.5120, lon: -0.1310 };
+  // Operator-injected incident: pin it on real works so the corridor check
+  // has a blockage or slowdown to find. LIVE 5.8 canary closures stay off
+  // the scene name. Fall back to a central-London street when none remain.
+  const scene = injectScene([...cityDisruptions.values()]);
+  const seed = {
+    type: scene.type,
+    address: scene.address,
+    lat: scene.lat,
+    lon: scene.lon,
+  };
   try {
     if (!controlProducer) throw new Error("producer not ready");
     await controlProducer.send({
       topic: "emergency.inject",
       messages: [{ key: `inject-${Date.now()}`, value: JSON.stringify(seed) }],
     });
-    res.json({ ok: true, incident: seed, pinned_to_works: !!works });
+    res.json({ ok: true, incident: seed, pinned_to_works: scene.pinned_to_works });
   } catch (error) {
     res.status(503).json({ error: String(error).slice(0, 200) });
   }

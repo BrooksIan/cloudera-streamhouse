@@ -1,10 +1,11 @@
 """Flink Agents ReAct enrichment for gated city-ops proposals.
 
 When the Agents runtime is on, city_ops_agent.CityOpsAgent owns classify,
-throttle, ReAct draft, and the HITL gate. detector.py stays the pure SLA
-functions. Tools are Fluss point lookups, Iceberg history lookups, the TfL
-Journey Planner, JamCam vision labels, and the read-only city MCP toolkit.
-Arrival records stay informational and skip the graph.
+throttle, and the HITL gate. Domain ReAct sub-agents draft camera, mobility,
+transit, and emergency tickets. detector.py stays the pure SLA functions.
+Tools are Fluss point lookups, Iceberg history lookups, the TfL Journey
+Planner, JamCam vision labels, and the read-only city MCP toolkit. Arrival
+records stay informational and skip the graph.
 """
 
 from __future__ import annotations
@@ -195,6 +196,9 @@ def merge_recommendation(action: dict, react: dict | None) -> dict:
                 action.get("evidence")
             ),
         }
+        subagents = [str(name) for name in (react.get("subagents") or []) if name]
+        if subagents:
+            evidence["react"]["subagents"] = subagents
     recommendation = (react or {}).get("recommendation") or action.get("recommendation")
     merged["evidence"] = json.dumps(evidence)
     merged["recommendation"] = recommendation

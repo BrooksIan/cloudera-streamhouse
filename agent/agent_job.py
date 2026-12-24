@@ -16,10 +16,11 @@ columns are partial upserts; vision stamps the still label from Python.
 I/O is Table API (SQL DDL over the Kafka connector already on the cluster);
 logic is framework-free code in detector.py / executor.py / mistral.py.
 When FLUSS_SINK=1 camera observations enter the Flink Agents city-ops
-graph: classify and throttle in short-term memory, then ReAct for gated
-kinds. Dock, route, corridor, and replay proposals join that same graph.
-Arrival records stay informational. AGENT_RUNTIME=framework keeps the
-pre-2.5 wrapper.
+graph: classify and throttle in short-term memory, then a domain
+sub-agent drafts gated kinds. Dock, route, corridor, and replay
+proposals join that same graph. Corridor tickets also ask the camera
+sub-agent for stills ahead. Arrival records stay informational.
+AGENT_RUNTIME=framework keeps the pre-2.5 wrapper.
 """
 
 import json
@@ -857,7 +858,7 @@ def enrich_actions(env, t_env, inputs):
         agents_env.from_datastream(
             input=inputs, key_selector=lambda row: row["camera_id"]
         )
-        .apply(city_ops_agent.CityOpsAgent())
+        .apply(city_ops_agent.build_city_ops_agent())
         .to_datastream()
         .map(_agent_action_row, output_type=ACTION_ROW)
         .filter(lambda row: bool(row[0]))

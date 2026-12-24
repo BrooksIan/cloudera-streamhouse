@@ -126,6 +126,14 @@ class MemoryThrottle(unittest.TestCase):
             city_ops.MAX_RECOMMENDATION,
         )
 
+    def test_domain_routing_and_corridor_asks_camera(self):
+        self.assertEqual(city_ops.domain_for_kind("camera-stale"), "camera")
+        self.assertEqual(city_ops.domain_for_kind("dock-rebalance"), "mobility")
+        self.assertEqual(city_ops.domain_for_kind("route-advisory"), "transit")
+        self.assertEqual(city_ops.domain_for_kind("corridor-blocked"), "emergency")
+        self.assertTrue(city_ops.asks_camera_subagent("corridor-blocked"))
+        self.assertFalse(city_ops.asks_camera_subagent("camera-stale"))
+
     def test_ok_clears_throttle_and_does_not_emit(self):
         _, memory = city_ops.classify_camera_observation(
             stale_obs(),

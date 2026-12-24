@@ -1,4 +1,4 @@
-"""Pure classify / throttle / memory helpers for the 5.9 Agents graph.
+"""Pure classify / throttle / memory helpers for the city-ops Agents graph.
 
 detector.py stays the SLA and ticket functions. This module decides whether a
 camera observation becomes a pending ticket, and what short-term memory to
@@ -24,6 +24,15 @@ RE_EMIT_MS = float(__import__("os").environ.get("RE_EMIT_MS", 1_800_000))
 
 DRAFT_EVENT = "streamhouse_draft"
 CHAT_MODEL = "city_ops_model"
+CAMERA_KINDS = frozenset({
+    "camera-stale",
+    "camera-dead",
+    "infrastructure-fault",
+    "replay-freshness",
+})
+MOBILITY_KINDS = frozenset({"dock-rebalance"})
+TRANSIT_KINDS = frozenset({"route-advisory"})
+EMERGENCY_KINDS = frozenset({"corridor-blocked", "corridor-degraded"})
 # Short-term memory is checkpointed and copied into ticket evidence. Keep the
 # last recommendation to a card-sized line so a second breach cannot grow the
 # Kafka Action State Store past the broker record limit.
@@ -183,6 +192,26 @@ def classify_camera_observation(
     # Throttle now so a second observation cannot open another ticket while
     # ReAct is still drafting. Record the ticket itself after the gate.
     return action, next_memory(memory, kind, now_ms, emitted=True)
+
+
+def domain_for_kind(kind: str | None) -> str:
+    """Return the 5.10 sub-agent that drafts this ticket kind."""
+    name = str(kind or "")
+    if name in MOBILITY_KINDS:
+        return "mobility"
+    if name in TRANSIT_KINDS:
+        return "transit"
+    if name in EMERGENCY_KINDS:
+        return "emergency"
+    return "camera"
+
+
+def asks_camera_subagent(kind: str | None) -> bool:
+    """Corridor tickets ask the camera sub-agent for stills ahead."""
+    if str(kind or "") not in EMERGENCY_KINDS:
+        return False
+    flag = (__import__("os").environ.get("VISION_CORRIDOR") or "1").strip().lower()
+    return flag not in ("0", "false", "off", "no")
 
 
 def city_context() -> dict[str, Any]:
