@@ -714,6 +714,19 @@ class DecisionExecutorWithAudit(FlatMapFunction):
             return
         record["actor"] = control.get("actor", "unknown")
         audit = executor.audit_record(record) or {}
+        try:
+            import audit_memory
+            audit_memory.remember({
+                "action_id": record.get("action_id"),
+                "camera_id": record.get("camera_id"),
+                "kind": record.get("kind"),
+                "decision": audit.get("decision") or record.get("status"),
+                "actor": record.get("actor"),
+                "outcome": audit.get("outcome") or record.get("recommendation"),
+                "recommendation": record.get("recommendation"),
+            })
+        except Exception as error:  # noqa: BLE001 — audit write stays the source of truth
+            print(f"[ltm] audit remember skipped {error}")
         yield Row(
             record["action_id"], record["camera_id"], record["common_name"],
             record["kind"], record["evidence"], record["recommendation"],

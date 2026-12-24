@@ -229,6 +229,12 @@ def compact_trace(action: dict, react: dict, evidence: dict) -> dict:
     elapsed = react.get("elapsed_ms")
     if isinstance(elapsed, (int, float)) and elapsed >= 0:
         trace["elapsed_ms"] = int(elapsed)
+    risk = react.get("risk")
+    if isinstance(risk, str) and risk.strip():
+        trace["risk"] = risk.strip()[:16]
+    similar = react.get("similar")
+    if isinstance(similar, str) and similar.strip():
+        trace["similar"] = similar.strip()[:40]
     return trace
 
 

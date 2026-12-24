@@ -1,0 +1,83 @@
+import json
+import os
+import tempfile
+import unittest
+
+import audit_memory
+import city_skill
+import openai_stub
+import risk_score
+
+
+class SkillPackTest(unittest.TestCase):
+    def test_skill_packages_ossie_and_hitl(self):
+        text = city_skill.skill_text()
+        self.assertIn("streamhouse_city", text)
+        self.assertIn("PENDING_APPROVAL", text)
+        self.assertIn("Do not approve or reject", text)
+        self.assertIn("600000", text)
+        self.assertTrue(city_skill.skill_file().is_file())
+
+
+class RiskScoreTest(unittest.TestCase):
+    def test_corridor_blocked_is_high(self):
+        risk = risk_score.local_risk({
+            "kind": "corridor-blocked",
+            "evidence": json.dumps({"vision": {"label": "queued"}}),
+        })
+        self.assertEqual(risk["label"], "high")
+        self.assertEqual(risk["score"], 2.0)
+
+    def test_stale_camera_is_low(self):
+        risk = risk_score.local_risk({"kind": "camera-stale", "evidence": "{}"})
+        self.assertEqual(risk["label"], "low")
+
+    def test_stub_decision_returns_typed_score(self):
+        payload = openai_stub.decide({
+            "model": "streamhouse-react-stub",
+            "input": "kind=corridor-blocked vision=queued",
+            "questions": [{"name": "risk", "type": "score"}],
+        })
+        answer = payload["answers"][0]
+        self.assertEqual(answer["type"], "score")
+        self.assertEqual(answer["score"], 2.0)
+        self.assertEqual(answer["name"], "risk")
+
+    def test_stub_embeddings_are_normalized(self):
+        payload = openai_stub.embed({"input": "officer approved corridor reroute"})
+        vector = payload["data"][0]["embedding"]
+        self.assertEqual(len(vector), audit_memory.DIM)
+        self.assertAlmostEqual(sum(v * v for v in vector), 1.0, places=5)
+
+
+class AuditMemoryTest(unittest.TestCase):
+    def setUp(self):
+        self._dir = tempfile.TemporaryDirectory()
+        os.environ["CITY_OPS_LTM_DIR"] = self._dir.name
+        audit_memory._CLIENT = None
+        audit_memory._COLLECTION = None
+
+    def tearDown(self):
+        audit_memory._CLIENT = None
+        audit_memory._COLLECTION = None
+        self._dir.cleanup()
+
+    def test_recall_finds_same_camera_decision(self):
+        audit_memory.remember({
+            "action_id": "act-past",
+            "camera_id": "JamCams_1",
+            "kind": "infrastructure-fault",
+            "decision": "APPROVED",
+            "actor": "Duty officer",
+            "outcome": "maintenance dispatched",
+        })
+        hit = audit_memory.recall(
+            "JamCams_1", "infrastructure-fault", "Dispatch maintenance."
+        )
+        self.assertIsNotNone(hit)
+        self.assertEqual(hit["action_id"], "act-past")
+        self.assertIn("APPROVED", hit["note"])
+
+
+if __name__ == "__main__":
+    unittest.main()

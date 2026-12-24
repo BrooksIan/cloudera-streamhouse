@@ -136,7 +136,7 @@ Why this is the differentiator for the Cloudera story:
 3. **The Ratatoskr patterns carry over directly**: phased/gated actions with human-in-the-loop approval (recommend → approve → heal), agent catalog + manifest, Control API, and the Agent Designer/Studio dashboard — reuse as the streamhouse console.
 4. **Hybrid agents.** Both models coexist: Flink Agents act on streams (push); the governed chat agent (agentic-360 pattern) serves users on demand (pull) — over the same governed tables. The MCP lab from the community workshop is the pull-side sketch.
 
-Phase 2.5 landed the first cut: camera proposals rewrite through ReActAgent with Fluss lookups. Shared MCP reads, four-domain ReAct, Iceberg history tools, corridor vision, the 5.9 `@action` graph, 5.10 domain sub-agents, and the 5.11 console Trace Log are in §11.
+Phase 2.5 landed the first cut: camera proposals rewrite through ReActAgent with Fluss lookups. Shared MCP reads, four-domain ReAct, Iceberg history tools, corridor vision, the 5.9 `@action` graph, 5.10 domain sub-agents, the 5.11 console Trace Log, and the 5.12 decision-model / vector-memory / Skill pack are in §11.
 
 **Lab translation map** (community workshop → this project):
 
@@ -340,13 +340,15 @@ checkpointed, single StatementSet job with three Kafka sinks):
   published to `agent.control` by the BFF, so the human decision is itself an
   auditable stream event.
 
-Framework note: Phase 5.10 is implemented. With `FLUSS_SINK=1` camera
+Framework note: Phase 5.12 is implemented. With `FLUSS_SINK=1` camera
 observations run through Apache Flink Agents 0.4.0 (`CityOpsAgent`): classify
 and throttle in short-term memory, then a camera, mobility, transit, or
 emergency ReAct sub-agent drafts the ticket. Corridor tickets also ask the
-camera sub-agent for stills ahead. Detector, executor, and the HITL gate stay
-in the framework-free modules; `AGENT_RUNTIME=framework` restores the pre-2.5
-wrapper.
+camera sub-agent for stills ahead. Each draft stamps a typed risk score from
+the decision model and one similar HITL note from Chroma. The city-ops Skill
+packages the Ossie SLA and the HITL write path. Detector, executor, and the
+HITL gate stay in the framework-free modules; `AGENT_RUNTIME=framework`
+restores the pre-2.5 wrapper.
 Without `MISTRAL_API_KEY` a local OpenAI-compatible stub still drives the ReAct
 tool loop so the keyless demo produces a real lookup trace.
 
@@ -714,7 +716,7 @@ The board opens in operator mode. The header reads LONDON DUTY BOARD. Map layers
 
 ## 11. Next phase: Flink Agents as the city operations job
 
-**Status:** 5.0–5.11 implemented · **Owner:** Ian Brooks · **Created:** 22 December 2026
+**Status:** 5.0–5.12 implemented · **Owner:** Ian Brooks · **Created:** 22 December 2026
 
 Phase 2.5 proved Apache Flink Agents 0.4.0 on this cluster. Camera
 observations enter a custom `@action` graph keyed by camera. Classify and
@@ -757,7 +759,7 @@ Every idea maps to a phase. Deferred items stay named so they are not lost.
 | Short-term memory per camera or appliance | 5.9 |
 | Domain sub-agents | 5.10 |
 | Trace Log and Agents metrics on the console | 5.11 |
-| Decision models, long-term vector memory, Skills packaging | 5.12 deferred |
+| Decision models, long-term vector memory, Skills packaging | 5.12 |
 | Model routing (Java API only) | Out of scope for this PyFlink job |
 | `agent_decide` as a ReAct tool | Out of scope: the job would approve itself |
 
@@ -791,9 +793,9 @@ detectors.
 | **5.9 — `@action` graph and short-term memory** | **Implemented.** `detector.py` stays the pure functions. `CityOpsAgent` classifies and throttles camera observations in `@action` methods keyed by camera. Short-term memory holds throttle state plus the last kind and last recommendation. ReAct runs only on stale, dead, infrastructure-fault, dock extreme, route-advisory, corridor blockage, and replay. The gate still emits `PENDING_APPROVAL`; corridor-degraded stays informational `EXECUTED`. A bounded two-observation run on `JamCams_00001.01403` produced `act-b91be357f28a` then `act-cb50b9cb4b03` with `evidence.memory.seen_before` true and `last_action_id` of the first ticket. Live job `7aa269bb` stayed RUNNING; pending camera tickets kept `evidence.memory` and the ReAct tool trace, and a second breach on the same camera set `seen_before`. Last recommendations stay card-sized so the Kafka Action State Store records remain under the broker limit. | 1 d | One Agents path owns the camera key from observation to pending ticket. Memory survives a second breach on the same camera. |
 | **5.10 — Domain sub-agents** | **Implemented.** Parent `CityOpsAgent` delegates to camera, mobility, transit, and emergency ReAct sub-agents in the same job. Camera kinds go to camera, dock-rebalance to mobility, route-advisory to transit, and corridor tickets to emergency, which then asks the camera sub-agent for stills ahead. `evidence.react.subagents` records that lineage. Live job `bc01de72` stayed RUNNING. Corridor-degraded `cor-8efde6877c2d` and `cor-607ca241f9f4` showed `emergency → camera` and `lookup_vision`. After a TaskManager restart the job restored from checkpoint and those action ids were not submitted to the sub-agents again. HITL approve `act-e4d0fc604a3e` reached `EXECUTED`; reject `act-23f49f8e8393` reached `REJECTED`. `MISTRAL_API_KEY` stayed unset, so the stub still produced real lookups. `e2e-check.sh` printed E2E PASS in 520s; the injected corridor `cor-e8d52b362814` also carried `emergency → camera` and `lookup_vision`. | 1 d | Emergency ticket shows a camera sub-agent lookup. Checkpoint restore reuses the recorded sub-agent result. |
 | **5.11 — Trace Log on the console** | **Implemented.** Each draft stamps `evidence.trace` with the model, sub-agents, tools, vision label, and draft time. The agent card shows that lineage under Trace Log / Why this was proposed. Live job `7d4a767e` stayed RUNNING. Pending corridor-blocked `B332 [Poplar]` opened to `Model streamhouse-react-stub`, `Sub-agent emergency → camera`, `lookup_vision`, `Vision queued`, and draft time. Camera ticket `act-41ceb8323f4c` approved to `EXECUTED`; `act-82cb42422e38` rejected to `REJECTED`. `MISTRAL_API_KEY` stayed unset, so the stub still produced real lookups. `e2e-check.sh` printed E2E PASS in 759s; injected corridor `cor-77050eb40c4d` carried the same Trace Log. Checkpoint later settled to 1.16 MB / 39 ms. | ½ d | Opening a pending card shows how the recommendation was produced. |
-| **5.12 — Deferred pack** | Decision models for a typed risk score; long-term vector memory over the audit trail; a city-ops Skill that packages Ossie and HITL instructions. SQL over `iceberg_agent_audit` remains the first history tool. Ossie YAML remains the governed definition. | — | Documented only. Start after 5.11 if a scoring model or vector store is actually on the stack. |
+| **5.12 — Decision models, vector memory, Skills** | **Implemented.** Each draft stamps `evidence.risk` from the Flink Agents decision model (`low` / `medium` / `high`) and `evidence.ltm` from Chroma over compact HITL notes. The city-ops Skill packages the Ossie 600000 ms SLA and the HITL write path onto the ReAct children. SQL over `iceberg_agent_audit` remains the first history tool. Ossie YAML remains the governed definition. Live job `d3dca084` stayed RUNNING. Pending corridor-blocked `E422 [Euston]` opened to `Risk high` and `Similar past decision cor-e9d5fa2caeba`. Camera ticket `act-a77b6a923a4a` approved to `EXECUTED`; `act-d33cbf6a4c24` rejected to `REJECTED`. `MISTRAL_API_KEY` stayed unset, so the stub still produced real lookups and `POST /v1/decisions`. `e2e-check.sh` printed E2E PASS in 1061s; injected corridor `cor-17634d96f54a` carried `emergency → camera`, `lookup_vision`, and a medium risk stamp. Checkpoint later settled to 1.17 MB / 62 ms. | ½ d | Opening a pending card shows the typed risk and one similar past HITL note. HITL still required. |
 
-**Total for 5.0–5.11:** ~8½ days.
+**Total for 5.0–5.12:** ~9 days.
 
 **Rollback:** `AGENT_RUNTIME=framework` skips every Agents phase.
 `VISION_CORRIDOR=0` skips 5.6–5.8 and leaves stills as console-only evidence.

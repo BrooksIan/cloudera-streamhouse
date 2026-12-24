@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from typing import Any
 
+import city_skill
 import mcp_tools
 import ossie
 import react_enrich
@@ -142,12 +143,18 @@ def build_domain_agent(name: str):
     from flink_agents.api.tools.tool import Tool
 
     spec = DOMAINS[name]
+    skill_line = city_skill.skill_instructions()
     prompt = Prompt.from_messages(
         messages=[
-            ChatMessage.of(MessageRole.SYSTEM, spec["prompt"]),
+            ChatMessage.of(MessageRole.SYSTEM, f"{spec['prompt']} {skill_line}"),
             ChatMessage.of(MessageRole.USER, USER_PROMPT),
         ],
     )
+    skills = None
+    skill_root = city_skill.skill_dir()
+    if (skill_root / city_skill.SKILL_NAME / "SKILL.md").is_file():
+        from flink_agents.api.skills import Skills
+        skills = Skills.from_local_dir(str(skill_root))
     agent = ReActAgent(
         chat_model=ResourceDescriptor(
             clazz=ResourceName.ChatModel.OPENAI_COMPLETIONS_SETUP,
@@ -157,6 +164,7 @@ def build_domain_agent(name: str):
         ),
         prompt=prompt,
         output_schema=react_enrich.ReactResult,
+        skills=skills,
     )
     agent.add_resource(
         "mistral_connection",

@@ -21,9 +21,11 @@ from flink_agents.api.resource import ResourceType
 from flink_agents.api.runner_context import RunnerContext
 from flink_agents.api.subagent import InternalSubagentResourceDescriptorBuilder
 
+import audit_memory
 import city_ops
 import domain_agents
 import react_enrich
+import risk_score
 
 
 def _read_memory(ctx: RunnerContext) -> dict[str, Any]:
@@ -176,6 +178,7 @@ class CityOpsAgent(Agent):
             merged.get("recommendation")
         )
         merged["status"] = action.get("status") or "PENDING_APPROVAL"
+        merged = _stamp_risk_and_memory(merged, ctx)
         memory = city_ops.next_memory(
             _read_memory(ctx),
             str(merged.get("kind") or ""),
@@ -190,9 +193,55 @@ class CityOpsAgent(Agent):
         ctx.send_event(OutputEvent(output=merged))
 
 
+def _stamp_risk_and_memory(action: dict, ctx: RunnerContext) -> dict:
+    """Attach a typed risk score and one similar HITL note. Gate stays unchanged."""
+    try:
+        evidence = json.loads(action.get("evidence") or "{}")
+        if not isinstance(evidence, dict):
+            evidence = {"detail": action.get("evidence")}
+    except (TypeError, ValueError):
+        evidence = {"detail": action.get("evidence")}
+    risk = risk_score.score_ticket(action, ctx)
+    evidence["risk"] = risk
+    similar = audit_memory.recall(
+        str(action.get("camera_id") or ""),
+        str(action.get("kind") or ""),
+        str(action.get("recommendation") or ""),
+    )
+    if similar:
+        evidence["ltm"] = similar
+    trace = evidence.get("trace")
+    if isinstance(trace, dict):
+        trace["risk"] = risk.get("label")
+        if similar:
+            trace["similar"] = similar.get("action_id")
+        evidence["trace"] = trace
+    stamped = dict(action)
+    stamped["evidence"] = json.dumps(evidence)
+    stamped["status"] = action.get("status") or "PENDING_APPROVAL"
+    audit_memory.remember({
+        "action_id": action.get("action_id"),
+        "camera_id": action.get("camera_id"),
+        "kind": action.get("kind"),
+        "status": stamped["status"],
+        "recommendation": action.get("recommendation"),
+    })
+    return stamped
+
+
 def build_city_ops_agent() -> CityOpsAgent:
     """Register the four domain ReAct children on the parent agent."""
     agent = CityOpsAgent()
+    agent.add_resource(
+        "risk_connection",
+        ResourceType.DECISION_MODEL_CONNECTION,
+        risk_score.decision_connection_descriptor(),
+    )
+    agent.add_resource(
+        "risk_model",
+        ResourceType.DECISION_MODEL,
+        risk_score.decision_setup_descriptor(),
+    )
     for name, spec in domain_agents.DOMAINS.items():
         agent.add_resource(
             name,

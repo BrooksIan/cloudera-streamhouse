@@ -13,6 +13,9 @@ import os
 import re
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+import audit_memory
+import risk_score
+
 PORT = int(os.environ.get("PORT", "8090"))
 CAMERA_RE = re.compile(r"JamCams_[0-9.]+|[A-Za-z0-9_.:-]{3,}")
 TOOL_ORDER = (
@@ -341,6 +344,82 @@ def plan(body: dict) -> dict:
     }
 
 
+def _usage() -> dict:
+    return {
+        "input_tokens": 1,
+        "input_tokens_details": {"cache_write_tokens": 0, "cached_tokens": 0},
+        "output_tokens": 1,
+        "output_tokens_details": {"reasoning_tokens": 0},
+        "total_tokens": 2,
+    }
+
+
+def embed(body: dict) -> dict:
+    raw = body.get("input")
+    if isinstance(raw, list):
+        texts = [str(item) for item in raw]
+    else:
+        texts = [str(raw or "")]
+    model = body.get("model") or "streamhouse-react-stub"
+    return {
+        "object": "list",
+        "model": model,
+        "data": [
+            {
+                "object": "embedding",
+                "index": index,
+                "embedding": audit_memory.embed_text(text),
+            }
+            for index, text in enumerate(texts)
+        ],
+        "usage": {"prompt_tokens": 1, "total_tokens": 1},
+    }
+
+
+def decide(body: dict) -> dict:
+    text = body.get("input")
+    if not isinstance(text, str):
+        text = json.dumps(text or "")
+    scored = risk_score.score_from_text(text)
+    index = risk_score.LEVELS.index(scored["label"])
+    probabilities = []
+    for level, label in enumerate(risk_score.LEVELS):
+        probabilities.append({
+            "label": str(level),
+            "value": level,
+            "probability": 0.8 if level == index else 0.1,
+        })
+    answers = []
+    for question in body.get("questions") or []:
+        name = question.get("name") if isinstance(question, dict) else None
+        qtype = (question.get("type") if isinstance(question, dict) else None) or "score"
+        if qtype == "score":
+            answers.append({
+                "type": "score",
+                "name": name,
+                "score": float(index),
+                "confidence": 0.8,
+                "probabilities": probabilities,
+            })
+        elif qtype == "predicate":
+            answers.append({
+                "type": "predicate",
+                "name": name,
+                "probability": 0.2 if scored["label"] == "low" else 0.8,
+            })
+        else:
+            answers.append({
+                "type": "refusal",
+                "name": name,
+                "reason": "stub scores risk only",
+            })
+    return {
+        "model": body.get("model") or "streamhouse-react-stub",
+        "answers": answers,
+        "usage": _usage(),
+    }
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt: str, *args) -> None:
         print("[react-stub] " + (fmt % args), flush=True)
@@ -367,8 +446,16 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError:
             self._send(400, {"error": "invalid json"})
             return
-        if self.path.rstrip("/").endswith("/chat/completions"):
-            self._send(200, plan(body if isinstance(body, dict) else {}))
+        payload = body if isinstance(body, dict) else {}
+        path = self.path.rstrip("/")
+        if path.endswith("/chat/completions"):
+            self._send(200, plan(payload))
+            return
+        if path.endswith("/embeddings"):
+            self._send(200, embed(payload))
+            return
+        if path.endswith("/decisions"):
+            self._send(200, decide(payload))
             return
         self._send(404, {"error": "not found"})
 

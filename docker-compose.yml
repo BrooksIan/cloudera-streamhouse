@@ -153,6 +153,7 @@ services:
       - flink-lib:/opt/flink/lib
       - flink-checkpoints:/opt/flink/checkpoints
       - ./semantics:/semantics:ro
+      - ./agent:/agent:ro
 
   # Submits the SQL job, then exits; the job runs detached on the cluster.
   flink-sql-runner:

@@ -75,6 +75,8 @@ type TraceSlice = {
   subagents?: string[];
   vision?: string;
   elapsed_ms?: number;
+  risk?: string;
+  similar?: string;
 };
 
 function parseTrace(evidenceJson: string): TraceSlice | null {
@@ -88,9 +90,15 @@ function parseTrace(evidenceJson: string): TraceSlice | null {
         subagents?: string[];
       };
       vision?: { label?: string; visually_blind?: boolean };
+      risk?: { label?: string };
+      ltm?: { action_id?: string; note?: string };
     };
     if (ev.trace && (ev.trace.tools?.length || ev.trace.subagents?.length || ev.trace.model)) {
-      return ev.trace;
+      return {
+        ...ev.trace,
+        risk: ev.trace.risk || ev.risk?.label,
+        similar: ev.trace.similar || ev.ltm?.action_id,
+      };
     }
     const react = ev.react;
     if (!react) return null;
@@ -106,6 +114,8 @@ function parseTrace(evidenceJson: string): TraceSlice | null {
       tools,
       subagents,
       vision,
+      risk: ev.risk?.label,
+      similar: ev.ltm?.action_id,
     };
   } catch {
     return null;
@@ -137,6 +147,14 @@ function traceLines(evidenceJson: string, operatorMode: boolean): string[] {
   if (typeof trace.elapsed_ms === "number" && Number.isFinite(trace.elapsed_ms)) {
     const ms = Math.max(0, Math.round(trace.elapsed_ms));
     lines.push(operatorMode ? `Draft ${ms} ms` : `draft ${ms} ms`);
+  }
+  if (trace.risk) {
+    lines.push(operatorMode ? `Risk ${trace.risk}` : `risk ${trace.risk}`);
+  }
+  if (trace.similar) {
+    lines.push(operatorMode
+      ? `Similar past decision ${trace.similar}`
+      : `similar ${trace.similar}`);
   }
   return lines;
 }
