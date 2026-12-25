@@ -1,6 +1,6 @@
 # Fluss / Flink performance baseline (phase 6.0)
 
-Measured 23 Dec 2026 on the warm Fluss profile (`FLUSS_SINK=1`, `CAMERA_STATE_SOURCE=fluss`). Later phases cite these numbers. No serving or compute path changed in 6.0. Phase 6.1 through 6.8 numbers are at the end of this page.
+Measured 23 Dec 2026 on the warm Fluss profile (`FLUSS_SINK=1`, `CAMERA_STATE_SOURCE=fluss`). Later phases cite these numbers. No serving or compute path changed in 6.0. Phase 6.1 through 6.8 numbers, then the serving retain and changelog log TTL results, are at the end of this page.
 
 Stack at measurement: 889 cameras, ~5,500–6,000 live buses, `fluss_agent_action` 233,766 keys, `jamcam.observations` 2.11 million records, `city.bus-gps` 21.2 million records. BFF poll interval is `FLUSS_POLL_MS=10000`.
 
@@ -229,3 +229,17 @@ Measured 24 Dec 2026 evening on the warm Fluss profile. Lookup now deletes bus a
 | JamCam `/api/camera-image/:id` | **336–352 ms** every fetch | first fetch **336–352 ms**, same 30 s bucket **2 ms** (`X-Image-Cache: hit`) |
 
 The duty board stayed LIVE with 890 cameras, about 3,000 buses, HITL on, and pending corridor cards. Lookup memory was **1.63 GiB** after the first 510k-key action scan and retain pass. After that table shrank, a lookup recreate scanned 60,000 remaining keys and settled at **300 MiB**. Warmup and retain now drop the scan list and collect garbage so a later large pass does not keep that spike. BFF stayed at **81 MiB**.
+
+## Changelog log TTL
+
+Measured 24 Dec 2026 evening on the warm Fluss profile. Live PK tables now keep one day of changelog (`table.log.ttl`) and two hours of local segments (`table.log.local-ttl`). Remote log storage is already on, so expired local copies stay readable from the remote tier until the one-day log TTL. Current KV rows are unchanged. `ALTER TABLE ... SET` applied the options on the 12 live tables without dropping them. New clusters get the same WITH options from `job-fluss.sql`, `job-fluss-full.sql`, `job-fluss-dual.sql`, and the agent action/corridor CREATE TABLE statements. `flink/submit-job.sh` re-applies the ALTER on Fluss submit.
+
+| Path | Before | After |
+|---|---|---|
+| Tablet `/tmp/fluss/data` | **8.7G** | **4.5G** |
+| `fluss_camera_state` local dir | **5.9G** | **1.9G** |
+| `fluss_agent_action` local dir | **592M** | **414M** |
+| Lookup `/health` | 890 cameras | **890** cameras, 3,013 buses, 32,820 action keys |
+| Board | LIVE, HITL on | LIVE, HITL on, 24 executed `route-advisory` cards |
+
+`./tools/e2e-check.sh 900` printed **E2E PASS in 797s**. Domain ReAct showed `dock-rebalance=1 route-advisory=1 corridor=1`. SQL `680f596a`, agent `94b1b342`, and Iceberg append `ef092bcd` stayed RUNNING. Lookup RSS was **676 MiB**. BFF was **69 MiB**.
