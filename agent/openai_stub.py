@@ -24,6 +24,8 @@ TOOL_ORDER = (
     "lookup_weather",
     "city_camera_state",
     "lookup_camera_history",
+    "city_road_watch",
+    "city_fleet_freshness",
 )
 KIND_TOOL_ORDER = {
     "dock-rebalance": ("lookup_dock", "lookup_transit", "lookup_weather"),

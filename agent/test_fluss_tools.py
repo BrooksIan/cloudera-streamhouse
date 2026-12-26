@@ -738,6 +738,35 @@ class McpToolkitTest(unittest.TestCase):
             "lookup_camera_history",
         )
 
+        road = openai_stub.plan({
+            "messages": body["messages"] + [
+                {"role": "assistant", "tool_calls": [{"function": {"name": "city_camera_state"}}]},
+                {"role": "tool", "content": "{\"camera_id\":\"JamCams_1\"}"},
+                {"role": "assistant", "tool_calls": [{"function": {"name": "lookup_camera_history"}}]},
+                {"role": "tool", "content": "{\"ok\":true,\"source\":\"iceberg\"}"},
+            ],
+            "tools": tools,
+        })
+        self.assertEqual(
+            road["choices"][0]["message"]["tool_calls"][0]["function"]["name"],
+            "city_road_watch",
+        )
+        fleet = openai_stub.plan({
+            "messages": body["messages"] + [
+                {"role": "assistant", "tool_calls": [{"function": {"name": "city_camera_state"}}]},
+                {"role": "tool", "content": "{\"camera_id\":\"JamCams_1\"}"},
+                {"role": "assistant", "tool_calls": [{"function": {"name": "lookup_camera_history"}}]},
+                {"role": "tool", "content": "{\"ok\":true,\"source\":\"iceberg\"}"},
+                {"role": "assistant", "tool_calls": [{"function": {"name": "city_road_watch"}}]},
+                {"role": "tool", "content": "{\"ok\":true,\"blind_count\":0}"},
+            ],
+            "tools": tools,
+        })
+        self.assertEqual(
+            fleet["choices"][0]["message"]["tool_calls"][0]["function"]["name"],
+            "city_fleet_freshness",
+        )
+
     def test_stub_never_selects_agent_decide(self):
         body = {
             "messages": [{"role": "user", "content": "camera_id: JamCams_1"}],

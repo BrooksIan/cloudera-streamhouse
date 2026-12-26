@@ -17,7 +17,9 @@ MCP server on `/mcp/read`.
 - `city_camera_history` with `camera_id` when the ticket should cite
   yesterday.
 - `city_road_watch` when works or a closure may have no fresh camera.
+  Road-watch carries the duty-case rules for that read.
 - `city_fleet_freshness` when the draft needs the Ossie fleet SLA count.
+  Fleet-freshness carries the Ossie count rules for that read.
 - `city_corridor_history` for a corridor post-mortem.
 - `agent_pending_actions` and `agent_audit_tail` as read-only HITL context.
 

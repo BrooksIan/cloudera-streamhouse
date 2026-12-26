@@ -26,11 +26,14 @@ class SkillPackTest(unittest.TestCase):
         self.assertTrue(city_skill.skills_ready())
         self.assertEqual(
             city_skill.skill_names_for_domain("camera"),
-            ("city-ops", "camera-ops", "corridor-ops", "history-ops", "mcp-read"),
+            (
+                "city-ops", "camera-ops", "corridor-ops", "history-ops", "mcp-read",
+                "road-watch", "fleet-freshness",
+            ),
         )
         self.assertEqual(
             city_skill.skill_names_for_domain("emergency"),
-            ("city-ops", "corridor-ops", "history-ops"),
+            ("city-ops", "corridor-ops", "history-ops", "road-watch"),
         )
         self.assertIn("lookup_camera", city_skill.skill_text("camera-ops"))
         self.assertIn("lookup_vision", city_skill.skill_text("corridor-ops"))
@@ -39,10 +42,16 @@ class SkillPackTest(unittest.TestCase):
         self.assertIn("lookup_camera_history", city_skill.skill_text("history-ops"))
         self.assertIn("city_camera_state", city_skill.skill_text("mcp-read"))
         self.assertIn("agent_decide", city_skill.skill_text("mcp-read"))
+        self.assertIn("city_road_watch", city_skill.skill_text("road-watch"))
+        self.assertIn("blind_count", city_skill.skill_text("road-watch"))
+        self.assertIn("city_fleet_freshness", city_skill.skill_text("fleet-freshness"))
+        self.assertIn("sla_breach_count", city_skill.skill_text("fleet-freshness"))
         self.assertIn("Camera-ops Skill", city_skill.skill_instructions("camera"))
         self.assertIn("Corridor-ops Skill", city_skill.skill_instructions("emergency"))
         self.assertIn("history-ops", city_skill.SKILL_NAMES)
         self.assertIn("mcp-read", city_skill.SKILL_NAMES)
+        self.assertIn("road-watch", city_skill.SKILL_NAMES)
+        self.assertIn("fleet-freshness", city_skill.SKILL_NAMES)
 
 
 class RiskScoreTest(unittest.TestCase):

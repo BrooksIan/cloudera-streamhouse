@@ -1,6 +1,6 @@
 # Fluss / Flink performance baseline (phase 6.0)
 
-Measured 23 Dec 2026 on the warm Fluss profile (`FLUSS_SINK=1`, `CAMERA_STATE_SOURCE=fluss`). Later phases cite these numbers. No serving or compute path changed in 6.0. Phase 6.1 through 6.8 numbers, then the serving retain, changelog log TTL, prefix lookup, and changelog tail results, are at the end of this page.
+Measured 23 Dec 2026 on the warm Fluss profile (`FLUSS_SINK=1`, `CAMERA_STATE_SOURCE=fluss`). Later phases cite these numbers. No serving or compute path changed in 6.0. Phase 6.1 through 6.8 numbers, then the serving retain, changelog log TTL, prefix lookup, changelog tail, and remaining-leftover probe results, are at the end of this page.
 
 Stack at measurement: 889 cameras, ~5,500–6,000 live buses, `fluss_agent_action` 233,766 keys, `jamcam.observations` 2.11 million records, `city.bus-gps` 21.2 million records. BFF poll interval is `FLUSS_POLL_MS=10000`.
 
@@ -270,3 +270,23 @@ Measured 26 Dec 2026 on the warm Fluss profile. Flink SQL can read `fluss_agent_
 | Lookup `/changelog/actions/tail?limit=8` | **0.05–0.09 s**, retain deletes plus one insert |
 
 After the Docker restart that followed a full host disk, the agent plan had grown to 65,701 bytes and Java `writeUTF` rejected it. Domain children already register the lookup tools, so the environment copies were removed. The live plan measured 56,298 bytes and agent job `e8bc58e4` submitted. The TaskManager then exited 127 after a chromadb native SIGSEGV. The LTM persist dir had grown to **46G** (`link_lists.bin` apparent size **3.7T**). The 512 MiB cap now runs before Chroma opens and again after each remember. After the oversized index was removed, `docker start streamhouse-flink-taskmanager-1` brought SQL `f3ef7932`, agent `e8bc58e4`, and Iceberg append `5b4b12d7` back to RUNNING. Lookup then listed **890** cameras, **3,991** buses, and **134** trains. The board stayed LIVE with HITL on and 776 pending cards.
+
+## Remaining leftover probe
+
+Measured 26 Dec 2026 on the warm Fluss profile. Versioned merge, aggregation merge, and log tables work on new Fluss 1.0 tables. Live serving stays on the last-row PK tables. Merge engine and `table.kv.ttl` cannot be ALTERed onto the live GPS tables, GPS timestamps are STRING, and versioned/aggregation tables ignore deletes, so retain could not drop stale keys. The last 1,600 bus changelog records and 200 train records had **0** timestamp regressions. Probe tables were dropped. The 13 live `fluss` tables stayed in place.
+
+| Path | Result |
+|---|---|
+| Last-row probe, newer then older | kept the older row (`fix_ms=1000`) |
+| Versioned probe, newer then older | kept the newer row (`fix_ms=2000`) |
+| Versioned CREATE with STRING `timestamp` | rejected: version column must be INT, BIGINT, TIMESTAMP, or TIMESTAMP_LTZ |
+| `ALTER TABLE ... SET ('table.merge-engine' = 'versioned')` | rejected: option cannot be altered |
+| `ALTER TABLE ... SET ('table.kv.ttl' = '5 min')` | rejected: option cannot be altered |
+| Aggregation probe, three `pending=1` writes | `pending=3` |
+| SQL `DELETE` on versioned / aggregation | rejected |
+| pyfluss `delete` on versioned / aggregation | returned success; lookup still found the row |
+| Log table probe, two JamCam observations | both rows remained readable |
+| Live `fluss_bus_state` / `fluss_train_state` | last-row, no `table.kv.ttl`, no merge-engine |
+| Lake / Gateway / TypeScript client | Fluss 1.0.0, History Iceberg 1.12.0, no lake jars, no Gateway service, no official TypeScript client |
+
+SQL `f3ef7932`, agent `869d56e7`, and Iceberg append `5b4b12d7` stayed RUNNING. History camera query returned **80** rows in **23.7 s**. Lookup listed **890** cameras, **3,914** buses, and **146** trains. The board stayed LIVE with HITL on.

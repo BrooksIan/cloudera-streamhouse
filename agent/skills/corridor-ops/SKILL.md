@@ -15,6 +15,7 @@ Use this skill for corridor-blocked and corridor-degraded tickets.
 - Call `lookup_appliance` with `appliance_id`.
 - Call `lookup_incident` with `incident_id`.
 - Call `lookup_disruption` when `disruption_id` is set.
+- Road-watch owns the duty-case picture. Camera ReAct calls `city_road_watch`.
 - Call `lookup_weather` for london.
 - Call `lookup_corridor_history` with `appliance_id`.
 - The camera sub-agent calls `lookup_vision` for a fresh JamCam ahead.

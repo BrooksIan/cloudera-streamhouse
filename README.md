@@ -139,7 +139,7 @@ The Fluss profile uses the solid Fluss path. The default Compose stack uses the 
 | Fluss | Current-state PK tables for cameras, docks, buses, trains, actions, and the other city entities |
 | Lookup sidecar | HTTP point lookup, prefix lookup, scan, changelog follow, changelog tail, and a bounded live-action cache over those PK tables (`:8088`, Compose network only) |
 | Iceberg on MinIO | Day-partitioned observation, corridor, and HITL audit history. The append job reads Kafka; History queries read Iceberg |
-| Flink Agents watchdog | Freshness-SLA detector, city-ops parent with camera, mobility, transit, and emergency ReAct sub-agents, compact Trace Log with typed risk and similar past HITL notes, city-ops plus camera, corridor, mobility, transit, history, and MCP-read Skills, Fluss lookups plus MCP reads and JamCam vision, Mistral-backed (or stub/rule) recommender, HITL gate, executor |
+| Flink Agents watchdog | Freshness-SLA detector, city-ops parent with camera, mobility, transit, and emergency ReAct sub-agents, compact Trace Log with typed risk and similar past HITL notes, city-ops plus camera, corridor, mobility, transit, history, MCP-read, road-watch, and fleet-freshness Skills, Fluss lookups plus MCP reads and JamCam vision, Mistral-backed (or stub/rule) recommender, HITL gate, executor |
 | MCP city tools | Streamable HTTP on `:8092/mcp`: camera/dock/transit lookups, corridor history, pending actions, HITL decide, audit tail |
 | Pull agent | Keyless chat on `:8093/ask` over those MCP tools; camera answers cite the Ossie SLA |
 | Camera replay | One Iceberg observation, classified by the agent detector, enters the ReAct join as a `replay-freshness` proposal |
@@ -194,7 +194,7 @@ On Cloudera, the same topology maps to Cloudera Flow Management (NiFi) for captu
 ## Documentation
 
 - [`docs/design.md`](docs/design.md) — full design: Streamhouse definition distilled, gap analysis, Cloudera pillar mapping, reference architecture, Flink-Agents framing, demo program, run guide, Ossie semantic layer, the project MCP server, the §11 Flink Agents plan, and the §12 Fluss/Flink performance track.
-- [`docs/fluss-baseline.md`](docs/fluss-baseline.md) — phase 6.0 Fluss/Flink serving, checkpoint, and restart numbers, plus the 6.1–6.8 results: native lookups, Fluss GPS tables, changelog serving, camera PK changelog, PK-only SQL, event-time city context, partial updates, the lake-tiering decision, retain, log TTL, prefix lookup, and changelog tail. Re-measure with `./tools/fluss-baseline.sh`.
+- [`docs/fluss-baseline.md`](docs/fluss-baseline.md) — phase 6.0 Fluss/Flink serving, checkpoint, and restart numbers, plus the 6.1–6.8 results: native lookups, Fluss GPS tables, changelog serving, camera PK changelog, PK-only SQL, event-time city context, partial updates, the lake-tiering decision, retain, log TTL, prefix lookup, changelog tail, and the remaining-leftover probe. Re-measure with `./tools/fluss-baseline.sh`.
 - [`docs/demo-script.md`](docs/demo-script.md) — presenter recording cuts and a live duty walkthrough of the board.
 - Data sources: [TfL JamCams](https://www.tfl.gov.uk/info-for/open-data-users/), [BODS](https://data.bus-data.dft.gov.uk/), [TfL Open Data licence](https://tfl.gov.uk/corporate/terms-and-conditions/open-data-policy) — console displays *Contains TfL Open Data (JamCams)* attribution.
 
