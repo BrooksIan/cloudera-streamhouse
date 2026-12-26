@@ -13,6 +13,19 @@ INCIDENT_RESOLVED_TTL_MS = 10 * 60_000
 PENDING_KEEP = 20_000
 PENDING_MAX_AGE_MS = 6 * 60 * 60_000
 RESOLVED_KEEP = 1_000
+CHANGE_NAMES = {
+    "+I": "insert",
+    "-I": "insert",
+    "+U": "update_after",
+    "-U": "update_before",
+    "-D": "delete",
+    "+D": "delete",
+}
+
+
+def changelog_change_name(change: Any) -> str:
+    text = str(change or "").strip()
+    return CHANGE_NAMES.get(text, text or "unknown")
 
 
 def parse_ts_ms(value: Any) -> float | None:

@@ -1,6 +1,6 @@
 # Fluss / Flink performance baseline (phase 6.0)
 
-Measured 23 Dec 2026 on the warm Fluss profile (`FLUSS_SINK=1`, `CAMERA_STATE_SOURCE=fluss`). Later phases cite these numbers. No serving or compute path changed in 6.0. Phase 6.1 through 6.8 numbers, then the serving retain, changelog log TTL, and prefix lookup results, are at the end of this page.
+Measured 23 Dec 2026 on the warm Fluss profile (`FLUSS_SINK=1`, `CAMERA_STATE_SOURCE=fluss`). Later phases cite these numbers. No serving or compute path changed in 6.0. Phase 6.1 through 6.8 numbers, then the serving retain, changelog log TTL, prefix lookup, and changelog tail results, are at the end of this page.
 
 Stack at measurement: 889 cameras, ~5,500–6,000 live buses, `fluss_agent_action` 233,766 keys, `jamcam.observations` 2.11 million records, `city.bus-gps` 21.2 million records. BFF poll interval is `FLUSS_POLL_MS=10000`.
 
@@ -256,3 +256,17 @@ Measured 26 Dec 2026 on the warm Fluss profile. `fluss_agent_action` stays keyed
 | MCP `city_camera_state` `JamCams_00001.01403` | `actionLookup=prefix`, **10** tickets |
 
 The TaskManager had OOMKilled (exit 137) about six hours earlier, the same 6 GB limit recorded in 6.0. After `docker start streamhouse-flink-taskmanager-1`, SQL `680f596a`, agent `94b1b342`, and Iceberg append `ef092bcd` returned to RUNNING. Lookup then listed **4,115** buses and **140** trains. HITL stayed on.
+
+## Changelog tail
+
+Measured 26 Dec 2026 on the warm Fluss profile. Flink SQL can read `fluss_agent_action$changelog` and `$binlog` as batch virtual tables. Those jobs take the last Flink slot, so History cannot query while they run. Lookup `GET /changelog/{name}/tail` reads the same PK changelog through pyfluss and returns each record with its change type. Serving follow still collapses to the latest row per key. No live PK table was dropped, and no standing `$changelog` job was submitted.
+
+| Path | Result |
+|---|---|
+| `$changelog` earliest LIMIT 8 | **24.82 s**, 8 insert rows; spare slot occupied |
+| `$binlog` earliest LIMIT 6 | **103.91 s**, 6 insert rows with `before`/`after` |
+| Lookup `/changelog/cameras/tail?limit=8` | **0.06–0.12 s**, 4 `update_before` and 4 `update_after` |
+| Lookup `/changelog/buses/tail?limit=8` | **0.15 s**, 8 retain `delete` records |
+| Lookup `/changelog/actions/tail?limit=8` | **0.05–0.09 s**, retain deletes plus one insert |
+
+After the Docker restart that followed a full host disk, the agent plan had grown to 65,701 bytes and Java `writeUTF` rejected it. Domain children already register the lookup tools, so the environment copies were removed. The live plan measured 56,298 bytes and agent job `e8bc58e4` submitted. The TaskManager then exited 127 after a chromadb native SIGSEGV. The LTM persist dir had grown to **46G** (`link_lists.bin` apparent size **3.7T**). The 512 MiB cap now runs before Chroma opens and again after each remember. After the oversized index was removed, `docker start streamhouse-flink-taskmanager-1` brought SQL `f3ef7932`, agent `e8bc58e4`, and Iceberg append `5b4b12d7` back to RUNNING. Lookup then listed **890** cameras, **3,991** buses, and **134** trains. The board stayed LIVE with HITL on and 776 pending cards.

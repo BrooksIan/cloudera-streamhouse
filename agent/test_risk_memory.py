@@ -26,14 +26,23 @@ class SkillPackTest(unittest.TestCase):
         self.assertTrue(city_skill.skills_ready())
         self.assertEqual(
             city_skill.skill_names_for_domain("camera"),
-            ("city-ops", "camera-ops", "corridor-ops"),
+            ("city-ops", "camera-ops", "corridor-ops", "history-ops", "mcp-read"),
+        )
+        self.assertEqual(
+            city_skill.skill_names_for_domain("emergency"),
+            ("city-ops", "corridor-ops", "history-ops"),
         )
         self.assertIn("lookup_camera", city_skill.skill_text("camera-ops"))
         self.assertIn("lookup_vision", city_skill.skill_text("corridor-ops"))
         self.assertIn("lookup_dock", city_skill.skill_text("mobility-ops"))
         self.assertIn("lookup_journey", city_skill.skill_text("transit-ops"))
+        self.assertIn("lookup_camera_history", city_skill.skill_text("history-ops"))
+        self.assertIn("city_camera_state", city_skill.skill_text("mcp-read"))
+        self.assertIn("agent_decide", city_skill.skill_text("mcp-read"))
         self.assertIn("Camera-ops Skill", city_skill.skill_instructions("camera"))
         self.assertIn("Corridor-ops Skill", city_skill.skill_instructions("emergency"))
+        self.assertIn("history-ops", city_skill.SKILL_NAMES)
+        self.assertIn("mcp-read", city_skill.SKILL_NAMES)
 
 
 class RiskScoreTest(unittest.TestCase):
@@ -94,6 +103,23 @@ class AuditMemoryTest(unittest.TestCase):
         self.assertIsNotNone(hit)
         self.assertEqual(hit["action_id"], "act-past")
         self.assertIn("APPROVED", hit["note"])
+
+    def test_trim_keeps_collection_card_sized(self):
+        previous = audit_memory.MAX_NOTES
+        audit_memory.MAX_NOTES = 2
+        try:
+            for idx in range(4):
+                audit_memory.remember({
+                    "action_id": f"act-{idx}",
+                    "camera_id": "JamCams_1",
+                    "kind": "camera-stale",
+                    "decision": "APPROVED",
+                    "outcome": f"note {idx}",
+                })
+            col = audit_memory._collection()
+            self.assertLessEqual(col.count(), 2)
+        finally:
+            audit_memory.MAX_NOTES = previous
 
 
 if __name__ == "__main__":

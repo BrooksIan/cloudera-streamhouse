@@ -11,12 +11,14 @@ SKILL_NAMES = (
     "corridor-ops",
     "mobility-ops",
     "transit-ops",
+    "history-ops",
+    "mcp-read",
 )
 DOMAIN_SKILLS = {
-    "camera": ("city-ops", "camera-ops", "corridor-ops"),
+    "camera": ("city-ops", "camera-ops", "corridor-ops", "history-ops", "mcp-read"),
     "mobility": ("city-ops", "mobility-ops"),
     "transit": ("city-ops", "transit-ops"),
-    "emergency": ("city-ops", "corridor-ops"),
+    "emergency": ("city-ops", "corridor-ops", "history-ops"),
 }
 DOMAIN_LINES = {
     "camera": (

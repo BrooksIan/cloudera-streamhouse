@@ -10,6 +10,7 @@ owns the Fluss connection and exposes current-state tables as JSON:
   GET /prefix/actions/{id}     — prefix lookup of actions for one camera/dock/line/appliance
   GET /tables/{name}/{id}      — point lookup
   GET /changelog/{name}/offsets — latest PK changelog offsets
+  GET /changelog/{name}/tail   — recent PK changelog records with change types
   GET /changelog/{name}        — poll PK changelog from offsets
 
 The sidecar keeps a bounded live action cache after one warmup scan, then
@@ -38,7 +39,13 @@ import fluss
 import uvicorn
 from fastapi import FastAPI, HTTPException
 
-from retain import action_ids_to_drop, gps_expired, incident_expired, prefix_action_key
+from retain import (
+    action_ids_to_drop,
+    changelog_change_name,
+    gps_expired,
+    incident_expired,
+    prefix_action_key,
+)
 
 BOOTSTRAP = os.environ.get("FLUSS_BOOTSTRAP", "fluss-coordinator:9123")
 DATABASE = os.environ.get("FLUSS_DATABASE", "fluss")
@@ -442,17 +449,25 @@ def _consume_log_records(
     return taken
 
 
-async def _latest_offsets(name: str) -> dict[int, int]:
+async def _list_offsets(name: str, spec: Any) -> dict[int, int]:
     table, _lookuper, _pk = await _ensure_table(name)
     admin = await _ensure_admin()
     table_name, _pk_col = TABLES[name]
     info = table.get_table_info()
-    latest = await admin.list_offsets(
+    offsets = await admin.list_offsets(
         fluss.TablePath(DATABASE, table_name),
         list(range(info.num_buckets)),
-        fluss.OffsetSpec.latest(),
+        spec,
     )
-    return {int(bucket): int(offset) for bucket, offset in latest.items()}
+    return {int(bucket): int(offset) for bucket, offset in offsets.items()}
+
+
+async def _latest_offsets(name: str) -> dict[int, int]:
+    return await _list_offsets(name, fluss.OffsetSpec.latest())
+
+
+async def _earliest_offsets(name: str) -> dict[int, int]:
+    return await _list_offsets(name, fluss.OffsetSpec.earliest())
 
 
 async def _poll_changelog(
@@ -497,6 +512,79 @@ async def _poll_changelog(
         if not got_any and time.monotonic() >= deadline:
             break
     return list(latest.values()), next_offsets, info.num_buckets
+
+
+def _tail_record(record: Any, bucket_id: int) -> dict[str, Any]:
+    change = record.change_type.short_string()
+    timestamp = getattr(record, "timestamp", None)
+    return {
+        "bucket": bucket_id,
+        "offset": int(record.offset),
+        "change": change,
+        "changeType": changelog_change_name(change),
+        "timestamp": int(timestamp) if timestamp is not None else None,
+        "row": _row_json(dict(record.row)),
+    }
+
+
+async def _tail_changelog(name: str, limit: int) -> list[dict[str, Any]]:
+    table, _lookuper, _pk = await _ensure_table(name)
+    latest = await _latest_offsets(name)
+    earliest = await _earliest_offsets(name)
+    buckets = max(1, len(latest))
+    per_bucket = max(8, (limit + buckets - 1) // buckets + 8)
+    start = {
+        bucket: max(earliest.get(bucket, 0), offset - per_bucket)
+        for bucket, offset in latest.items()
+    }
+    scanners: dict[int, Any] = {}
+    for bucket, offset in start.items():
+        scanner = await table.new_scan().create_log_scanner()
+        scanner.subscribe_buckets({bucket: offset})
+        scanners[bucket] = scanner
+    next_offsets = dict(start)
+    rows: list[dict[str, Any]] = []
+    deadline = time.monotonic() + 2.0
+    while time.monotonic() < deadline:
+        progressed = False
+        caught_up = True
+        for bucket, scanner in scanners.items():
+            if next_offsets.get(bucket, 0) >= latest.get(bucket, 0):
+                continue
+            caught_up = False
+            records = await scanner.poll(50)
+            if records.is_empty():
+                continue
+            progressed = True
+            for rec_bucket in records.buckets():
+                bucket_id = rec_bucket.bucket_id
+                last = next_offsets.get(bucket_id, 0)
+                for record in records.records(rec_bucket):
+                    last = max(last, int(record.offset) + 1)
+                    rows.append(_tail_record(record, bucket_id))
+                next_offsets[bucket_id] = last
+        if caught_up or (rows and not progressed):
+            break
+    rows.sort(key=lambda item: (item.get("timestamp") or 0, item["bucket"], item["offset"]))
+    return rows[-limit:]
+
+
+@app.get("/changelog/{name}/tail")
+async def changelog_tail(name: str, limit: int = 40) -> dict[str, Any]:
+    _require_changelog(name)
+    capped = max(1, min(int(limit), 80))
+    try:
+        records = await _tail_changelog(name, capped)
+    except HTTPException:
+        raise
+    except Exception as error:  # noqa: BLE001
+        raise HTTPException(status_code=503, detail=str(error)[:200]) from error
+    return {
+        "table": name,
+        "lookup": "changelog",
+        "records": records,
+        "count": len(records),
+    }
 
 
 @app.get("/changelog/{name}")

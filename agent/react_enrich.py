@@ -376,63 +376,16 @@ def configure_action_state_store(agents_env) -> None:
 def register_react_resources(agents_env) -> None:
     from flink_agents.api.core_options import AgentExecutionOptions
     from flink_agents.api.resource import ResourceDescriptor, ResourceType
-    from flink_agents.api.tools.tool import Tool
-
-    import fluss_tools
-    import history_tools
-    import journey_tools
-    import vision_tools
 
     agents_env.get_config().set(AgentExecutionOptions.NUM_ASYNC_THREADS, 4)
     configure_action_state_store(agents_env)
+    # Domain children already register their lookup tools. Copying those
+    # tools onto the environment merges them into the parent AgentPlan,
+    # and Java writeUTF rejects that plan once it exceeds 65535 bytes.
     agents_env.add_resource(
         "mistral_connection",
         ResourceType.CHAT_MODEL_CONNECTION,
         chat_connection_descriptor(),
-    ).add_resource(
-        "lookup_camera",
-        ResourceType.TOOL,
-        Tool.from_callable(fluss_tools.lookup_camera),
-    ).add_resource(
-        "lookup_disruption",
-        ResourceType.TOOL,
-        Tool.from_callable(fluss_tools.lookup_disruption),
-    ).add_resource(
-        "lookup_weather",
-        ResourceType.TOOL,
-        Tool.from_callable(fluss_tools.lookup_weather),
-    ).add_resource(
-        "lookup_dock",
-        ResourceType.TOOL,
-        Tool.from_callable(fluss_tools.lookup_dock),
-    ).add_resource(
-        "lookup_transit",
-        ResourceType.TOOL,
-        Tool.from_callable(fluss_tools.lookup_transit),
-    ).add_resource(
-        "lookup_appliance",
-        ResourceType.TOOL,
-        Tool.from_callable(fluss_tools.lookup_appliance),
-    ).add_resource(
-        "lookup_incident",
-        ResourceType.TOOL,
-        Tool.from_callable(fluss_tools.lookup_incident),
-    ).add_resource(
-        "lookup_camera_history",
-        ResourceType.TOOL,
-        Tool.from_callable(history_tools.lookup_camera_history),
-    ).add_resource(
-        "lookup_corridor_history",
-        ResourceType.TOOL,
-        Tool.from_callable(history_tools.lookup_corridor_history),
-    ).add_resource(
-        "lookup_journey",
-        ResourceType.TOOL,
-        Tool.from_callable(journey_tools.lookup_journey),
-    ).add_resource(
-        "lookup_vision",
-        ResourceType.TOOL,
-        Tool.from_callable(vision_tools.lookup_vision),
     ).add_resource(
         "city_mcp",
         ResourceType.MCP_SERVER,

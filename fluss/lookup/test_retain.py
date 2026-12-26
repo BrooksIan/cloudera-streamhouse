@@ -3,7 +3,13 @@
 import unittest
 from datetime import datetime, timedelta, timezone
 
-from retain import action_ids_to_drop, gps_expired, incident_expired, prefix_action_key
+from retain import (
+    action_ids_to_drop,
+    changelog_change_name,
+    gps_expired,
+    incident_expired,
+    prefix_action_key,
+)
 
 
 NOW = datetime(2026, 12, 24, 22, 0, tzinfo=timezone.utc)
@@ -72,6 +78,12 @@ class RetainTest(unittest.TestCase):
         )
         self.assertIsNone(prefix_action_key({"action_id": "act-1"}))
         self.assertIsNone(prefix_action_key({"camera_id": "JamCams_1"}))
+
+    def test_changelog_change_names_match_fluss_images(self) -> None:
+        self.assertEqual(changelog_change_name("+I"), "insert")
+        self.assertEqual(changelog_change_name("-U"), "update_before")
+        self.assertEqual(changelog_change_name("+U"), "update_after")
+        self.assertEqual(changelog_change_name("-D"), "delete")
 
 
 if __name__ == "__main__":

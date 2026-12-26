@@ -10,11 +10,14 @@ from __future__ import annotations
 import hashlib
 import math
 import os
+import shutil
 import threading
 from typing import Any
 
 DIM = 32
 COLLECTION = "city_ops_audit"
+MAX_NOTES = int(os.environ.get("CITY_OPS_LTM_MAX") or "400")
+MAX_PERSIST_BYTES = 512 * 1024 * 1024
 _LOCK = threading.Lock()
 _CLIENT = None
 _COLLECTION = None
@@ -41,17 +44,77 @@ def embed_text(text: str) -> list[float]:
     return [v / norm for v in vec]
 
 
+def _file_bytes(path: str) -> int:
+    stat = os.stat(path)
+    allocated = int(getattr(stat, "st_blocks", 0) or 0) * 512
+    return max(int(stat.st_size), allocated)
+
+
+def _persist_bytes(path: str) -> int:
+    total = 0
+    for root, _dirs, files in os.walk(path):
+        for name in files:
+            try:
+                total += _file_bytes(os.path.join(root, name))
+            except OSError:
+                continue
+    return total
+
+
+def persist_over_cap(path: str) -> bool:
+    return os.path.isdir(path) and _persist_bytes(path) > MAX_PERSIST_BYTES
+
+
+def _reset_persist(path: str) -> None:
+    if os.path.isdir(path):
+        shutil.rmtree(path, ignore_errors=True)
+    os.makedirs(path, exist_ok=True)
+
+
+def _drop_collection() -> None:
+    global _CLIENT, _COLLECTION
+    _CLIENT = None
+    _COLLECTION = None
+
+
+def _ensure_persist_cap(path: str) -> None:
+    # Chroma 1.0.21 can grow HNSW link_lists.bin without bound across upserts.
+    # A 46G index filled the Docker disk and SIGSEGV'd the TaskManager.
+    if not persist_over_cap(path):
+        return
+    print("[ltm] persist dir exceeded cap; resetting", flush=True)
+    _drop_collection()
+    _reset_persist(path)
+    if persist_over_cap(path):
+        raise RuntimeError("ltm persist still over cap after reset")
+
+
 def _collection():
     global _CLIENT, _COLLECTION
-    if _COLLECTION is not None:
-        return _COLLECTION
-    import chromadb
-
     path = persist_dir()
     os.makedirs(path, exist_ok=True)
-    _CLIENT = chromadb.PersistentClient(path=path)
+    if _COLLECTION is not None and not persist_over_cap(path):
+        return _COLLECTION
+    _ensure_persist_cap(path)
+    import chromadb
+    from chromadb.config import Settings
+
+    _CLIENT = chromadb.PersistentClient(
+        path=path,
+        settings=Settings(anonymized_telemetry=False),
+    )
     _COLLECTION = _CLIENT.get_or_create_collection(COLLECTION)
     return _COLLECTION
+
+
+def _trim(col) -> None:
+    extra = int(col.count() or 0) - MAX_NOTES
+    if extra <= 0:
+        return
+    got = col.get(include=[])
+    ids = [str(item) for item in (got.get("ids") or []) if item]
+    if len(ids) > MAX_NOTES:
+        col.delete(ids=ids[:-MAX_NOTES])
 
 
 def note_text(record: dict[str, Any]) -> str:
@@ -84,6 +147,12 @@ def remember(record: dict[str, Any]) -> str | None:
                     "decision": str(record.get("decision") or record.get("status") or "")[:24],
                 }],
             )
+            _trim(col)
+            path = persist_dir()
+            if persist_over_cap(path):
+                print("[ltm] persist dir exceeded cap; resetting", flush=True)
+                _drop_collection()
+                _reset_persist(path)
         print(f"[ltm] remember {action_id}")
         return action_id
     except Exception as error:  # noqa: BLE001 — memory must not drop the ticket
