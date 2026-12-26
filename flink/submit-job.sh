@@ -58,7 +58,8 @@ if [ "$FLUSS_SINK" = "1" ]; then
     "ALTER TABLE fluss.fluss.fluss_bus_state SET ('table.log.ttl' = '1 d', 'table.log.local-ttl' = '2 h')" \
     "ALTER TABLE fluss.fluss.fluss_train_state SET ('table.log.ttl' = '1 d', 'table.log.local-ttl' = '2 h')" \
     "ALTER TABLE fluss.fluss.fluss_agent_action SET ('table.log.ttl' = '1 d', 'table.log.local-ttl' = '2 h')" \
-    "ALTER TABLE fluss.fluss.fluss_corridor_state SET ('table.log.ttl' = '1 d', 'table.log.local-ttl' = '2 h')"
+    "ALTER TABLE fluss.fluss.fluss_corridor_state SET ('table.log.ttl' = '1 d', 'table.log.local-ttl' = '2 h')" \
+    "CREATE TABLE IF NOT EXISTS fluss.fluss.fluss_entity_action (camera_id STRING, action_id STRING, common_name STRING, kind STRING, evidence STRING, recommendation STRING, status STRING, updated_ts STRING, PRIMARY KEY (camera_id, action_id) NOT ENFORCED) WITH ('bucket.num' = '4', 'bucket.key' = 'camera_id', 'table.log.ttl' = '1 d', 'table.log.local-ttl' = '2 h')"
   do
     printf '%s\n' \
       "CREATE CATALOG fluss WITH ('type' = 'fluss', 'bootstrap.servers' = 'fluss-coordinator:9123');" \

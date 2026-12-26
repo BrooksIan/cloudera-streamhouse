@@ -7,6 +7,7 @@ owns the Fluss connection and exposes current-state tables as JSON:
   GET /cameras/{id}            — camera point lookup
   GET /tables/{name}           — full PK-table scan
   GET /tables/actions/live     — pending actions plus the newest resolved rows
+  GET /prefix/actions/{id}     — prefix lookup of actions for one camera/dock/line/appliance
   GET /tables/{name}/{id}      — point lookup
   GET /changelog/{name}/offsets — latest PK changelog offsets
   GET /changelog/{name}        — poll PK changelog from offsets
@@ -37,7 +38,7 @@ import fluss
 import uvicorn
 from fastapi import FastAPI, HTTPException
 
-from retain import action_ids_to_drop, gps_expired, incident_expired
+from retain import action_ids_to_drop, gps_expired, incident_expired, prefix_action_key
 
 BOOTSTRAP = os.environ.get("FLUSS_BOOTSTRAP", "fluss-coordinator:9123")
 DATABASE = os.environ.get("FLUSS_DATABASE", "fluss")
@@ -72,6 +73,8 @@ TABLES: dict[str, tuple[str, str]] = {
     "actions": ("fluss_agent_action", "action_id"),
     "corridors": ("fluss_corridor_state", "appliance_id"),
 }
+PREFIX_TABLE = os.environ.get("FLUSS_ENTITY_ACTION_TABLE", "fluss_entity_action")
+PREFIX_FIELDS = ACTION_FIELDS
 # Console follow path. Cold start still scans; then the BFF tails these logs.
 # Weather and air stay on the BFF scan loop: each table is a single row.
 CHANGELOG_TABLES = {
@@ -91,6 +94,9 @@ _live_actions: dict[str, dict[str, Any]] = {}
 _action_count = 0
 _action_cache_ready = False
 _action_cache_lock = asyncio.Lock()
+_prefix_table: Any = None
+_prefix_lookuper: Any = None
+_prefix_ready = False
 
 
 def _jsonable(value: Any) -> Any:
@@ -163,6 +169,104 @@ async def _ensure_table(name: str) -> tuple[Any, Any, str]:
             _tables[name] = table
             _lookupers[name] = table.new_lookup().create_lookuper()
     return _tables[name], _lookupers[name], pk
+
+
+async def _ensure_prefix_table() -> tuple[Any, Any]:
+    global _prefix_table, _prefix_lookuper
+    if _prefix_table is not None and _prefix_lookuper is not None:
+        return _prefix_table, _prefix_lookuper
+    conn = await _ensure_conn()
+    async with _lock:
+        if _prefix_table is None or _prefix_lookuper is None:
+            table = await conn.get_table(fluss.TablePath(DATABASE, PREFIX_TABLE))
+            info = table.get_table_info()
+            bucket_keys = list(info.get_bucket_keys() or [])
+            if bucket_keys != ["camera_id"]:
+                raise RuntimeError(
+                    f"{PREFIX_TABLE} bucket key is {bucket_keys}, need ['camera_id']"
+                )
+            _prefix_table = table
+            _prefix_lookuper = table.new_lookup().lookup_by(["camera_id"]).create_lookuper()
+    return _prefix_table, _prefix_lookuper
+
+
+def _prefix_row(row: dict[str, Any]) -> dict[str, str] | None:
+    key = prefix_action_key(row)
+    if key is None:
+        return None
+    out = {field: str(row.get(field) or "") for field in PREFIX_FIELDS}
+    out["camera_id"], out["action_id"] = key
+    return out
+
+
+async def _write_prefix_rows(rows: list[dict[str, Any]], delete: bool = False) -> int:
+    if not rows:
+        return 0
+    table, _lookuper = await _ensure_prefix_table()
+    writer = table.new_upsert().create_writer()
+    written = 0
+    for row in rows:
+        packed = _prefix_row(row)
+        if packed is None:
+            continue
+        if delete:
+            writer.delete({"camera_id": packed["camera_id"], "action_id": packed["action_id"]})
+        else:
+            writer.upsert(packed)
+        written += 1
+        if written % 500 == 0:
+            await _flush_writer(writer)
+            await asyncio.sleep(0)
+    await _flush_writer(writer)
+    return written
+
+
+async def _sync_prefix_index(rows: list[dict[str, Any]]) -> None:
+    global _prefix_ready
+    wanted = {
+        key: packed
+        for row in rows
+        if (packed := _prefix_row(row)) is not None
+        for key in [(packed["camera_id"], packed["action_id"])]
+    }
+    await _write_prefix_rows(list(wanted.values()))
+    table, _lookuper = await _ensure_prefix_table()
+    info = table.get_table_info()
+    stale: list[dict[str, Any]] = []
+    for bucket_id in range(info.num_buckets):
+        bucket = fluss.TableBucket(info.table_id, bucket_id)
+        scanner = table.new_scan().limit(SCAN_LIMIT).create_bucket_batch_scanner(bucket)
+        while True:
+            batch = await scanner.next_batch()
+            chunk = _batch_rows(batch)
+            if not chunk:
+                break
+            for row in chunk:
+                key = prefix_action_key(row)
+                if key is not None and key not in wanted:
+                    stale.append(row)
+    dropped = await _write_prefix_rows(stale, delete=True)
+    _prefix_ready = True
+    print(
+        f"[lookup] prefix index ready: {len(wanted)} keys, dropped {dropped} stale",
+        flush=True,
+    )
+
+
+async def _apply_prefix_records(records: list[dict[str, Any]]) -> None:
+    upserts: list[dict[str, Any]] = []
+    deletes: list[dict[str, Any]] = []
+    for record in records:
+        row = record.get("row") or {}
+        change = record.get("change")
+        if change == "-D":
+            deletes.append(row)
+        elif change != "-U":
+            upserts.append(row)
+    if upserts:
+        await _write_prefix_rows(upserts)
+    if deletes:
+        await _write_prefix_rows(deletes, delete=True)
 
 
 async def scan_table(name: str) -> list[dict[str, Any]]:
@@ -447,6 +551,7 @@ async def upsert_replay_action(body: dict[str, Any]) -> dict[str, Any]:
         flushed = writer.flush()
         if asyncio.iscoroutine(flushed):
             await flushed
+        await _write_prefix_rows([row])
     except HTTPException:
         raise
     except Exception as error:  # noqa: BLE001
@@ -532,6 +637,10 @@ async def _run_action_cache() -> None:
                         offsets = await _latest_offsets("actions")
                         rows = await scan_table("actions")
                         _index_action_rows(rows)
+                        try:
+                            await _sync_prefix_index(rows)
+                        except Exception as error:  # noqa: BLE001
+                            print(f"[lookup] prefix index wait: {error}", flush=True)
                         del rows
                         gc.collect()
                         print(
@@ -539,10 +648,17 @@ async def _run_action_cache() -> None:
                             f"{len(_live_actions)} live",
                             flush=True,
                         )
+            if _action_cache_ready and not _prefix_ready:
+                try:
+                    await _sync_prefix_index(await scan_table("actions"))
+                except Exception as error:  # noqa: BLE001
+                    print(f"[lookup] prefix index wait: {error}", flush=True)
             records, offsets, _buckets = await _poll_changelog("actions", offsets, 1000)
             if records:
                 async with _action_cache_lock:
                     _apply_action_records(records)
+                if _prefix_ready:
+                    await _apply_prefix_records(records)
         except Exception as error:  # noqa: BLE001
             print(f"[lookup] action cache wait: {error}", flush=True)
             await asyncio.sleep(2)
@@ -561,6 +677,29 @@ async def list_live_actions(resolved_limit: int = 1000) -> dict[str, Any]:
     except Exception as error:  # noqa: BLE001
         raise HTTPException(status_code=503, detail=str(error)[:200]) from error
     return {"rows": rows, "count": len(rows), "table": "actions"}
+
+
+@app.get("/prefix/actions/{entity_id}")
+async def prefix_actions(entity_id: str) -> dict[str, Any]:
+    entity = (entity_id or "").strip()
+    if not entity:
+        raise HTTPException(status_code=400, detail="entity id required")
+    try:
+        _table, lookuper = await _ensure_prefix_table()
+        rows = await lookuper.lookup({"camera_id": entity})
+    except HTTPException:
+        raise
+    except Exception as error:  # noqa: BLE001
+        raise HTTPException(status_code=503, detail=str(error)[:200]) from error
+    packed = [_row_json(dict(row)) for row in (rows or [])]
+    packed.sort(key=lambda row: str(row.get("updated_ts") or ""), reverse=True)
+    return {
+        "rows": packed,
+        "count": len(packed),
+        "table": PREFIX_TABLE,
+        "camera_id": entity,
+        "lookup": "prefix",
+    }
 
 
 async def _flush_writer(writer: Any) -> None:
@@ -617,8 +756,16 @@ async def _retain_actions() -> None:
     now_ms = time.time() * 1000
     rows = await scan_table("actions")
     drop = action_ids_to_drop(rows, now_ms)
+    drop_set = set(drop)
+    prefix_drop = [row for row in rows if str(row.get("action_id") or "") in drop_set]
+    kept = [row for row in rows if str(row.get("action_id") or "") not in drop_set]
     del rows
     deleted = await _delete_keys("actions", drop)
+    if _prefix_ready:
+        await _write_prefix_rows(prefix_drop, delete=True)
+        await _sync_prefix_index(kept)
+    del prefix_drop
+    del kept
     if deleted:
         async with _action_cache_lock:
             for key in drop:

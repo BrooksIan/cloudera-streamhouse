@@ -221,6 +221,11 @@ def city_camera_state(
     view.update(freshness_for(row))
     view["ok"] = True
     view["source"] = "fluss"
+    prefix = getter(f"{lookup_base()}/prefix/actions/{checked}", 8.0)
+    actions = list(prefix.get("rows") or []) if prefix.get("ok", True) and not prefix.get("error") else []
+    view["actions"] = actions[:20]
+    view["actionCount"] = len(actions)
+    view["actionLookup"] = prefix.get("lookup") or "prefix"
     return view
 
 
@@ -778,8 +783,8 @@ TOOL_SPECS: list[dict[str, Any]] = [
     {
         "name": "city_camera_state",
         "description": (
-            "Look up one traffic camera from Fluss current state and cite "
-            "freshness against the Ossie SLA."
+            "Look up one traffic camera from Fluss current state, cite "
+            "freshness against the Ossie SLA, and prefix-lookup that camera's action tickets."
         ),
         "inputSchema": {
             "type": "object",

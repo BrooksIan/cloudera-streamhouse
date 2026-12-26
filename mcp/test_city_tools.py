@@ -37,6 +37,18 @@ class Freshness(unittest.TestCase):
 class Lookups(unittest.TestCase):
     def test_camera_lookup_cites_freshness(self):
         def getter(url, timeout_s=8.0):
+            if "/prefix/actions/JamCams_00001.00001" in url:
+                return {
+                    "ok": True,
+                    "lookup": "prefix",
+                    "rows": [{
+                        "action_id": "act-1",
+                        "camera_id": "JamCams_00001.00001",
+                        "kind": "camera-stale",
+                        "status": "PENDING_APPROVAL",
+                    }],
+                    "count": 1,
+                }
             self.assertIn("/tables/cameras/JamCams_00001.00001", url)
             return {
                 "ok": True,
@@ -51,6 +63,9 @@ class Lookups(unittest.TestCase):
         self.assertEqual(row["source"], "fluss")
         self.assertIn(row["freshness"], ("fresh", "stale", "dead"))
         self.assertIn("capture_ts", row["evidence"])
+        self.assertEqual(row["actionLookup"], "prefix")
+        self.assertEqual(row["actionCount"], 1)
+        self.assertEqual(row["actions"][0]["action_id"], "act-1")
 
     def test_rejects_bad_camera_id(self):
         row = city_tools.city_camera_state("no spaces allowed")

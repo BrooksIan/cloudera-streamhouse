@@ -1,6 +1,6 @@
 # Fluss / Flink performance baseline (phase 6.0)
 
-Measured 23 Dec 2026 on the warm Fluss profile (`FLUSS_SINK=1`, `CAMERA_STATE_SOURCE=fluss`). Later phases cite these numbers. No serving or compute path changed in 6.0. Phase 6.1 through 6.8 numbers, then the serving retain and changelog log TTL results, are at the end of this page.
+Measured 23 Dec 2026 on the warm Fluss profile (`FLUSS_SINK=1`, `CAMERA_STATE_SOURCE=fluss`). Later phases cite these numbers. No serving or compute path changed in 6.0. Phase 6.1 through 6.8 numbers, then the serving retain, changelog log TTL, and prefix lookup results, are at the end of this page.
 
 Stack at measurement: 889 cameras, ~5,500–6,000 live buses, `fluss_agent_action` 233,766 keys, `jamcam.observations` 2.11 million records, `city.bus-gps` 21.2 million records. BFF poll interval is `FLUSS_POLL_MS=10000`.
 
@@ -243,3 +243,16 @@ Measured 24 Dec 2026 evening on the warm Fluss profile. Live PK tables now keep 
 | Board | LIVE, HITL on | LIVE, HITL on, 24 executed `route-advisory` cards |
 
 `./tools/e2e-check.sh 900` printed **E2E PASS in 797s**. Domain ReAct showed `dock-rebalance=1 route-advisory=1 corridor=1`. SQL `680f596a`, agent `94b1b342`, and Iceberg append `ef092bcd` stayed RUNNING. Lookup RSS was **676 MiB**. BFF was **69 MiB**.
+
+## Prefix lookup
+
+Measured 26 Dec 2026 on the warm Fluss profile. `fluss_agent_action` stays keyed by `action_id`. A second PK table, `fluss_entity_action`, stores the same ticket under `(camera_id, action_id)` with `'bucket.key' = 'camera_id'`. Lookup backfills that table from the action scan, then follows the action changelog. `GET /prefix/actions/{id}` is a native Fluss prefix lookup. MCP `city_camera_state` attaches those tickets. The live `fluss_agent_action` table was not dropped.
+
+| Path | Result |
+|---|---|
+| Full `GET /tables/actions` | **1,674 ms**, 21,000 rows |
+| Prefix lookup for `JamCams_00001.09080` | **376** rows, matching the full-scan filter; p50 **111 ms** |
+| Prefix lookup for `JamCams_00001.06850` after TaskManager recovery | **38** rows, p50 **102 ms** |
+| MCP `city_camera_state` `JamCams_00001.01403` | `actionLookup=prefix`, **10** tickets |
+
+The TaskManager had OOMKilled (exit 137) about six hours earlier, the same 6 GB limit recorded in 6.0. After `docker start streamhouse-flink-taskmanager-1`, SQL `680f596a`, agent `94b1b342`, and Iceberg append `ef092bcd` returned to RUNNING. Lookup then listed **4,115** buses and **140** trains. HITL stayed on.

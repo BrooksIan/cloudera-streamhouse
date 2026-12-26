@@ -3,7 +3,7 @@
 import unittest
 from datetime import datetime, timedelta, timezone
 
-from retain import action_ids_to_drop, gps_expired, incident_expired
+from retain import action_ids_to_drop, gps_expired, incident_expired, prefix_action_key
 
 
 NOW = datetime(2026, 12, 24, 22, 0, tzinfo=timezone.utc)
@@ -64,6 +64,14 @@ class RetainTest(unittest.TestCase):
         self.assertEqual(dropped, {"pending-stale-rank", "resolved-old"})
         kept_by_age = set(action_ids_to_drop(rows, NOW_MS, pending_keep=0, resolved_keep=1))
         self.assertEqual(kept_by_age, {"pending-old", "pending-stale-rank", "resolved-old"})
+
+    def test_prefix_action_key_needs_entity_and_action(self) -> None:
+        self.assertEqual(
+            prefix_action_key({"camera_id": "JamCams_1", "action_id": "act-1"}),
+            ("JamCams_1", "act-1"),
+        )
+        self.assertIsNone(prefix_action_key({"action_id": "act-1"}))
+        self.assertIsNone(prefix_action_key({"camera_id": "JamCams_1"}))
 
 
 if __name__ == "__main__":

@@ -1126,6 +1126,23 @@ def build(env: StreamExecutionEnvironment):
               'table.log.local-ttl' = '2 h'
             )""")
         t_env.execute_sql("""
+            CREATE TABLE IF NOT EXISTS fluss.fluss.fluss_entity_action (
+              camera_id STRING,
+              action_id STRING,
+              common_name STRING,
+              kind STRING,
+              evidence STRING,
+              recommendation STRING,
+              status STRING,
+              updated_ts STRING,
+              PRIMARY KEY (camera_id, action_id) NOT ENFORCED
+            ) WITH (
+              'bucket.num' = '4',
+              'bucket.key' = 'camera_id',
+              'table.log.ttl' = '1 d',
+              'table.log.local-ttl' = '2 h'
+            )""")
+        t_env.execute_sql("""
             CREATE TABLE IF NOT EXISTS fluss.fluss.fluss_corridor_state (
               appliance_id STRING,
               verdict STRING,

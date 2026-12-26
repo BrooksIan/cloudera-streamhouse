@@ -574,7 +574,7 @@ this coding agent, Claude, Agent Studio agents, a customer's copilot — gets th
 city as governed tools, instead of scraping the console's HTTP API or querying
 Kafka by hand:
 
-- `city_camera_state(camera_id)` — Fluss point lookup, live freshness state
+- `city_camera_state(camera_id)` — Fluss point lookup, live freshness state, and prefix lookup of that camera's action tickets
 - `city_dock_state` / `city_transit_state` — same pattern, remaining PK tables
 - `city_corridor_history(segment_id, as_of)` — Iceberg time-travel query
 - `agent_pending_actions()` — open `PENDING_APPROVAL` proposals with evidence
@@ -862,7 +862,7 @@ Numbers and rollback flags are in [`fluss-baseline.md`](fluss-baseline.md).
 | **6.6** | Agent looks up disruption, weather, air, transit, and incident context from Fluss at event time. `AGENT_CONTEXT=broadcast` restores the Kafka cache |
 | **6.7** | Camera and corridor PK rows split writers by column. `FLUSS_PARTIAL=0` restores full-row upserts |
 | **6.8** | Decision gate: Fluss lake tiering did not produce queryable History. The Iceberg append job stays |
-| **serving retain** | Lookup deletes stale GPS, resolved incidents, and action keys outside the live window. `FLUSS_RETAIN=0` disables the loop. Ingest drops bus GPS older than three minutes so republished stale fixes cannot restore deleted rows. New bus/train tables set `table.kv.ttl`. PK changelogs keep one day of history and two hours of local segments; current KV rows stay |
+| **serving retain** | Lookup deletes stale GPS, resolved incidents, and action keys outside the live window. `FLUSS_RETAIN=0` disables the loop. Ingest drops bus GPS older than three minutes so republished stale fixes cannot restore deleted rows. New bus/train tables set `table.kv.ttl`. PK changelogs keep one day of history and two hours of local segments; current KV rows stay. `fluss_entity_action` uses primary key `(camera_id, action_id)` and bucket key `camera_id` so prefix lookup returns every ticket for one entity |
 
 **Rollback:** `CAMERA_STATE_SOURCE=kafka` returns serving to the Kafka-only
 stack. The flags above restore each Fluss-profile change on its own.

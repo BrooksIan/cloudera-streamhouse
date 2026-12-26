@@ -46,6 +46,14 @@ def incident_expired(
     return ts is None or now_ms - ts > ttl_ms
 
 
+def prefix_action_key(row: dict[str, Any]) -> tuple[str, str] | None:
+    camera_id = str(row.get("camera_id") or "").strip()
+    action_id = str(row.get("action_id") or "").strip()
+    if not camera_id or not action_id:
+        return None
+    return camera_id, action_id
+
+
 def action_ids_to_drop(
     rows: list[dict[str, Any]],
     now_ms: float,
