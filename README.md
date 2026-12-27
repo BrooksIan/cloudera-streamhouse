@@ -193,7 +193,7 @@ On Cloudera, the same topology maps to Cloudera Flow Management (NiFi) for captu
 
 ## Documentation
 
-- [`docs/design.md`](docs/design.md) — full design: Streamhouse definition distilled, gap analysis, Cloudera pillar mapping, reference architecture, Flink-Agents framing, demo program, run guide, Ossie semantic layer, the project MCP server, the §11 Flink Agents plan, and the §12 Fluss/Flink performance track.
+- [`docs/design.md`](docs/design.md) — full design: Streamhouse definition distilled, gap analysis, Cloudera pillar mapping, reference architecture, Flink-Agents framing, demo program, run guide, Ossie semantic layer, the project MCP server, the §11 Flink Agents plan, the §12 Fluss/Flink performance track, and the §13 next phase for Ossie evaluation and the EU smart-city profile.
 - [`docs/fluss.md`](docs/fluss.md) — what Fluss brings to this project: PK current state, lookups, changelog serving, restart behaviour, measured gains, and the paths that stayed on Kafka or Iceberg.
 - [`docs/fluss-baseline.md`](docs/fluss-baseline.md) — phase 6.0 Fluss/Flink serving, checkpoint, and restart numbers, plus the 6.1–6.8 results: native lookups, Fluss GPS tables, changelog serving, camera PK changelog, PK-only SQL, event-time city context, partial updates, the lake-tiering decision, retain, log TTL, prefix lookup, changelog tail, and the remaining-leftover probe. Re-measure with `./tools/fluss-baseline.sh`.
 - [`docs/demo-script.md`](docs/demo-script.md) — presenter recording cuts and a live duty walkthrough of the board.

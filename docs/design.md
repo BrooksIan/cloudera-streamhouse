@@ -563,7 +563,8 @@ metrics), validated with the spec validator (`./tools/validate-ossie.sh`),
 `ai_context` loaded into the Mistral/ReAct drafting prompt, SLA read by the
 agent and console from the same file, governance beat on the SLA clock. No new
 containers. Query-engine compliance tests in the Ossie repo apply to engines,
-not to this model document.
+not to this model document. Further Ossie use — evaluating those metrics,
+widening the model, and grounding History and chat — is §13.
 
 **Ordering:** strictly after §10 Phases 3–4 — the semantic layer needs the
 Fluss/Iceberg tables to point at.
@@ -874,3 +875,128 @@ rollback flags are in [`fluss-baseline.md`](fluss-baseline.md).
 
 **Rollback:** `CAMERA_STATE_SOURCE=kafka` returns serving to the Kafka-only
 stack. The flags above restore each Fluss-profile change on its own.
+
+---
+
+## 13. Next phase: Ossie evaluation + EU smart-city profile
+
+**Status:** Proposed · **Owner:** Ian Brooks · **Created:** 27 December 2026
+
+Phases 0–6, Ossie, MCP, the pull agent, and the Flink Agents pack are in the
+demo. London already serves live current state, HITL, Iceberg history, and a
+governed freshness SLA. The next phase uses that stack in two tracks: Ossie
+becomes the evaluated city definition, and a second EU city plus the
+Living-in.EU / NAPCORE standards sit on the same Kafka, Fluss, Iceberg, MCP,
+and HITL path.
+
+London stays the default board. `CITY=london` keeps TfL and BODS ingest.
+Ossie stays a YAML specification. Fluss, Iceberg SQL, MCP, and the console
+remain the runtimes that evaluate it. HITL stays the only write path.
+
+### 13.1 Motivation
+
+Ossie already owns the 10-minute freshness SLA and the agent `ai_context`.
+The YAML also declares seven metrics, three camera relationships, synonyms,
+and example questions. The SLA clock lists those metric names. MCP
+`city_fleet_freshness` recomputes `sla_breach_count` and `fleet_fresh_pct` in
+Python. History queries are hand-written Iceberg SQL. The field
+`freshness_sla_breach` still hard-codes `600000` while the STREAMHOUSE
+extension holds `freshness_sla_ms`.
+
+EU city programmes in 2026 buy a different proof. Living-in.EU MIMs Plus v9
+asks for open APIs, shared models, linked context, catalogued sharing,
+interoperable AI, and local digital twins. NAPCORE and the ITS Delegated
+Regulations publish DATEX II, GTFS-RT / SIRI, and GBFS on National Access
+Points. The EU Cities Mission scores climate operations with mobility: heat,
+flood, air, and transport together. A London-only TfL board does not show
+that the Streamhouse is city-portable.
+
+### 13.2 What stays true
+
+- Fluss PK tables remain live current state. Iceberg remains history.
+- HITL approve/reject, `agent.control`, and `agent.audit` stay unchanged.
+- `AGENT_RUNTIME=framework` remains the Agents rollback.
+- Kafka-only `job.sql` stays the `CAMERA_STATE_SOURCE=kafka` path.
+- Ossie YAML remains the governed definition. A second semantic server is
+  out of scope.
+- The London duty board, JamCam attribution, and keyless ReAct stub stay.
+
+### 13.3 Ossie evaluation track
+
+| Phase | Scope | Effort | Exit criteria |
+|---|---|---|---|
+| **7.0 — Evaluate declared metrics** | Compute `sla_breach_count`, `fleet_fresh_pct`, `pending_approval_count`, `extreme_dock_count`, `corridor_blocked_count`, and `approved_decision_count` from the YAML. Show live values on the SLA clock. Point MCP fleet freshness at those expressions. Add MCP `city_metric` | ½ d | SLA drawer shows live metric values. MCP and the pull agent cite the same `fleet_fresh_pct` as the board |
+| **7.1 — One SLA number** | Generate `freshness_sla_breach` and detector thresholds from `freshness_sla_ms` in the STREAMHOUSE extension. Drop the hard-coded `600000` in field SQL | ¼ d | A model-version bump of the SLA changes the detector, console, MCP, and YAML expression together |
+| **7.2 — Widen the model** | Add Fluss datasets for disruption, weather, air, transit, appliance, incident, bus, and train. Govern the 3-minute GPS TTL, dock empty/full rule, air band, and vision capture age the same way freshness is governed | 1 d | Validator PASS. Those thresholds load from the YAML. Climate and mobility questions have governed fields |
+| **7.3 — History and chat from the model** | History post-mortem, camera replay, and HITL audit follow `observation_to_camera` and `audit_to_camera`. Pull agent and ask-city Skill resolve synonyms (`jamcams`, `sla compliance`) and the three `ai_context` example questions | ½ d | A History beat and a pull-agent answer resolve through Ossie names. Replay still does not write `jamcam.observations` |
+| **7.4 — Operator display metadata** | Add `display_name`, `group_labels`, and `desired_direction` for DUTY drawers: Capture age, Waiting at gate, fleet fresh up, breach count down | ¼ d | Operator SLA drawer uses Ossie labels. Presenter mode still shows the model name and version |
+| **7.5 — Cloudera BI beat** | Same YAML over Iceberg. Impala or a notebook reads `fleet_fresh_pct` with no second definition | ½ d | One governed metric returns from the demo Iceberg tables |
+
+**Ossie rollback:** `OSSIE_EVAL=0` restores the current SLA-clock name list
+and the Python fleet-freshness counts. The YAML file stays.
+
+### 13.4 EU smart-city track
+
+Helsinki is the first second city: HSL GTFS-RT vehicle positions update every
+second, City Bikes publishes GBFS, and both feeds are documented. Amsterdam /
+NDW DATEX II follows, including DATEX II v3 before the February 2027 v2.3
+cutover. NGSI-LD and DCAT-AP are serving facades over Fluss and Iceberg.
+Climate-ops tickets use the weather and air tables already in Fluss, with EEA
+hourly AQI as the second-city backfill.
+
+| Phase | Scope | Effort | Exit criteria |
+|---|---|---|---|
+| **8.0 — Helsinki spike** | Poll HSL GTFS-RT vehicle positions, trip updates, and service alerts, plus Helsinki City Bikes GBFS. Map them onto existing bus, train, dock, and disruption topics | ½ d | SPIKE PASS: one Helsinki bus, one train or tram, and one bike station land on Kafka. **Decision gate: if the feeds need a key the demo cannot hold, stop and record why** |
+| **8.1 — Second-city profile** | `CITY=helsinki` selects ingest, map centre, and attribution. Same Flink current-state job, Fluss tables, HITL gate, and console. London remains `CITY=london` | 1 d | Helsinki board shows live vehicles and docks. London e2e still PASS with `CITY=london` |
+| **8.2 — NGSI-LD context facade** | Read-only NGSI-LD over Fluss: Camera, Vehicle, BikeHireDockingStation, AirQualityObserved, with Smart Data Model `@context` | 1 d | `GET` of one camera entity returns the same Fluss row MCP `city_camera_state` returns |
+| **8.3 — DCAT-AP catalog** | Publish Fluss and Iceberg datasets with license, Ossie SLA, update cadence, and source terms | ½ d | Catalog lists camera current state and Iceberg audit with freshness and terms |
+| **8.4 — Climate-ops tickets** | Weather + air (+ EEA AQI on a second city) open HITL cards for poor-air or heat corridors. Detector cites Ossie air and weather fields from 7.2 | 1 d | One climate ticket reaches `PENDING_APPROVAL`. Approve/reject unchanged |
+| **8.5 — Climate City KPI strip** | Board strip from current-state tables: fleet fresh percent, air band, charge availability, dock extremes | ½ d | Strip values match Ossie metrics from 7.0 |
+| **8.6 — Corridor local twin** | One watched road: Fluss now, Iceberg replay, JamCam still, HITL reroute. MIM8 beat on the existing corridor path | ½ d | Twin view shows live verdict, yesterday’s Iceberg row, and the still ahead |
+| **8.7 — Amsterdam DATEX II** | NDW DATEX II v3 speeds, travel times, and situation feed mapped onto disruption / road-status. Keep a v2.3 reader until the February 2027 cutover | 1 d | Amsterdam or NDW road state lands on the same disruption path London uses |
+
+**EU rollback:** `CITY=london` restores TfL/BODS ingest. `NGSI_LD=0` and
+`DCAT_AP=0` hide the facades. Climate-ops tickets stay off until 8.4 lands.
+
+### 13.5 Demo beats this unlocks
+
+- Click the SLA clock and read live `fleet_fresh_pct` and `sla_breach_count`
+  from the Ossie expressions the agent also uses.
+- Ask the pull agent “Which cameras breach the freshness SLA right now?” and
+  get the governed metric, with the Ossie citation.
+- Flip `CITY=helsinki` and watch HSL vehicles and City Bikes docks on the
+  same duty board.
+- Fetch one camera as an NGSI-LD entity and the same row through MCP.
+- Open the DCAT-AP catalog and read the camera dataset license and SLA.
+- A poor-air corridor drafts a HITL ticket that cites the Ossie air field.
+- Open one corridor twin: live Fluss verdict, yesterday’s Iceberg row, still
+  ahead, HITL reroute.
+
+### 13.6 Ordering
+
+7.0 and 7.1 land first: metric evaluation and one SLA number. 7.2 widens the
+model before 8.4 climate-ops tickets. 8.0 is the Helsinki decision gate
+before 8.1. 8.2 and 8.3 can follow 8.1 or run on London Fluss rows alone.
+8.7 waits until DATEX II v3 ingest is in the spike notes. Each phase ends
+with `e2e-check.sh` PASS on `CITY=london`, HITL approve/reject unchanged,
+and a keyless run that still shows a real tool call.
+
+**Total for 7.0–7.5 and 8.0–8.7:** ~9½ days.
+
+### 13.7 Known risks
+
+- Ossie metric SQL uses `DATEDIFF` and `CURRENT_TIMESTAMP`. Evaluate on the
+  same clock the detector uses, or the SLA clock and the agent will drift.
+- Helsinki Digitransit routing needs an API key. GTFS-RT endpoints do not.
+  Keep Journey Planner on the London TfL path until a keyless Helsinki
+  router is proven.
+- DATEX II payloads are large. Cap NDW ingest to the Amsterdam metro bbox.
+- NGSI-LD and DCAT-AP are read facades. Writes stay on `agent.control`.
+- Climate-ops tickets must not invent an air threshold. 7.2 puts that
+  definition in the YAML first.
+- A second city doubles ingest chatter. Keep London Compose memory limits;
+  do not run both cities in one TaskManager without a new measurement.
+
+**Out of scope:** replacing London as the default city, a full FIWARE stack,
+citizen identity wallets, MIM4 personal-data stores, building-energy twins,
+and letting any facade call `agent_decide`.

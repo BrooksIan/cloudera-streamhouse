@@ -116,5 +116,5 @@ the rest of the demo can share:
 ## How to read the rest
 
 - [`fluss-baseline.md`](fluss-baseline.md) — phase-by-phase measurements
-- [`design.md`](design.md) — Streamhouse mapping, Fluss/Iceberg table plan, §12 track
+- [`design.md`](design.md) — Streamhouse mapping, Fluss/Iceberg table plan, §12 track, §13 Ossie and EU smart-city next phase
 - [`demo-script.md`](demo-script.md) — live board walkthrough on this serving path
