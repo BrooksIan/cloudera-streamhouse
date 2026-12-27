@@ -1,6 +1,6 @@
 # Fluss / Flink performance baseline (phase 6.0)
 
-Measured 23 Dec 2026 on the warm Fluss profile (`FLUSS_SINK=1`, `CAMERA_STATE_SOURCE=fluss`). Later phases cite these numbers. No serving or compute path changed in 6.0. Phase 6.1 through 6.8 numbers, then the serving retain, changelog log TTL, prefix lookup, changelog tail, and remaining-leftover probe results, are at the end of this page.
+Measured 23 Dec 2026 on the warm Fluss profile (`FLUSS_SINK=1`, `CAMERA_STATE_SOURCE=fluss`). Later phases cite these numbers. No serving or compute path changed in 6.0. Phase 6.1 through 6.8 numbers, then the serving retain, changelog log TTL, prefix lookup, changelog tail, and remaining-leftover probe results, are at the end of this page. The serving and architecture summary is in [`fluss.md`](fluss.md).
 
 Stack at measurement: 889 cameras, ~5,500–6,000 live buses, `fluss_agent_action` 233,766 keys, `jamcam.observations` 2.11 million records, `city.bus-gps` 21.2 million records. BFF poll interval is `FLUSS_POLL_MS=10000`.
 

@@ -409,6 +409,7 @@ each with a structural weakness:
 **Apache Fluss** (streaming storage: primary-key tables with upserts, point
 lookups, Flink-native reads/writes) addresses rows 1–2 natively. **Iceberg**
 (compacted, partitioned, time-travel-able tables on S3/MinIO) addresses row 3.
+The serving and architecture summary is in [`fluss.md`](fluss.md).
 Together they complete the streamhouse story this demo argues for: *Fluss is
 the operational current-state store, Iceberg is the analytical lakehouse, one
 Flink pipeline writes both* — the streaming-plus-lakehouse, one-copy-of-truth
@@ -854,7 +855,8 @@ This track measured the warm Fluss profile and then changed serving and
 compute so Fluss and Flink share current state more directly. Kafka-only
 `job.sql` stayed unchanged, including `scan.startup.mode=earliest-offset`.
 HITL stayed the only write path. History stayed on the Iceberg append job.
-Numbers and rollback flags are in [`fluss-baseline.md`](fluss-baseline.md).
+What Fluss brings to the demo is in [`fluss.md`](fluss.md). Numbers and
+rollback flags are in [`fluss-baseline.md`](fluss-baseline.md).
 
 | Phase | What landed |
 |---|---|
