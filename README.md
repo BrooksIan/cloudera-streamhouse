@@ -139,9 +139,9 @@ The Fluss profile uses the solid Fluss path. The default Compose stack uses the 
 | Fluss | Current-state PK tables for cameras, docks, buses, trains, actions, and the other city entities |
 | Lookup sidecar | HTTP point lookup, prefix lookup, scan, changelog follow, changelog tail, and a bounded live-action cache over those PK tables (`:8088`, Compose network only) |
 | Iceberg on MinIO | Day-partitioned observation, corridor, and HITL audit history. The append job reads Kafka; History queries read Iceberg |
-| Flink Agents watchdog | Freshness-SLA detector, city-ops parent with camera, mobility, transit, and emergency ReAct sub-agents, compact Trace Log with typed risk and similar past HITL notes, city-ops plus camera, corridor, mobility, transit, history, MCP-read, road-watch, and fleet-freshness Skills, Fluss lookups plus MCP reads and JamCam vision, Mistral-backed (or stub/rule) recommender, HITL gate, executor |
+| Flink Agents watchdog | Freshness-SLA detector, city-ops parent with camera, mobility, transit, and emergency ReAct sub-agents, compact Trace Log with typed risk and similar past HITL notes, city-ops plus camera, corridor, mobility, transit, history, MCP-read, road-watch, fleet-freshness, and audit-context Skills, Fluss lookups plus MCP reads and JamCam vision, Mistral-backed (or stub/rule) recommender, HITL gate, executor |
 | MCP city tools | Streamable HTTP on `:8092/mcp`: camera/dock/transit lookups, corridor history, pending actions, HITL decide, audit tail |
-| Pull agent | Keyless chat on `:8093/ask` over those MCP tools; camera answers cite the Ossie SLA |
+| Pull agent | Keyless chat on `:8093/ask` over those MCP tools; ask-camera and ask-city Skills; camera answers cite the Ossie SLA |
 | Camera replay | One Iceberg observation, classified by the agent detector, enters the ReAct join as a `replay-freshness` proposal |
 | Governance stamp | `governance/policies.json`: MCP default-deny, and the same allow/tag on each agent card |
 | Camera ask | Detail panel button calls MCP `city_camera_state` and shows freshness, Ossie, and the policy stamp |

@@ -2,7 +2,7 @@
 
 import unittest
 
-from server import parse_tableau
+from server import cache_clear, cached, parse_tableau
 
 
 SAMPLE = """
@@ -29,6 +29,36 @@ class ParseTableauTest(unittest.TestCase):
 
     def test_empty_when_no_table(self) -> None:
         self.assertEqual(parse_tableau("0 rows in set"), [])
+
+
+class HistoryCacheTest(unittest.TestCase):
+    def setUp(self) -> None:
+        cache_clear()
+
+    def test_reuses_successful_payload(self) -> None:
+        calls = {"n": 0}
+
+        def loader() -> dict[str, object]:
+            calls["n"] += 1
+            return {"beat": "approval-audit", "rows": [{"decision": "APPROVED"}]}
+
+        first = cached("audit", loader)
+        second = cached("audit", loader)
+        self.assertEqual(first, second)
+        self.assertEqual(calls["n"], 1)
+
+    def test_does_not_cache_loader_errors(self) -> None:
+        calls = {"n": 0}
+
+        def loader() -> dict[str, object]:
+            calls["n"] += 1
+            raise RuntimeError("sql failed")
+
+        with self.assertRaises(RuntimeError):
+            cached("audit", loader)
+        with self.assertRaises(RuntimeError):
+            cached("audit", loader)
+        self.assertEqual(calls["n"], 2)
 
 
 if __name__ == "__main__":

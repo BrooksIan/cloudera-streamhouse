@@ -17,6 +17,7 @@ import os
 import re
 import subprocess
 import threading
+import time
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -25,6 +26,9 @@ from urllib.parse import parse_qs, urlparse
 PORT = int(os.environ.get("PORT", "8091"))
 SQL_CLIENT = os.environ.get("FLINK_SQL_CLIENT", "/opt/flink/bin/sql-client.sh")
 QUERY_TIMEOUT_S = int(os.environ.get("HISTORY_QUERY_TIMEOUT_S", "90"))
+# Camera ReAct and MCP both read /audit. Cache the last successful payload so
+# those repeats do not each start a Flink SQL client on the one free slot.
+CACHE_TTL_S = float(os.environ.get("HISTORY_QUERY_CACHE_S", "60"))
 CAMERA_ID_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 DAY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
@@ -50,6 +54,37 @@ CREATE CATALOG iceberg WITH (
 """
 
 _query_lock = threading.Lock()
+_fill_lock = threading.Lock()
+_result_cache: dict[str, tuple[float, object]] = {}
+
+
+def cache_clear() -> None:
+    _result_cache.clear()
+
+
+def cache_get(key: str) -> object | None:
+    hit = _result_cache.get(key)
+    if not hit:
+        return None
+    stamped, payload = hit
+    if time.time() - stamped > CACHE_TTL_S:
+        _result_cache.pop(key, None)
+        return None
+    return payload
+
+
+def cached(key: str, loader):
+    """Return a fresh cached payload, or run loader once for concurrent callers."""
+    hit = cache_get(key)
+    if hit is not None:
+        return hit
+    with _fill_lock:
+        hit = cache_get(key)
+        if hit is not None:
+            return hit
+        payload = loader()
+        _result_cache[key] = (time.time(), payload)
+        return payload
 
 
 def utc_day(offset_days: int = 0) -> str:
@@ -219,13 +254,13 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/corridor":
                 hours = parse_qs(parsed.query).get("hours", ["24"])[0]
                 days = 2 if hours != "24" else 2
-                self._send(200, {"rows": corridor_rows(days=days)[:80]})
+                self._send(200, cached(f"corridor:{days}", lambda: {"rows": corridor_rows(days=days)[:80]}))
                 return
             if path == "/corridor/postmortem":
-                self._send(200, postmortem_rows())
+                self._send(200, cached("postmortem", postmortem_rows))
                 return
             if path == "/audit":
-                self._send(200, audit_rows())
+                self._send(200, cached("audit", audit_rows))
                 return
             if path.startswith("/camera/"):
                 camera_id = path.split("/", 2)[-1]
@@ -236,7 +271,7 @@ class Handler(BaseHTTPRequestHandler):
                 if day and not DAY_RE.match(day):
                     self._send(400, {"error": "invalid day"})
                     return
-                self._send(200, camera_rows(camera_id, day))
+                self._send(200, cached(f"camera:{camera_id}:{day}", lambda: camera_rows(camera_id, day)))
                 return
             self._send(404, {"error": "not found"})
         except subprocess.TimeoutExpired:

@@ -15,11 +15,12 @@ SKILL_NAMES = (
     "mcp-read",
     "road-watch",
     "fleet-freshness",
+    "audit-context",
 )
 DOMAIN_SKILLS = {
     "camera": (
         "city-ops", "camera-ops", "corridor-ops", "history-ops", "mcp-read",
-        "road-watch", "fleet-freshness",
+        "road-watch", "fleet-freshness", "audit-context",
     ),
     "mobility": ("city-ops", "mobility-ops"),
     "transit": ("city-ops", "transit-ops"),

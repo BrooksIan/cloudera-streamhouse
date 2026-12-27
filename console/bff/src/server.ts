@@ -1192,7 +1192,8 @@ app.get("/api/camera-ask/:id", async (req, res) => {
     };
     const text = reply.result?.content?.[0]?.text;
     if (!text) return res.status(502).json({ error: "MCP returned no tool result" });
-    const payload = JSON.parse(text) as { ok?: boolean };
+    const payload = JSON.parse(text) as { ok?: boolean; skill?: string };
+    if (payload.ok !== false) payload.skill = "ask-camera";
     res.status(payload.ok === false ? 422 : 200).json(payload);
   } catch (error) {
     res.status(502).json({ error: `camera ask failed: ${String(error).slice(0, 160)}` });

@@ -766,6 +766,74 @@ class McpToolkitTest(unittest.TestCase):
             fleet["choices"][0]["message"]["tool_calls"][0]["function"]["name"],
             "city_fleet_freshness",
         )
+        pending = openai_stub.plan({
+            "messages": body["messages"] + [
+                {"role": "assistant", "tool_calls": [{"function": {"name": "city_camera_state"}}]},
+                {"role": "tool", "content": "{\"camera_id\":\"JamCams_1\"}"},
+                {"role": "assistant", "tool_calls": [{"function": {"name": "lookup_camera_history"}}]},
+                {"role": "tool", "content": "{\"ok\":true,\"source\":\"iceberg\"}"},
+                {"role": "assistant", "tool_calls": [{"function": {"name": "city_road_watch"}}]},
+                {"role": "tool", "content": "{\"ok\":true,\"blind_count\":0}"},
+                {"role": "assistant", "tool_calls": [{"function": {"name": "city_fleet_freshness"}}]},
+                {"role": "tool", "content": "{\"ok\":true,\"sla_breach_count\":1}"},
+            ],
+            "tools": tools,
+        })
+        self.assertEqual(
+            pending["choices"][0]["message"]["tool_calls"][0]["function"]["name"],
+            "agent_pending_actions",
+        )
+        audit = openai_stub.plan({
+            "messages": body["messages"] + [
+                {"role": "assistant", "tool_calls": [{"function": {"name": "city_camera_state"}}]},
+                {"role": "tool", "content": "{\"camera_id\":\"JamCams_1\"}"},
+                {"role": "assistant", "tool_calls": [{"function": {"name": "lookup_camera_history"}}]},
+                {"role": "tool", "content": "{\"ok\":true,\"source\":\"iceberg\"}"},
+                {"role": "assistant", "tool_calls": [{"function": {"name": "city_road_watch"}}]},
+                {"role": "tool", "content": "{\"ok\":true,\"blind_count\":0}"},
+                {"role": "assistant", "tool_calls": [{"function": {"name": "city_fleet_freshness"}}]},
+                {"role": "tool", "content": "{\"ok\":true,\"sla_breach_count\":1}"},
+                {"role": "assistant", "tool_calls": [{"function": {"name": "agent_pending_actions"}}]},
+                {"role": "tool", "content": "{\"ok\":true,\"count\":2}"},
+            ],
+            "tools": tools,
+        })
+        self.assertEqual(audit["choices"][0]["finish_reason"], "stop")
+        seen = openai_stub.plan({
+            "messages": [
+                {
+                    "role": "user",
+                    "content": (
+                        "camera_id: JamCams_1\n"
+                        "previous_kind: camera-stale\n"
+                        "evidence: {\"memory\":{\"seen_before\":true}}"
+                    ),
+                },
+                {"role": "assistant", "tool_calls": [{"function": {"name": "lookup_camera"}}]},
+                {"role": "tool", "content": "{\"camera_id\":\"JamCams_1\"}"},
+                {"role": "assistant", "tool_calls": [{"function": {"name": "lookup_weather"}}]},
+                {"role": "tool", "content": "{\"location\":\"london\"}"},
+                {"role": "assistant", "tool_calls": [{"function": {"name": "city_camera_state"}}]},
+                {"role": "tool", "content": "{\"camera_id\":\"JamCams_1\"}"},
+                {"role": "assistant", "tool_calls": [{"function": {"name": "lookup_camera_history"}}]},
+                {"role": "tool", "content": "{\"ok\":true,\"source\":\"iceberg\"}"},
+                {"role": "assistant", "tool_calls": [{"function": {"name": "city_road_watch"}}]},
+                {"role": "tool", "content": "{\"ok\":true,\"blind_count\":0}"},
+                {"role": "assistant", "tool_calls": [{"function": {"name": "city_fleet_freshness"}}]},
+                {"role": "tool", "content": "{\"ok\":true,\"sla_breach_count\":1}"},
+                {"role": "assistant", "tool_calls": [{"function": {"name": "agent_pending_actions"}}]},
+                {"role": "tool", "content": "{\"ok\":true,\"count\":2}"},
+            ],
+            "tools": tools,
+        })
+        self.assertEqual(
+            seen["choices"][0]["message"]["tool_calls"][0]["function"]["name"],
+            "agent_audit_tail",
+        )
+        self.assertEqual(
+            json.loads(seen["choices"][0]["message"]["tool_calls"][0]["function"]["arguments"])["n"],
+            5,
+        )
 
     def test_stub_never_selects_agent_decide(self):
         body = {

@@ -1,6 +1,7 @@
 import unittest
 
 import planner
+import skills
 
 
 def fake_caller(payload):
@@ -31,6 +32,10 @@ class Plan(unittest.TestCase):
         self.assertIn("stale", result["answer"])
         self.assertIn("Ossie", result["answer"])
         self.assertEqual(result["ossieModel"], "streamhouse_city")
+        self.assertEqual(result["skill"], "ask-camera")
+        self.assertTrue(skills.skills_ready())
+        self.assertIn("city_camera_state", skills.skill_text("ask-camera"))
+        self.assertIn("city_road_watch", skills.skill_text("ask-city"))
 
     def test_answer_cites_the_allow_policy(self):
         caller = fake_caller({
@@ -62,6 +67,7 @@ class Plan(unittest.TestCase):
             caller=caller,
         )
         self.assertEqual(caller.seen[0], "city_camera_replay")
+        self.assertEqual(result["skill"], "ask-city")
         self.assertEqual(caller.seen[2], 360.0)
         self.assertTrue(result["citesOssie"])
         self.assertEqual(result["action_id"], "replay-abc123")
@@ -106,6 +112,7 @@ class Plan(unittest.TestCase):
         })
         result = planner.ask("Which roads are closed with no camera?", caller=caller)
         self.assertEqual(caller.seen[0], "city_road_watch")
+        self.assertEqual(result["skill"], "ask-city")
         self.assertIn("Westbury Avenue", result["answer"])
         self.assertIn("Commercial Rd", result["answer"])
 
@@ -155,6 +162,7 @@ class Plan(unittest.TestCase):
         })
         result = planner.ask("approve act-1", caller=caller)
         self.assertEqual(caller.seen[0], "agent_decide")
+        self.assertNotIn("skill", result)
         self.assertTrue(caller.seen[1]["approve"])
         self.assertIn("agent.audit", result["answer"])
 

@@ -28,7 +28,7 @@ class SkillPackTest(unittest.TestCase):
             city_skill.skill_names_for_domain("camera"),
             (
                 "city-ops", "camera-ops", "corridor-ops", "history-ops", "mcp-read",
-                "road-watch", "fleet-freshness",
+                "road-watch", "fleet-freshness", "audit-context",
             ),
         )
         self.assertEqual(
@@ -46,12 +46,16 @@ class SkillPackTest(unittest.TestCase):
         self.assertIn("blind_count", city_skill.skill_text("road-watch"))
         self.assertIn("city_fleet_freshness", city_skill.skill_text("fleet-freshness"))
         self.assertIn("sla_breach_count", city_skill.skill_text("fleet-freshness"))
+        self.assertIn("agent_pending_actions", city_skill.skill_text("audit-context"))
+        self.assertIn("agent_audit_tail", city_skill.skill_text("audit-context"))
+        self.assertIn("agent_decide", city_skill.skill_text("audit-context"))
         self.assertIn("Camera-ops Skill", city_skill.skill_instructions("camera"))
         self.assertIn("Corridor-ops Skill", city_skill.skill_instructions("emergency"))
         self.assertIn("history-ops", city_skill.SKILL_NAMES)
         self.assertIn("mcp-read", city_skill.SKILL_NAMES)
         self.assertIn("road-watch", city_skill.SKILL_NAMES)
         self.assertIn("fleet-freshness", city_skill.SKILL_NAMES)
+        self.assertIn("audit-context", city_skill.SKILL_NAMES)
 
 
 class RiskScoreTest(unittest.TestCase):

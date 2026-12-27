@@ -22,6 +22,7 @@ MCP server on `/mcp/read`.
   Fleet-freshness carries the Ossie count rules for that read.
 - `city_corridor_history` for a corridor post-mortem.
 - `agent_pending_actions` and `agent_audit_tail` as read-only HITL context.
+  Audit-context carries the pending-queue and last-decision rules.
 
 A keyless stub still has to make a real MCP read. Camera tickets call
 `city_camera_state`.

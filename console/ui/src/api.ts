@@ -180,6 +180,7 @@ export interface CameraAsk {
   freshness?: string;
   evidence?: string;
   ossieModel?: string;
+  skill?: string;
   governance?: { effect?: string; policy_id?: string; tags?: string[] };
 }
 

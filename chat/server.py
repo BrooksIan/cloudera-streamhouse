@@ -13,6 +13,7 @@ from urllib.parse import urlparse
 
 from mcp_client import mcp_url
 from planner import ask
+from skills import SKILL_NAMES, skills_ready
 
 PORT = int(os.environ.get("PORT", "8093"))
 
@@ -32,7 +33,12 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:  # noqa: N802
         path = urlparse(self.path).path.rstrip("/") or "/"
         if path in ("/health", "/"):
-            self._send(200, {"ok": True, "role": "pull-agent", "mcp": mcp_url()})
+            self._send(200, {
+                "ok": True,
+                "role": "pull-agent",
+                "mcp": mcp_url(),
+                "skills": list(SKILL_NAMES) if skills_ready() else [],
+            })
             return
         self._send(404, {"ok": False, "error": "not found"})
 

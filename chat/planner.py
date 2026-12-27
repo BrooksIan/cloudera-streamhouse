@@ -10,6 +10,7 @@ import re
 from typing import Any, Callable
 
 from mcp_client import call_tool
+from skills import skill_for_tool, skills_ready
 
 CAMERA_RE = re.compile(r"JamCams_[A-Za-z0-9._-]+")
 DOCK_RE = re.compile(r"BikePoints_[A-Za-z0-9._-]+")
@@ -302,6 +303,9 @@ def ask(question: str, caller: ToolCaller = call_tool) -> dict[str, Any]:
     result = render(tool, payload)
     result["question"] = question
     result["arguments"] = arguments
+    skill = skill_for_tool(tool)
+    if skill and skills_ready():
+        result["skill"] = skill
     governance = payload.get("governance") or {}
     if result.get("ok") and governance.get("policy_id"):
         result["governance"] = governance

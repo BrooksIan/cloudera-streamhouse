@@ -84,6 +84,9 @@ export function CameraDetail({
                   {!operatorMode && answer.ossieModel ? ` · Ossie ${answer.ossieModel}` : ""}
                 </div>
                 <div>{answer.evidence}</div>
+                {!operatorMode && answer.skill && (
+                  <div>Skill {answer.skill}</div>
+                )}
                 {!operatorMode && answer.governance?.policy_id && (
                   <div>
                     {(answer.governance.effect ?? "allow").toUpperCase()} {answer.governance.policy_id}

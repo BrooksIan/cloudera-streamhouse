@@ -404,24 +404,39 @@ def agent_pending_actions(getter: HttpGet = http_get) -> dict[str, Any]:
             if (row.get("status") or "") == "PENDING_APPROVAL"
         ]
         pending.sort(key=lambda row: str(row.get("updated_ts") or ""), reverse=True)
+        briefs = [_pending_brief(row) for row in pending[:40]]
         return {
             "ok": bool(scan.get("ok", True) and not scan.get("error")),
             "source": "fluss",
             "hitlEnforced": True,
-            "actions": pending[:40],
-            "count": len(pending[:40]),
+            "actions": briefs,
+            "count": len(briefs),
             "error": scan.get("error"),
         }
     actions = [
         action for action in (payload.get("actions") or [])
         if action.get("status") == "PENDING_APPROVAL" and not action.get("superseded_by")
     ]
+    briefs = [_pending_brief(row) for row in actions[:40]]
     return {
         "ok": True,
         "source": "bff-hitl",
         "hitlEnforced": bool(payload.get("hitlEnforced", True)),
-        "actions": actions[:40],
-        "count": len(actions[:40]),
+        "actions": briefs,
+        "count": len(briefs),
+    }
+
+
+def _pending_brief(row: dict[str, Any]) -> dict[str, Any]:
+    """Keep pending-queue rows card-sized for ReAct and the Action State Store."""
+    recommendation = str(row.get("recommendation") or "")
+    return {
+        "action_id": row.get("action_id"),
+        "camera_id": row.get("camera_id"),
+        "kind": row.get("kind"),
+        "status": row.get("status"),
+        "recommendation": recommendation[:120],
+        "updated_ts": row.get("updated_ts"),
     }
 
 

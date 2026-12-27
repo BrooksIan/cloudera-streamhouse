@@ -591,7 +591,7 @@ rows=json.load(sys.stdin).get("cameras") or []
 hit=next((r for r in rows if r.get("camera_id")==cam), {})
 print(hit.get("capture_ts") or "")
 ')
-  for _ in $(seq 1 36); do
+  for _ in $(seq 1 72); do
     replay_card=$(curl -sf http://localhost:8200/api/agent-events | python3 -c '
 import json,sys
 acts=json.load(sys.stdin).get("actions") or []

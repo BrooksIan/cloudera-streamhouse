@@ -20,6 +20,7 @@ replay-freshness, and when a corridor ticket asks for JamCam stills ahead.
 - Call `lookup_disruption` when `disruption_id` is set.
 - Call `city_road_watch` when works or a closure may have no fresh camera.
 - Call `city_fleet_freshness` before a city-wide freshness claim.
+- Call `agent_pending_actions` and `agent_audit_tail` for HITL context.
 - For corridor-blocked or corridor-degraded, call `lookup_vision` with
   `appliance_id`.
 

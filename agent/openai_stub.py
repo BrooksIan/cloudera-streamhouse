@@ -26,6 +26,8 @@ TOOL_ORDER = (
     "lookup_camera_history",
     "city_road_watch",
     "city_fleet_freshness",
+    "agent_pending_actions",
+    "agent_audit_tail",
 )
 KIND_TOOL_ORDER = {
     "dock-rebalance": ("lookup_dock", "lookup_transit", "lookup_weather"),
@@ -152,6 +154,15 @@ def _appliance_id(messages: list[dict]) -> str:
     return ""
 
 
+def _seen_before(messages: list[dict]) -> bool:
+    evidence = _evidence(messages)
+    memory = evidence.get("memory") if isinstance(evidence.get("memory"), dict) else {}
+    if memory.get("seen_before"):
+        return True
+    previous = _prompt_line(messages, "previous_kind")
+    return bool(previous)
+
+
 def _tool_order(messages: list[dict]) -> tuple[str, ...]:
     return KIND_TOOL_ORDER.get(_kind(messages), TOOL_ORDER)
 
@@ -214,6 +225,8 @@ def _next_tool(messages: list[dict], available: list[str]) -> str | None:
         if name == "lookup_corridor_history" and not appliance_id:
             continue
         if name == "lookup_vision" and not appliance_id and not _camera_id(messages).startswith("JamCams_"):
+            continue
+        if name == "agent_audit_tail" and not _seen_before(messages):
             continue
         return name
     if not called and available:
@@ -293,13 +306,16 @@ def plan(body: dict) -> dict:
             "Fluss lookup confirms the current state; hold the ticket "
             "at the HITL gate for operator review."
         )
-        for payload in lookups:
+        called = _called_tools(messages)
+        for index, payload in enumerate(lookups):
             try:
                 data = json.loads(payload)
             except ValueError:
                 continue
+            tool_name = called[index] if index < len(called) else ""
             if (
                 isinstance(data, dict)
+                and tool_name in ("lookup_camera_history", "lookup_corridor_history")
                 and data.get("source") == "iceberg"
                 and data.get("ok")
                 and data.get("headline")

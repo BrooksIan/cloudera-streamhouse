@@ -25,8 +25,8 @@ Skip drafting for `arrival-confirmed`. That record stays informational
 - Do not invent a different stale threshold.
 - Iceberg SQL over `iceberg_agent_audit` and corridor history is the first
   history tool. Vector memory only recalls one similar past HITL note.
-  History-ops, MCP-read, road-watch, and fleet-freshness carry the lookup
-  rules for those tools.
+  History-ops, MCP-read, road-watch, fleet-freshness, and audit-context
+  carry the lookup rules for those tools.
 - Live serving stays on the Fluss PK tables.
 - Replay cites yesterday and the live PK. It does not write
   `jamcam.observations`.
