@@ -12,6 +12,8 @@ Three cuts:
 
 Speak the **Say** lines. Do the **Do** lines. Hold each shot for the time in **Hold**.
 
+The Fluss profile is the recording stack. Current state is in Fluss PK tables. History is Iceberg. The SLA clock, the fleet strip, MCP, and the pull agent share one Ossie metric SQL. The board calls those MCP tools from Ask buttons, duty chips, **TOOLS**, and **Replay yesterday**. Approve and Reject stay on the HITL card.
+
 ---
 
 ## Before you record
@@ -31,8 +33,11 @@ Record only when all of these are true:
 
 - Header shows **● LIVE**
 - **PRESENTER** is selected for the recording cuts
-- **HITL GATE: ENFORCED**
+- **HITL GATE: ENFORCED**. If it reads **AUTO-EXECUTE**, click it once
 - Freshness strip **fleet % fresh** is well above 0, and **newest capture age** is minutes, not hours
+- **SLA** clock reads `Ossie streamhouse_city`
+- Header shows **ASK** chips: **SLA breaches**, **Empty docks**, **Pending approvals**, **Corridor 14:05**
+- Header shows **TOOLS**
 - **BUSES** is in the thousands and purple clusters reach outer London
 - Agent feed has at least one **PENDING_APPROVAL** card, preferably **INFRA FAULT · MULTI-DOMAIN**
 - Browser zoom 100%, window about 1440×900 or 1920×1080, bookmarks bar hidden
@@ -45,6 +50,7 @@ Optional terminal, already open off-camera, for the MCP beat:
 ```bash
 cam=$(curl -s http://localhost:8200/api/state | python3 -c 'import json,sys; print(json.load(sys.stdin)["cameras"][0]["camera_id"])')
 ./tools/ask-city.sh "What is the freshness of $cam?"
+./tools/ask-city.sh "Which cameras breach the freshness SLA right now?"
 ```
 
 Do not flip **HITL GATE** to AUTO-EXECUTE. Do not bounce Flink during the take.
@@ -57,25 +63,29 @@ Do not flip **HITL GATE** to AUTO-EXECUTE. Do not bounce Flink during the take.
 
 **Shot:** Title card, or the repo README header.
 
-**Say:** This is a working Streamhouse on live London open data. Kafka carries the feeds. Flink keeps the current state of the city. A Flink agent watches that state, and every consequential action waits for a human.
+**Say:** This is a working Streamhouse on live London open data. Kafka carries the feeds. Flink keeps the current state of the city in Fluss. A Flink agent watches that state, and every consequential action waits for a human.
 
 **Hold:** 8s on the title, then cut to the board.
 
-### 1. The live board (0:20–1:20)
+### 1. The live board (0:20–1:30)
 
-**Do:** Open [http://localhost:8200](http://localhost:8200). Pause on the full board. Move the cursor across the header groups **DUTY**, **MOBILITY**, **AIR**.
+**Do:** Open [http://localhost:8200](http://localhost:8200). Pause on the full board. Move the cursor across the header groups **DUTY**, **MOBILITY**, **AIR**, then the **ASK** chips.
 
 **Say:** This is the city current-state board. Cameras, buses, docks, roadworks, rail, air, and fire appliances share one map. The numbers are live. Nothing here is a nightly refresh.
 
 **Hold:** 15s on the map at city zoom. Point at camera clusters, then bus clusters, then the freshness strip.
 
-**Say:** Freshness is a governed SLA: a camera is fresh only if its last capture is within ten minutes. The strip is the fleet view of that SLA.
+**Say:** Freshness is a governed SLA: a camera is fresh only if its last capture is within ten minutes. The strip is the fleet view of that SLA. Fleet percent fresh and SLA breaches are the Ossie metrics `fleet_fresh_pct` and `sla_breach_count`.
 
-**Do:** Click **CASES**. Open one disrupted road, for example **A40**. Let the map fit the corridor. Close the drawer.
+**Do:** Click **SLA breaches**. Read the breach count and the fresh percent off the answer. Close the answer if it covers the map.
 
-**Say:** When a watched road leaves Good, the board opens one duty case. The case joins nearby works and cameras. A case with no fresh camera is blind.
+**Say:** That chip asks the same MCP tool the pull agent uses for “which cameras breach the freshness SLA right now?”
 
-### 2. Map as the operating picture (1:20–2:20)
+**Do:** Click **CASES**. Open one disrupted road, for example **A40**. Let the map fit the corridor. Click **Ask about this corridor**. Read the headline. Close the drawer.
+
+**Say:** When a watched road leaves Good, the board opens one duty case. The case joins nearby works and cameras. A case with no fresh camera is blind. Ask about this corridor reads yesterday’s Iceberg verdicts for that history path and shows the governance stamp.
+
+### 2. Map as the operating picture (1:30–2:20)
 
 **Do:** Click **DUTY**. Pause. Click **MOBILITY**. Pause. Click **ALL**.
 
@@ -113,17 +123,21 @@ Do not flip **HITL GATE** to AUTO-EXECUTE. Do not bounce Flink during the take.
 
 **Say:** HITL stays enforced for the demo. The agent cannot approve itself.
 
-### 5. Camera evidence (5:20–6:20)
+### 5. Camera evidence and governed metrics (5:20–6:40)
 
 **Do:** Click a camera on the map, preferably a fresh one. Show the JamCam still. Click **Ask about this camera**. Wait for the Ossie citation and the governance stamp.
 
 **Say:** The still is the live frame, proxied with TfL attribution. Ask about this camera reads the same current-state row the agent uses, and cites the Ossie model `streamhouse_city`. This path is read-only. It does not open a write.
 
-**Do:** Click the **SLA** clock. Read the governed definition. Close the drawer.
+**Do:** Click **Replay yesterday** on that same camera. Wait for the replay line. Leave the new card pending.
 
-**Say:** The agent does not invent what stale means. The console, the detector, and the drafting prompt share one versioned SLA.
+**Say:** Replay yesterday publishes one proposal from an Iceberg observation. The live capture stays on the current frame. The proposal still waits at the gate.
 
-### 6. Fire corridor (6:20–8:00)
+**Do:** Close the camera panel. Click the **SLA** clock. Read `fleet_fresh_pct` and `sla_breach_count`. Close the drawer.
+
+**Say:** The agent does not invent what stale means. The console, the detector, MCP, and the drafting prompt share one versioned SLA, and the drawer lists the live metric values from that SQL.
+
+### 6. Fire corridor (6:40–8:10)
 
 **Do:** Close any detail panel. Click **INJECT INCIDENT**. Wait for **incident dispatched**. Watch the map for the appliance route. Open the incident or appliance. If a **corridor-blocked** card appears, point at the still, capture age, and caption.
 
@@ -135,7 +149,7 @@ Do not flip **HITL GATE** to AUTO-EXECUTE. Do not bounce Flink during the take.
 
 **Say:** Leave this fire running. The appliance stays on scene for two minutes. We will come back after History.
 
-### 7. History and audit (8:00–9:40)
+### 7. History, road watch, and MCP tools (8:10–9:50)
 
 **Do:** Click **HISTORY**. Click **Corridor post-mortem**. If rows appear, hold 8s. If the panel is still querying after 20 seconds, skip to **Approval audit**. Then run **Approval audit** with the same skip rule.
 
@@ -143,11 +157,19 @@ Do not flip **HITL GATE** to AUTO-EXECUTE. Do not bounce Flink during the take.
 
 **Hold:** On each result table for 8s.
 
-**Do:** Close HISTORY. Click **ROAD WATCH**. Pause on the closures with no camera, or on a dead camera.
+**Do:** Close HISTORY. Click **Corridor 14:05**. Read the headline. Close the answer.
+
+**Say:** The duty chip asks that same 14:05 question through MCP `city_corridor_history`.
+
+**Do:** Click **ROAD WATCH**. Pause on the closures with no camera, or on a dead camera. Close the drawer.
 
 **Say:** Road watch is the pull side of the same city tools: which closures have no camera, and which cameras have gone dark on a closed road.
 
-### 8. Fire stands down (9:40–10:40)
+**Do:** Click **TOOLS**. Select `city_fleet_freshness`. Call it. Point at the JSON and the governance stamp. Close the drawer.
+
+**Say:** TOOLS is the MCP catalog on the board. A read tool returns JSON and the same allow stamp. Approve and reject stay on the HITL card. Replay yesterday stays on the camera panel.
+
+### 8. Fire stands down (9:50–10:40)
 
 **Do:** Close the drawer. Return to the map. Click the injected incident if it is still open, or the returning appliance if the fire has already cleared.
 
@@ -168,7 +190,7 @@ Do not flip **HITL GATE** to AUTO-EXECUTE. Do not bounce Flink during the take.
 ## Short cut (3 min)
 
 1. **0:00–0:25** Board at city zoom.  
-   **Say:** Live London current state: cameras, buses, docks, works, and rail on one governed stream.
+   **Say:** Live London current state: cameras, buses, docks, works, and rail on one governed stream. The strip is the Ossie fleet freshness.
 
 2. **0:25–0:50** Click **CASES**, open one corridor, close.  
    **Say:** A disrupted road becomes one duty case, with works and cameras joined.
@@ -194,11 +216,13 @@ Do not flip **HITL GATE** to AUTO-EXECUTE. Do not bounce Flink during the take.
 
 Use this cut when people are in the room.
 
-1. Start in **OPERATOR**. Same map, duty language: **CREATE INCIDENT**, **HUMAN IN THE LOOP**, **YESTERDAY**, late cameras.
-2. Work one infra-fault card as the duty officer. Type a name in **Officer**, then Approve or Reject.
-3. Click **CREATE INCIDENT**. Watch assign, drive, on-scene, stand-down, and return. This cut can wait the two minutes on scene.
-4. Switch to **PRESENTER** for **HISTORY**, the **SLA** clock, and **Ask about this camera**.
-5. Optional off-camera terminal: `./tools/ask-city.sh "What is the freshness of $cam?"` and one MCP camera lookup.
+1. Start in **OPERATOR**. Same map, duty language: **CREATE INCIDENT**, **HUMAN IN THE LOOP**, **YESTERDAY**, **late cameras**, **FRESH ≤ 10 MIN**.
+2. Click **SLA breaches**, then **Empty docks**. Read the counts off the answers.
+3. Open one dock and click **Ask about this dock**. Open **TRANSIT**, open one line, and click **Ask about this line**.
+4. Work one infra-fault card as the duty officer. Type a name in **Officer**, then Approve or Reject. **Ask approval audit** reads the Iceberg tail; it does not decide.
+5. Click **CREATE INCIDENT**. Watch assign, drive, on-scene, stand-down, and return. This cut can wait the two minutes on scene.
+6. Switch to **PRESENTER** for **HISTORY**, the **SLA** clock, **Ask about this camera**, **Replay yesterday**, and **TOOLS**.
+7. Optional off-camera terminal: `./tools/ask-city.sh "What is the freshness of $cam?"`, `./tools/ask-city.sh "Which cameras breach the freshness SLA right now?"`, and `./tools/ossie-bi.py` for one Iceberg metric from the same YAML.
 
 **Say:** The duty desk and the architecture board are the same stream. The officer acts on current state. The recording labels name the platform pieces.
 
@@ -210,22 +234,28 @@ Use this cut when people are in the room.
 |---|---|
 | **○ connecting…** | Wait. Do not refresh more than once. |
 | Fleet 0% fresh, capture age in hours | Stop recording. Current state is stale. |
+| **HITL GATE: AUTO-EXECUTE** | Click the gate until it reads **ENFORCED** before the take. |
 | No pending infra-fault card | Use **FRAME STALE** or **DOCKS**. Keep **PENDING ONLY** on. |
 | Approve does nothing | Confirm **HITL GATE: ENFORCED**. Wait five seconds. Do not click twice. |
 | Inject incident draws no route | Wait 15s. If still missing, skip to HISTORY. |
 | Fire still open at the close | Narrate on-scene. Do not wait past the close. |
 | History says querying, then errors | Skip the beat. Do not debug on camera. |
-| Ask about this camera fails | Show the still and the SLA clock instead. |
+| Ask about this camera, dock, line, or corridor fails | Show the still, the SLA clock, or **ROAD WATCH** instead. |
+| A duty chip fails | Click **SLA breaches** only if the first chip failed. Otherwise skip to the SLA clock. |
+| **TOOLS** fails to list | Close the drawer. The Ask buttons and chips are the same MCP tools. |
+| **Replay yesterday** fails | Stay on the still and the SLA clock. Do not retry on camera. |
+| SLA drawer lists metric names and no values | The Ossie evaluator is off. Read the ten-minute limit and move on. |
 | A drawer covers the feed | Close it. One watch at a time. |
 
 ---
 
 ## Narration notes
 
-- Say **current state**, **SLA**, **HITL**, **Flink agent**, **Iceberg**. Skip Kafka partition talk unless the audience is engineers.
+- Say **current state**, **SLA**, **Ossie**, **HITL**, **Flink agent**, **MCP**, **Iceberg**. Skip Kafka partition talk unless the audience is engineers.
 - Prefer **INFRA FAULT** over a plain stale camera. That is the one-fault-one-ticket beat.
 - Read evidence off the card. Do not invent distances or camera names.
+- Read fleet percent and breach count off the strip, the chip, or the SLA drawer. Do not invent them.
 - Read appliance call sign and station off the panel. Do not invent them.
 - TfL attribution stays visible on the map. Do not crop it out.
 - JamCam stills are small. Zoom the browser only if the still is unreadable, then restore 100%.
-- Replay-freshness, an MCP host, and the Cloudera mapping slides are optional engineer extras after the close.
+- An MCP host picking a duty prompt, and the Cloudera mapping slides, are optional engineer extras after the close.
