@@ -897,11 +897,14 @@ remain the runtimes that evaluate it. HITL stays the only write path.
 
 Ossie already owns the 10-minute freshness SLA and the agent `ai_context`.
 The YAML also declares seven metrics, three camera relationships, synonyms,
-and example questions. The SLA clock lists those metric names. MCP
-`city_fleet_freshness` recomputes `sla_breach_count` and `fleet_fresh_pct` in
-Python. History queries are hand-written Iceberg SQL. The field
-`freshness_sla_breach` still hard-codes `600000` while the STREAMHOUSE
-extension holds `freshness_sla_ms`.
+and example questions. The highest-leverage next use is to evaluate those
+metrics: the SLA clock lists `camera_count`, `sla_breach_count`,
+`fleet_fresh_pct`, and the other metric names, and the board never computes
+those Ossie expressions. MCP `city_fleet_freshness` recomputes freshness in
+Python. Drive the strip, MCP, and pull agent from the same metric SQL so
+“SLA breach” stays one number. History queries are hand-written Iceberg SQL.
+The field `freshness_sla_breach` still hard-codes `600000` while the
+STREAMHOUSE extension holds `freshness_sla_ms`.
 
 EU city programmes in 2026 buy a different proof. Living-in.EU MIMs Plus v9
 asks for open APIs, shared models, linked context, catalogued sharing,
@@ -922,6 +925,12 @@ that the Streamhouse is city-portable.
 - The London duty board, JamCam attribution, and keyless ReAct stub stay.
 
 ### 13.3 Ossie evaluation track
+
+**Highest-leverage next use: evaluate the metrics.** The SLA clock lists
+`camera_count`, `sla_breach_count`, `fleet_fresh_pct`, and the other metric
+names. The board never computes those Ossie expressions. MCP
+`city_fleet_freshness` recomputes freshness in Python. Drive the strip, MCP,
+and pull agent from the same metric SQL so “SLA breach” stays one number.
 
 | Phase | Scope | Effort | Exit criteria |
 |---|---|---|---|
