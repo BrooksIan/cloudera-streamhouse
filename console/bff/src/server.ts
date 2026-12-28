@@ -89,8 +89,6 @@ const CAR_PARKS_TOPIC = "city.car-parks";
 const CHARGE_POINTS_TOPIC = "city.charge-points";
 const ROAD_STATUS_TOPIC = "city.road-status";
 const AIR_RAW_TOPIC = "city.air";
-/** Buses not seen again within this window drop off the map. */
-const BUS_GPS_TTL_MS = 3 * 60_000;
 const AGENT_ACTIONS_TOPIC = "agent.actions";
 const AGENT_REPLAY_TOPIC = "agent.replay";
 const AGENT_CONTROL_TOPIC = "agent.control";
@@ -98,6 +96,8 @@ const AGENT_CONTROL_TOPIC = "agent.control";
 const OSSIE = loadOssieSummary();
 const FRESHNESS_SLA_MS = OSSIE.freshnessSlaMs;
 const STALE_FACTOR = OSSIE.staleFactor;
+/** Buses not seen again within this window drop off the map. */
+const BUS_GPS_TTL_MS = OSSIE.gpsTtlMs;
 
 const cameras = new Map<string, CameraState>();
 const agentActions = new Map<string, AgentAction>();

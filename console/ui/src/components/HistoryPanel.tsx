@@ -89,6 +89,11 @@ export function HistoryPanel({
         <>
           {beat.question && <p className="history-question">{beat.question}</p>}
           {beat.headline && <p className="history-headline">{beat.headline}</p>}
+          {beat.ossieRelationship || beat.ossieDataset ? (
+            <p className="history-ossie">
+              Ossie {beat.ossieRelationship ?? beat.ossieDataset}
+            </p>
+          ) : null}
           <div className="history-table-wrap">
             <table className="history-table">
               <thead>

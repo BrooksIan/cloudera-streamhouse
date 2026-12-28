@@ -288,6 +288,8 @@ def city_camera_replay(
         built["camera_id"] = checked
         return built
     built["camera_id"] = checked
+    built["ossieRelationship"] = "observation_to_camera"
+    built["ossieDataset"] = "camera_observations"
     if not publish:
         return built
     posted = poster(f"{bff_base()}/api/agent-actions/replay", {"action": built["action"]}, 30.0)
@@ -339,6 +341,8 @@ def city_camera_history(
         "headline": history.get("headline") or (
             f"{len(rows)} observations for {checked} on {wanted}"
         ),
+        "ossieRelationship": "observation_to_camera",
+        "ossieDataset": "camera_observations",
         "rows": rows[:80],
     }
 
@@ -679,10 +683,16 @@ def city_road_watch(
         "on_dead_camera_count": len(on_dead),
         "dead_cluster_count": len(dead_clusters),
     }
+    ossie = _ossie_module()
+    payload["ossieModel"] = ossie_sla()["ossieModel"]
+    payload["weather_field"] = "weather_state.adverse_weather"
+    payload["air_field"] = "air_state.poor_air"
     if cause:
         payload["cause"] = cause
-        if air_rows:
-            payload["air_band"] = air_rows[0].get("forecast_band")
+    if air_rows:
+        band = air_rows[0].get("forecast_band")
+        payload["air_band"] = band
+        payload["poor_air"] = ossie.poor_air(band)
     return payload
 
 
@@ -896,10 +906,17 @@ def city_mobility_watch(getter: HttpGet = http_get) -> dict[str, Any]:
         {"reason": reason, "count": count}
         for reason, count in sorted(bus_reasons.items(), key=lambda item: (-item[1], item[0]))[:3]
     ]
+    sla = ossie_sla()
     return {
         "ok": True,
         "source": "fluss",
         "extreme_dock_count": len(empty) + len(full),
+        "dock_extreme_field": "dock_state.dock_extreme",
+        "ossieModel": sla["ossieModel"],
+        "evidence": (
+            f"extreme_dock_count={len(empty) + len(full)} from Ossie "
+            f"{sla['ossieModel']} dock_state.dock_extreme"
+        ),
         "empty_docks": [dock_brief(dock) for dock in empty[:WATCH_CAP]],
         "full_docks": [dock_brief(dock) for dock in full[:WATCH_CAP]],
         "rail": rail,

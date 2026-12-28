@@ -212,6 +212,9 @@ services:
       TFL_APP_KEY: "${TFL_APP_KEY:-}"
       BODS_API_KEY: "${BODS_API_KEY:-}"
       BODS_BBOX: "${BODS_BBOX:-}"
+      OSSIE_MODEL_PATH: /semantics/city-semantics.ossie.yaml
+    volumes:
+      - ./semantics:/semantics:ro
 
   # --------------------------------------------------- Watchdog agent (Flink)
   agent:
@@ -309,6 +312,8 @@ services:
       - ./agent:/agent:ro
       - ./semantics:/semantics:ro
     command: ["python3", "/query/server.py"]
+    ports:
+      - "8091:8091"
     environment:
       FLINK_PROPERTIES: "rest.address: flink-jobmanager\nrest.port: 8081"
       AWS_ACCESS_KEY_ID: minioadmin
@@ -368,6 +373,9 @@ services:
     environment:
       PORT: "8093"
       MCP_URL: "http://mcp:8092/mcp"
+      OSSIE_MODEL_PATH: /semantics/city-semantics.ossie.yaml
+    volumes:
+      - ./semantics:/semantics:ro
     healthcheck:
       test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8093/health', timeout=5)"]
       interval: 10s
@@ -481,7 +489,11 @@ services:
       FLUSS_CAMERA_TABLE: fluss_camera_state
       FLUSS_SCAN_LIMIT: "${FLUSS_SCAN_LIMIT:-300000}"
       FLUSS_RETAIN: "${FLUSS_RETAIN:-1}"
+      OSSIE_MODEL_PATH: /semantics/city-semantics.ossie.yaml
       PORT: "8088"
+    volumes:
+      - ./semantics:/semantics:ro
+      - ./agent/ossie.py:/app/ossie.py:ro
 
   # Phase 3 Iceberg warehouse. Separate from Fluss remote storage so a
   # history-tier outage cannot take down current-state lookups.

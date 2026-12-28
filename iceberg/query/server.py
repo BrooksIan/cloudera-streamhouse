@@ -189,6 +189,8 @@ def postmortem_rows() -> dict[str, object]:
         "question": "Why was the corridor blocked at 14:05?",
         "headline": headline,
         "yesterday": yesterday,
+        "ossieDataset": "corridor_history",
+        "ossieModel": None if _ossie().load_model() is None else _ossie().load_model().get("name"),
         "rows": rows[:80],
     }
 
@@ -206,6 +208,8 @@ def audit_rows() -> dict[str, object]:
         "beat": "approval-audit",
         "question": "Show every action the officer approved this week",
         "headline": f"Latest {len(rows)} approved decisions in Iceberg since {start}",
+        "ossieRelationship": "audit_to_camera",
+        "ossieDataset": "agent_audit",
         "rows": rows[:80],
     }
 
@@ -264,6 +268,8 @@ def camera_rows(camera_id: str, day: str = "") -> dict[str, object]:
         "camera_id": camera_id,
         "day": day or None,
         "headline": f"{len(rows)} {headline}",
+        "ossieRelationship": "observation_to_camera",
+        "ossieDataset": "camera_observations",
         "rows": rows[:80],
     }
 

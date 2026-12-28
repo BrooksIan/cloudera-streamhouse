@@ -10,6 +10,8 @@
  * (upsert semantics); weather and air are single keyed records that replace.
  */
 
+import { readFileSync } from "node:fs";
+
 export interface TfLDisruption {
   id?: string;
   point?: string;
@@ -816,8 +818,28 @@ export interface BusGpsEvent {
 
 /** Drop GPS fixes the console already treats as stale. BODS republishes
  *  vehicles whose RecordedAtTime is older than this, and rewriting those
- *  rows would undo Fluss retain deletes. */
-export const GPS_FRESH_MS = 3 * 60_000;
+ *  rows would undo Fluss retain deletes. The window comes from Ossie
+ *  gps_ttl_ms when the model file is mounted. */
+function loadGpsFreshMs(): number {
+  const env = (process.env.GPS_TTL_MS ?? "").trim();
+  if (env) return Number(env);
+  const candidates = [
+    (process.env.OSSIE_MODEL_PATH ?? "").trim(),
+    "/semantics/city-semantics.ossie.yaml",
+  ].filter(Boolean);
+  for (const modelPath of candidates) {
+    try {
+      const text = readFileSync(modelPath, "utf8");
+      const match = text.match(/gps_ttl_ms:\s*([0-9.]+)/);
+      if (match) return Number(match[1]);
+    } catch {
+      /* fall through to the governed default */
+    }
+  }
+  return 3 * 60_000;
+}
+
+export const GPS_FRESH_MS = loadGpsFreshMs();
 
 export function gpsFixFresh(timestamp: string | undefined, now = Date.now()): boolean {
   const ts = Date.parse(timestamp ?? "");

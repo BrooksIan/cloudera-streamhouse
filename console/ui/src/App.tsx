@@ -766,17 +766,26 @@ export function App() {
                 </p>
                 {ossieMetrics?.metrics?.length ? (
                   <ul className="semantics-metrics">
-                    {ossieMetrics.metrics.map((metric) => (
-                      <li key={metric.name}>
-                        <strong>{metric.name}</strong>
-                        {" = "}
-                        {metric.value === null || metric.value === undefined
-                          ? "—"
-                          : metric.name.endsWith("_pct")
-                            ? `${Math.round(Number(metric.value) * 1000) / 10}%`
-                            : String(metric.value)}
-                      </li>
-                    ))}
+                    {ossieMetrics.metrics.map((metric) => {
+                      const label = operatorMode
+                        ? (semantics?.metricLabels?.[metric.name]?.displayName ?? metric.name)
+                        : metric.name;
+                      const direction = semantics?.metricLabels?.[metric.name]?.desiredDirection;
+                      return (
+                        <li key={metric.name}>
+                          <strong>{label}</strong>
+                          {" = "}
+                          {metric.value === null || metric.value === undefined
+                            ? "—"
+                            : metric.name.endsWith("_pct")
+                              ? `${Math.round(Number(metric.value) * 1000) / 10}%`
+                              : String(metric.value)}
+                          {operatorMode && direction
+                            ? ` · ${direction === "higher_is_better" ? "up" : "down"}`
+                            : ""}
+                        </li>
+                      );
+                    })}
                   </ul>
                 ) : semantics?.metrics?.length ? (
                   <p className="semantics-metrics">Metrics: {semantics.metrics.join(" · ")}</p>

@@ -5,10 +5,29 @@ Host tests import this module directly. It stays stdlib-only.
 
 from __future__ import annotations
 
+import os
+import sys
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 
-GPS_TTL_MS = 3 * 60_000
+
+def _gps_ttl_ms() -> int:
+    env = (os.environ.get("GPS_TTL_MS") or "").strip()
+    if env:
+        return int(float(env))
+    here = Path(__file__).resolve().parent
+    for candidate in (here, Path("/agent"), here.parent.parent / "agent"):
+        if (candidate / "ossie.py").is_file() and str(candidate) not in sys.path:
+            sys.path.insert(0, str(candidate))
+    try:
+        import ossie
+        return int(ossie.gps_ttl_ms())
+    except Exception:
+        return 3 * 60_000
+
+
+GPS_TTL_MS = _gps_ttl_ms()
 INCIDENT_RESOLVED_TTL_MS = 10 * 60_000
 PENDING_KEEP = 20_000
 PENDING_MAX_AGE_MS = 6 * 60 * 60_000

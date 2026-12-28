@@ -20,6 +20,17 @@ class ParseModel(unittest.TestCase):
         self.assertIn("camera_state", names)
         self.assertIn("corridor_history", names)
         self.assertIn("agent_audit", names)
+        for name in (
+            "disruption_state",
+            "weather_state",
+            "air_state",
+            "transit_state",
+            "appliance_state",
+            "incident_state",
+            "bus_state",
+            "train_state",
+        ):
+            self.assertIn(name, names)
 
     def test_folded_instructions(self):
         model = ossie.load_model(MODEL)
@@ -48,6 +59,13 @@ class SlaFromModel(unittest.TestCase):
             os.environ.pop("FRESHNESS_SLA_MS", None)
             self.assertEqual(ossie.freshness_sla_ms(model), 600_000)
         self.assertEqual(ossie.stale_factor(model), 2)
+        self.assertEqual(ossie.gps_ttl_ms(model), 180_000)
+        self.assertEqual(ossie.vision_fresh_ms(model), 600_000)
+        self.assertEqual(ossie.heavy_precipitation_mm(model), 1.0)
+        self.assertEqual(ossie.strong_wind_kph(model), 40)
+        self.assertEqual(ossie.air_poor_bands(model), ("High", "Very High"))
+        self.assertTrue(ossie.poor_air("High", model))
+        self.assertFalse(ossie.poor_air("Low", model))
 
     def test_env_overrides_model(self):
         model = ossie.load_model(MODEL)
@@ -68,6 +86,16 @@ class MetricEval(unittest.TestCase):
         field = next(f for f in camera["fields"] if f["name"] == "freshness_sla_breach")
         self.assertIn("freshness_sla_ms()", field["expression"]["sql"])
         self.assertNotIn("600000", field["expression"]["sql"])
+        dock = next(d for d in model["datasets"] if d["name"] == "dock_state")
+        extreme = next(f for f in dock["fields"] if f["name"] == "dock_extreme")
+        self.assertIn("bikes = 0", extreme["expression"]["sql"])
+        bus = next(d for d in model["datasets"] if d["name"] == "bus_state")
+        gps = next(f for f in bus["fields"] if f["name"] == "gps_stale")
+        self.assertIn("gps_ttl_ms()", gps["expression"]["sql"])
+        air = next(d for d in model["datasets"] if d["name"] == "air_state")
+        poor = next(f for f in air["fields"] if f["name"] == "poor_air")
+        for band in ossie.air_poor_bands(model):
+            self.assertIn(band, poor["expression"]["sql"])
 
     def test_live_metrics_match_fixture_rows(self):
         model = ossie.load_model(MODEL)
@@ -107,6 +135,26 @@ class MetricEval(unittest.TestCase):
                 "agent_action": [],
             }, model, as_of="2026-12-21 15:00:02")
         self.assertEqual(ossie.metric_value(report, "sla_breach_count"), 1)
+
+
+class ModelNames(unittest.TestCase):
+    def test_relationships_and_synonyms(self):
+        model = ossie.load_model(MODEL)
+        rel = ossie.relationship("observation_to_camera", model)
+        self.assertIsNotNone(rel)
+        assert rel is not None
+        self.assertEqual(rel["from"], "camera_observations")
+        self.assertEqual(rel["to"], "camera_state")
+        names = ossie.synonyms(model)
+        self.assertEqual(names["jamcams"], "camera_state")
+        self.assertEqual(names["sla compliance"], "fleet_fresh_pct")
+        self.assertEqual(
+            names["which cameras breach the freshness sla right now?"],
+            "streamhouse_city",
+        )
+        labels = ossie.metric_labels(model)
+        self.assertEqual(labels["sla_breach_count"]["displayName"], "SLA breaches")
+        self.assertEqual(labels["fleet_fresh_pct"]["desiredDirection"], "higher_is_better")
 
 
 class PromptContext(unittest.TestCase):

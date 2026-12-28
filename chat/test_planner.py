@@ -145,6 +145,27 @@ class Plan(unittest.TestCase):
 
         caller = fake_caller({
             "ok": True,
+            "name": "fleet_fresh_pct",
+            "value": 0.865,
+            "ossieModel": "streamhouse_city",
+            "evidence": "fleet_fresh_pct=0.865 from Ossie streamhouse_city metric SQL",
+        })
+        result = planner.ask("sla compliance", caller=caller)
+        self.assertEqual(caller.seen[0], "city_metric")
+        caller = fake_caller({
+            "ok": True,
+            "total": 889,
+            "sla_breach_count": 120,
+            "fleet_fresh_pct": 0.865,
+            "ossieModel": "streamhouse_city",
+            "evidence": "SLA fresh≤600000ms from Ossie streamhouse_city",
+            "worst": [],
+        })
+        result = planner.ask("jamcams", caller=caller)
+        self.assertEqual(caller.seen[0], "city_fleet_freshness")
+
+        caller = fake_caller({
+            "ok": True,
             "extreme_dock_count": 40,
             "empty_docks": [{"common_name": "Waterloo Station 2", "bikes": 0, "total_docks": 55}],
             "rail": [{"line_name": "Central", "status": "Minor Delays"}],

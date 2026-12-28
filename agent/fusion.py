@@ -15,8 +15,17 @@ KIND_FAULT = "infrastructure-fault"
 # A disruption within this radius of a camera is "at the camera".
 CORRELATION_RADIUS_M = 750.0
 # Weather thresholds that turn a nearby dig/works into a plausible cause.
+# Live values come from the Ossie STREAMHOUSE extension when the model loads.
 HEAVY_PRECIPITATION_MM = 1.0
 STRONG_WIND_KPH = 40.0
+
+
+def _weather_thresholds() -> tuple[float, float]:
+    try:
+        import ossie
+        return ossie.heavy_precipitation_mm(), ossie.strong_wind_kph()
+    except Exception:
+        return HEAVY_PRECIPITATION_MM, STRONG_WIND_KPH
 
 
 def haversine_m(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
@@ -61,9 +70,10 @@ def adverse_weather(weather: dict | None) -> str | None:
     """Short human phrase if the weather plausibly affects street works. """
     if not weather:
         return None
-    if (weather.get("precipitation_mm") or 0) >= HEAVY_PRECIPITATION_MM:
+    heavy, wind = _weather_thresholds()
+    if (weather.get("precipitation_mm") or 0) >= heavy:
         return "heavy rain"
-    if (weather.get("wind_kph") or 0) >= STRONG_WIND_KPH:
+    if (weather.get("wind_kph") or 0) >= wind:
         return "strong wind"
     return None
 

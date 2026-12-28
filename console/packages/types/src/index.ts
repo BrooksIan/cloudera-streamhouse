@@ -380,6 +380,9 @@ export interface HistoryBeat {
   headline?: string;
   camera_id?: string;
   yesterday?: string;
+  ossieRelationship?: string;
+  ossieDataset?: string;
+  ossieModel?: string;
   rows: HistoryRow[];
   error?: string;
 }
@@ -395,6 +398,12 @@ export interface OssieSemantics {
   instructions?: string;
   freshnessSlaMs: number;
   staleFactor: number;
+  gpsTtlMs?: number;
+  visionFreshMs?: number;
+  airPoorBands?: string[];
+  groupLabels?: Record<string, string>;
+  metricLabels?: Record<string, { displayName: string; desiredDirection?: string | null }>;
+  relationships?: string[];
   datasets: string[];
   metrics: string[];
 }

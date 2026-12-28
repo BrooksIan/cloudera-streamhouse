@@ -80,10 +80,12 @@ datasets:
             - sla breach
     metrics:
       - name: camera_count
+        display_name: Fleet size
         expression:
           sql: COUNT(camera_id)
         datatype: Integer
       - name: sla_breach_count
+        display_name: SLA breaches
         expression:
           sql: SUM(CASE WHEN freshness_sla_breach THEN 1 ELSE 0 END)
         datatype: Integer
@@ -112,12 +114,22 @@ datasets:
         expression:
           sql: total_docks
         datatype: Integer
+      - name: dock_extreme
+        expression:
+          sql: bikes = 0 OR empty_docks = 0
+        datatype: Boolean
+        description: True when a dock has no bikes or no free docks
+        ai_context:
+          instructions: This is the governed empty-or-full dock rule
     metrics:
       - name: extreme_dock_count
+        display_name: Extreme docks
         expression:
-          sql: SUM(CASE WHEN bikes = 0 OR empty_docks = 0 THEN 1 ELSE 0 END)
+          sql: SUM(CASE WHEN dock_extreme THEN 1 ELSE 0 END)
         datatype: Integer
         description: Docks with no bikes or no free docks
+        extended_metadata:
+          desired_direction: lower_is_better
 
   - name: corridor_state
     source: fluss.fluss.fluss_corridor_state
@@ -160,10 +172,13 @@ datasets:
         datatype: String
     metrics:
       - name: pending_approval_count
+        display_name: Waiting at gate
         expression:
           sql: SUM(CASE WHEN status = 'PENDING_APPROVAL' THEN 1 ELSE 0 END)
         datatype: Integer
         description: Actions waiting at the HITL gate
+        extended_metadata:
+          desired_direction: lower_is_better
 
   - name: corridor_history
     source: iceberg.history.iceberg_corridor_history
@@ -189,9 +204,12 @@ datasets:
           is_time: true
     metrics:
       - name: corridor_blocked_count
+        display_name: Corridor blocked
         expression:
           sql: SUM(CASE WHEN verdict = 'corridor-blocked' THEN 1 ELSE 0 END)
         datatype: Integer
+        extended_metadata:
+          desired_direction: lower_is_better
 
   - name: agent_audit
     source: iceberg.history.iceberg_agent_audit
@@ -225,10 +243,13 @@ datasets:
           is_time: true
     metrics:
       - name: approved_decision_count
+        display_name: Approved decisions
         expression:
           sql: SUM(CASE WHEN decision = 'APPROVED' THEN 1 ELSE 0 END)
         datatype: Integer
         description: HITL approvals recorded in Iceberg
+        extended_metadata:
+          desired_direction: higher_is_better
 
   - name: camera_observations
     source: iceberg.history.iceberg_camera_observations
@@ -255,6 +276,211 @@ datasets:
         dimension:
           is_time: true
 
+  - name: disruption_state
+    source: fluss.fluss.fluss_disruption_state
+    primary_key: [disruption_id]
+    description: Current road disruption
+    ai_context:
+      synonyms:
+        - roadworks
+        - closures
+    fields:
+      - name: disruption_id
+        expression:
+          sql: disruption_id
+        datatype: String
+      - name: road
+        expression:
+          sql: road
+        datatype: String
+      - name: severity
+        expression:
+          sql: severity
+        datatype: String
+      - name: active
+        expression:
+          sql: active
+        datatype: Boolean
+      - name: has_closures
+        expression:
+          sql: has_closures
+        datatype: Boolean
+
+  - name: weather_state
+    source: fluss.fluss.fluss_weather_state
+    primary_key: [location]
+    description: Current city weather
+    ai_context:
+      instructions: Heavy rain and strong wind use the STREAMHOUSE precipitation and wind thresholds
+      synonyms:
+        - weather
+        - rain
+    fields:
+      - name: location
+        expression:
+          sql: location
+        datatype: String
+      - name: temperature_c
+        expression:
+          sql: temperature_c
+        datatype: Float
+      - name: precipitation_mm
+        expression:
+          sql: precipitation_mm
+        datatype: Float
+      - name: wind_kph
+        expression:
+          sql: wind_kph
+        datatype: Float
+      - name: adverse_weather
+        expression:
+          sql: precipitation_mm >= heavy_precipitation_mm() OR wind_kph >= strong_wind_kph()
+        datatype: Boolean
+        description: True when rain or wind crosses the governed climate threshold
+
+  - name: air_state
+    source: fluss.fluss.fluss_air_state
+    primary_key: [location]
+    description: Current air-quality forecast band
+    ai_context:
+      instructions: A poor air band is High or Very High. Do not invent another band list.
+      synonyms:
+        - air quality
+        - poor air
+    fields:
+      - name: location
+        expression:
+          sql: location
+        datatype: String
+      - name: forecast_band
+        expression:
+          sql: forecast_band
+        datatype: String
+      - name: poor_air
+        expression:
+          sql: forecast_band = 'High' OR forecast_band = 'Very High'
+        datatype: Boolean
+        description: True when the forecast band is on the governed poor-air list
+
+  - name: transit_state
+    source: fluss.fluss.fluss_transit_state
+    primary_key: [line_id]
+    description: Current rail and bus line status
+    fields:
+      - name: line_id
+        expression:
+          sql: line_id
+        datatype: String
+      - name: line_name
+        expression:
+          sql: line_name
+        datatype: String
+      - name: mode
+        expression:
+          sql: mode
+        datatype: String
+      - name: status
+        expression:
+          sql: status
+        datatype: String
+      - name: disrupted
+        expression:
+          sql: disrupted
+        datatype: Boolean
+
+  - name: appliance_state
+    source: fluss.fluss.fluss_appliance_state
+    primary_key: [appliance_id]
+    description: Current fire-appliance position
+    fields:
+      - name: appliance_id
+        expression:
+          sql: appliance_id
+        datatype: String
+      - name: status
+        expression:
+          sql: status
+        datatype: String
+      - name: incident_id
+        expression:
+          sql: incident_id
+        datatype: String
+      - name: timestamp
+        expression:
+          sql: timestamp
+        datatype: String
+      - name: gps_stale
+        expression:
+          sql: DATEDIFF(second, timestamp, CURRENT_TIMESTAMP) * 1000 > gps_ttl_ms()
+        datatype: Boolean
+        description: True when the appliance fix is older than the governed GPS TTL
+
+  - name: incident_state
+    source: fluss.fluss.fluss_incident_state
+    primary_key: [incident_id]
+    description: Current emergency incident
+    fields:
+      - name: incident_id
+        expression:
+          sql: incident_id
+        datatype: String
+      - name: status
+        expression:
+          sql: status
+        datatype: String
+      - name: type
+        expression:
+          sql: type
+        datatype: String
+
+  - name: bus_state
+    source: fluss.fluss.fluss_bus_state
+    primary_key: [vehicle_id]
+    description: Newest bus GPS fix
+    ai_context:
+      instructions: A bus fix older than gps_ttl_ms is stale. Do not invent another GPS window.
+    fields:
+      - name: vehicle_id
+        expression:
+          sql: vehicle_id
+        datatype: String
+      - name: line_id
+        expression:
+          sql: line_id
+        datatype: String
+      - name: timestamp
+        expression:
+          sql: timestamp
+        datatype: String
+      - name: gps_stale
+        expression:
+          sql: DATEDIFF(second, timestamp, CURRENT_TIMESTAMP) * 1000 > gps_ttl_ms()
+        datatype: Boolean
+        description: True when the bus fix is older than the governed 3-minute GPS TTL
+
+  - name: train_state
+    source: fluss.fluss.fluss_train_state
+    primary_key: [train_id]
+    description: Newest train position
+    fields:
+      - name: train_id
+        expression:
+          sql: train_id
+        datatype: String
+      - name: line_id
+        expression:
+          sql: line_id
+        datatype: String
+      - name: timestamp
+        expression:
+          sql: timestamp
+        datatype: String
+      - name: gps_stale
+        expression:
+          sql: DATEDIFF(second, timestamp, CURRENT_TIMESTAMP) * 1000 > gps_ttl_ms()
+        datatype: Boolean
+        description: True when the train fix is older than the governed GPS TTL
+
 relationships:
   - name: action_to_camera
     from: agent_action
@@ -277,6 +503,7 @@ relationships:
 
 metrics:
   - name: fleet_fresh_pct
+    display_name: Fleet fresh
     expression:
       sql: AVG(CASE WHEN camera_state.freshness_sla_breach THEN 0.0 ELSE 1.0 END)
     datatype: Float
@@ -293,4 +520,14 @@ nonportable_extensions:
     data:
       freshness_sla_ms: 600000
       stale_factor: 2
-      model_version: "2026-12-21"
+      gps_ttl_ms: 180000
+      vision_fresh_ms: 600000
+      heavy_precipitation_mm: 1.0
+      strong_wind_kph: 40
+      air_poor_bands: "High,Very High"
+      model_version: "2026-12-28"
+      group_labels:
+        capture_age: Capture age
+        waiting_at_gate: Waiting at gate
+        fleet_fresh: Fleet fresh
+        sla_breaches: SLA breaches

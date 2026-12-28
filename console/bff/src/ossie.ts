@@ -11,6 +11,8 @@ import { fileURLToPath } from "node:url";
 const MODEL_NAME = "city-semantics.ossie.yaml";
 const DEFAULT_SLA_MS = 10 * 60_000;
 const DEFAULT_STALE_FACTOR = 2;
+const DEFAULT_GPS_TTL_MS = 3 * 60_000;
+const DEFAULT_VISION_FRESH_MS = 10 * 60_000;
 
 export interface OssieSummary {
   loaded: boolean;
@@ -22,6 +24,12 @@ export interface OssieSummary {
   instructions?: string;
   freshnessSlaMs: number;
   staleFactor: number;
+  gpsTtlMs: number;
+  visionFreshMs: number;
+  airPoorBands: string[];
+  groupLabels: Record<string, string>;
+  metricLabels: Record<string, { displayName: string; desiredDirection?: string | null }>;
+  relationships: string[];
   datasets: string[];
   metrics: string[];
 }
@@ -208,6 +216,12 @@ export function loadOssieSummary(): OssieSummary {
     path: null,
     freshnessSlaMs: envSla ? Number(envSla) : DEFAULT_SLA_MS,
     staleFactor: DEFAULT_STALE_FACTOR,
+    gpsTtlMs: DEFAULT_GPS_TTL_MS,
+    visionFreshMs: DEFAULT_VISION_FRESH_MS,
+    airPoorBands: ["High", "Very High"],
+    groupLabels: {},
+    metricLabels: {},
+    relationships: [],
     datasets: [],
     metrics: [],
   };
@@ -241,6 +255,45 @@ export function loadOssieSummary(): OssieSummary {
     }
     const modelSla = typeof extra.freshness_sla_ms === "number" ? extra.freshness_sla_ms : DEFAULT_SLA_MS;
     const stale = typeof extra.stale_factor === "number" ? extra.stale_factor : DEFAULT_STALE_FACTOR;
+    const gpsTtl = typeof extra.gps_ttl_ms === "number" ? extra.gps_ttl_ms : DEFAULT_GPS_TTL_MS;
+    const visionFresh = typeof extra.vision_fresh_ms === "number" ? extra.vision_fresh_ms : DEFAULT_VISION_FRESH_MS;
+    const airBands = typeof extra.air_poor_bands === "string"
+      ? extra.air_poor_bands.split(",").map((band) => band.trim()).filter(Boolean)
+      : ["High", "Very High"];
+    const groupLabels: Record<string, string> = {};
+    const groupRec = asRecord(extra.group_labels);
+    if (groupRec) {
+      for (const [key, value] of Object.entries(groupRec)) {
+        if (typeof value === "string") groupLabels[key] = value;
+      }
+    }
+    const metricLabels: Record<string, { displayName: string; desiredDirection?: string | null }> = {};
+    const collectLabels = (items: YamlValue[] | undefined) => {
+      if (!Array.isArray(items)) return;
+      for (const item of items) {
+        const rec = asRecord(item);
+        if (!rec || typeof rec.name !== "string") continue;
+        const meta = asRecord(rec.extended_metadata);
+        metricLabels[rec.name] = {
+          displayName: typeof rec.display_name === "string" ? rec.display_name : rec.name,
+          desiredDirection: meta && typeof meta.desired_direction === "string" ? meta.desired_direction : null,
+        };
+      }
+    };
+    if (Array.isArray(model.datasets)) {
+      for (const dataset of model.datasets) {
+        const rec = asRecord(dataset);
+        if (rec) collectLabels(Array.isArray(rec.metrics) ? rec.metrics : undefined);
+      }
+    }
+    collectLabels(Array.isArray(model.metrics) ? model.metrics : undefined);
+    const relationships: string[] = [];
+    if (Array.isArray(model.relationships)) {
+      for (const rel of model.relationships) {
+        const rec = asRecord(rel);
+        if (rec && typeof rec.name === "string") relationships.push(rec.name);
+      }
+    }
     return {
       loaded: true,
       path: modelPath,
@@ -251,6 +304,12 @@ export function loadOssieSummary(): OssieSummary {
       instructions: aiInstructions(model.ai_context),
       freshnessSlaMs: envSla ? Number(envSla) : modelSla,
       staleFactor: stale,
+      gpsTtlMs: gpsTtl,
+      visionFreshMs: visionFresh,
+      airPoorBands: airBands,
+      groupLabels,
+      metricLabels,
+      relationships,
       datasets,
       metrics,
     };

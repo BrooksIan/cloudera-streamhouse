@@ -67,6 +67,9 @@ def plan(question: str) -> tuple[str, dict[str, Any], float] | dict[str, Any]:
     watch = _watch(lowered)
     if watch:
         return watch
+    synonym = _ossie_synonym(lowered)
+    if synonym:
+        return synonym
     if "corridor" in lowered or "14:05" in text or "blocked" in lowered:
         as_of = AS_OF_RE.search(text)
         args: dict[str, Any] = {}
@@ -96,6 +99,37 @@ def plan(question: str) -> tuple[str, dict[str, Any], float] | dict[str, Any]:
             "or approve/reject an action id."
         ),
     }
+
+
+def _ossie_synonym(lowered: str) -> tuple[str, dict[str, Any], float] | None:
+    try:
+        import ossie
+        names = ossie.synonyms()
+    except Exception:
+        names = {
+            "jamcams": "camera_state",
+            "sla compliance": "fleet_fresh_pct",
+            "which cameras breach the freshness sla right now?": "streamhouse_city",
+            "why was the corridor blocked at 14:05?": "streamhouse_city",
+            "show every action the officer approved this week": "streamhouse_city",
+        }
+    target = names.get(lowered)
+    if not target:
+        for phrase, name in names.items():
+            if phrase in lowered:
+                target = name
+                break
+    if target in {"camera_state", "streamhouse_city"} and "corridor" not in lowered and "approved" not in lowered:
+        return ("city_fleet_freshness", {}, 90.0)
+    if target == "fleet_fresh_pct":
+        return ("city_metric", {"name": "fleet_fresh_pct"}, 90.0)
+    if target == "streamhouse_city" and "corridor" in lowered:
+        return ("city_corridor_history", {"as_of": "14:05"}, 180.0)
+    if target == "streamhouse_city" and "approved" in lowered:
+        return ("agent_audit_tail", {"n": 5}, 180.0)
+    if "air quality" in lowered or "poor air" in lowered or lowered.strip() in {"weather", "rain"}:
+        return ("city_road_watch", {}, 90.0)
+    return None
 
 
 def _watch(lowered: str) -> tuple[str, dict[str, Any], float] | None:
@@ -209,13 +243,20 @@ def render(tool: str, payload: dict[str, Any]) -> dict[str, Any]:
             f"{row.get('road')} ({row.get('count')})" for row in payload.get("dead_clusters") or []
         ) or "none"
         cause = f" Weather cause: {payload['cause']}." if payload.get("cause") else ""
+        air = ""
+        if payload.get("air_band"):
+            air = (
+                f" Air band {payload.get('air_band')}"
+                f"{' (poor air)' if payload.get('poor_air') else ''}"
+                f" from Ossie {payload.get('air_field')}."
+            )
         return {
             "ok": True,
             "tool": tool,
             "answer": (
                 f"Blind roads: {blind}. "
                 f"On a dead camera: {', '.join(watched) or 'none'}. "
-                f"Dead clusters: {clusters}.{cause}"
+                f"Dead clusters: {clusters}.{cause}{air}"
             ),
             "payload": payload,
         }
@@ -293,6 +334,9 @@ def render(tool: str, payload: dict[str, Any]) -> dict[str, Any]:
                 f"Rail: {rail}. {payload.get('bus_special_count')} bus routes on special service."
             ),
             "extreme_dock_count": payload.get("extreme_dock_count"),
+            "ossieModel": payload.get("ossieModel"),
+            "evidence": payload.get("evidence"),
+            "citesOssie": bool(payload.get("ossieModel")),
             "payload": payload,
         }
     if tool == "city_dock_state":

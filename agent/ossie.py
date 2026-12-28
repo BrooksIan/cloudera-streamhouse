@@ -17,6 +17,11 @@ from typing import Any
 
 DEFAULT_SLA_MS = 600_000.0
 DEFAULT_STALE_FACTOR = 2.0
+DEFAULT_GPS_TTL_MS = 180_000.0
+DEFAULT_VISION_FRESH_MS = 600_000.0
+DEFAULT_HEAVY_PRECIP_MM = 1.0
+DEFAULT_STRONG_WIND_KPH = 40.0
+DEFAULT_AIR_POOR_BANDS = ("High", "Very High")
 MODEL_NAME = "city-semantics.ossie.yaml"
 
 
@@ -234,6 +239,122 @@ def stale_factor(model: dict[str, Any] | None = None) -> float:
     return float(raw)
 
 
+def _extension_number(key: str, default: float, env_name: str | None = None, model: dict[str, Any] | None = None) -> float:
+    if env_name:
+        env = (os.environ.get(env_name) or "").strip()
+        if env:
+            return float(env)
+    loaded = model if model is not None else load_model()
+    raw = _streamhouse(loaded).get(key)
+    if raw is None:
+        return default
+    return float(raw)
+
+
+def gps_ttl_ms(model: dict[str, Any] | None = None) -> float:
+    return _extension_number("gps_ttl_ms", DEFAULT_GPS_TTL_MS, "GPS_TTL_MS", model)
+
+
+def vision_fresh_ms(model: dict[str, Any] | None = None) -> float:
+    return _extension_number("vision_fresh_ms", DEFAULT_VISION_FRESH_MS, "VISION_FRESH_MS", model)
+
+
+def heavy_precipitation_mm(model: dict[str, Any] | None = None) -> float:
+    return _extension_number("heavy_precipitation_mm", DEFAULT_HEAVY_PRECIP_MM, None, model)
+
+
+def strong_wind_kph(model: dict[str, Any] | None = None) -> float:
+    return _extension_number("strong_wind_kph", DEFAULT_STRONG_WIND_KPH, None, model)
+
+
+def air_poor_bands(model: dict[str, Any] | None = None) -> tuple[str, ...]:
+    loaded = model if model is not None else load_model()
+    raw = _streamhouse(loaded).get("air_poor_bands")
+    if isinstance(raw, list):
+        bands = tuple(str(item).strip() for item in raw if str(item).strip())
+        return bands or DEFAULT_AIR_POOR_BANDS
+    if isinstance(raw, str) and raw.strip():
+        bands = tuple(part.strip() for part in raw.split(",") if part.strip())
+        return bands or DEFAULT_AIR_POOR_BANDS
+    return DEFAULT_AIR_POOR_BANDS
+
+
+def poor_air(band: Any, model: dict[str, Any] | None = None) -> bool:
+    return str(band or "").strip() in air_poor_bands(model)
+
+
+def relationships(model: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+    loaded = model if model is not None else load_model()
+    rows: list[dict[str, Any]] = []
+    for rel in (loaded or {}).get("relationships") or []:
+        if isinstance(rel, dict) and rel.get("name"):
+            rows.append(rel)
+    return rows
+
+
+def relationship(name: str, model: dict[str, Any] | None = None) -> dict[str, Any] | None:
+    wanted = (name or "").strip()
+    for rel in relationships(model):
+        if rel.get("name") == wanted:
+            return rel
+    return None
+
+
+def synonyms(model: dict[str, Any] | None = None) -> dict[str, str]:
+    """Map lowercase synonym or example phrase to an Ossie dataset or metric name."""
+    loaded = model if model is not None else load_model()
+    found: dict[str, str] = {}
+    if not loaded:
+        return found
+
+    def add(target: str, context: Any) -> None:
+        if isinstance(context, dict):
+            for item in context.get("synonyms") or []:
+                if isinstance(item, str) and item.strip():
+                    found[item.strip().lower()] = target
+            for item in context.get("examples") or []:
+                if isinstance(item, str) and item.strip():
+                    found[item.strip().lower()] = target
+
+    add(str(loaded.get("name") or "model"), loaded.get("ai_context"))
+    for dataset in loaded.get("datasets") or []:
+        if isinstance(dataset, dict) and dataset.get("name"):
+            add(str(dataset["name"]), dataset.get("ai_context"))
+            for metric in dataset.get("metrics") or []:
+                if isinstance(metric, dict) and metric.get("name"):
+                    add(str(metric["name"]), metric.get("ai_context"))
+    for metric in loaded.get("metrics") or []:
+        if isinstance(metric, dict) and metric.get("name"):
+            add(str(metric["name"]), metric.get("ai_context"))
+    return found
+
+
+def metric_labels(model: dict[str, Any] | None = None) -> dict[str, dict[str, Any]]:
+    loaded = model if model is not None else load_model()
+    labels: dict[str, dict[str, Any]] = {}
+    for metric in metric_catalog(loaded):
+        name = str(metric.get("name") or "")
+        if not name:
+            continue
+        source = None
+        for dataset in (loaded or {}).get("datasets") or []:
+            if not isinstance(dataset, dict):
+                continue
+            for item in dataset.get("metrics") or []:
+                if isinstance(item, dict) and item.get("name") == name:
+                    source = item
+        if source is None:
+            for item in (loaded or {}).get("metrics") or []:
+                if isinstance(item, dict) and item.get("name") == name:
+                    source = item
+        meta = source.get("extended_metadata") if isinstance(source, dict) else {}
+        labels[name] = {
+            "displayName": (source or {}).get("display_name") or name,
+            "desiredDirection": (meta or {}).get("desired_direction") if isinstance(meta, dict) else None,
+        }
+    return labels
+
+
 def drafting_context(model: dict[str, Any] | None = None) -> str:
     loaded = model if model is not None else load_model()
     if not loaded:
@@ -297,6 +418,12 @@ def summary(model: dict[str, Any] | None = None) -> dict[str, Any]:
         "instructions": _ai_instructions(loaded.get("ai_context")),
         "freshnessSlaMs": int(freshness_sla_ms(loaded)),
         "staleFactor": int(stale_factor(loaded)),
+        "gpsTtlMs": int(gps_ttl_ms(loaded)),
+        "visionFreshMs": int(vision_fresh_ms(loaded)),
+        "airPoorBands": list(air_poor_bands(loaded)),
+        "groupLabels": _streamhouse(loaded).get("group_labels") or {},
+        "metricLabels": metric_labels(loaded),
+        "relationships": [str(rel.get("name")) for rel in relationships(loaded)],
         "datasets": datasets,
         "metrics": metrics,
     }
@@ -348,6 +475,7 @@ def _metric_row(metric: dict[str, Any], dataset: str | None, source: str) -> dic
         "sql": str(expression.get("sql") or ""),
         "datatype": metric.get("datatype"),
         "description": metric.get("description"),
+        "displayName": metric.get("display_name") or metric.get("name"),
         "scope": "history" if dataset in HISTORY_DATASETS else "live",
     }
 
@@ -375,6 +503,10 @@ def _sqlite_clock(as_of: Any) -> str:
 def rewrite_sql(sql: str, sla_ms: float, dialect: str = "sqlite", as_of: Any = None) -> str:
     text = (sql or "").strip()
     text = text.replace("freshness_sla_ms()", str(int(sla_ms)))
+    text = text.replace("gps_ttl_ms()", str(int(gps_ttl_ms())))
+    text = text.replace("vision_fresh_ms()", str(int(vision_fresh_ms())))
+    text = text.replace("heavy_precipitation_mm()", str(heavy_precipitation_mm()))
+    text = text.replace("strong_wind_kph()", str(strong_wind_kph()))
     if dialect == "flink":
         return text
     clock = _sqlite_clock(as_of)

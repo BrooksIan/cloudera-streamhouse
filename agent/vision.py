@@ -23,7 +23,18 @@ STATE_URL = (os.environ.get("VISION_STATE_URL") or "http://bff:8200/api/state").
 FETCH_TIMEOUT_S = float(os.environ.get("VISION_FETCH_TIMEOUT_S", "8"))
 CAMERA_CACHE_S = float(os.environ.get("VISION_CAMERA_CACHE_S", "60"))
 NEAR_M = float(os.environ.get("VISION_NEAR_M", "750"))
-FRESH_MS = float(os.environ.get("VISION_FRESH_MS", "600000"))
+def fresh_ms() -> float:
+    env = (os.environ.get("VISION_FRESH_MS") or "").strip()
+    if env:
+        return float(env)
+    try:
+        import ossie
+        return float(ossie.vision_fresh_ms())
+    except Exception:
+        return 600_000.0
+
+
+FRESH_MS = fresh_ms()
 _CAMERA_CACHE: tuple[float, list[dict]] | None = None
 _STATE_EXTRA: dict = {"appliances": [], "roadStatus": [], "weather": None}
 CAMERA_CACHE_PATH = os.environ.get(
@@ -207,7 +218,7 @@ def nearest_camera(lat, lon, cameras: list[dict] | None = None) -> dict | None:
             continue
         age = capture_age_ms(camera.get("capture_ts"))
         item = (dist, camera)
-        if age is not None and age <= FRESH_MS:
+        if age is not None and age <= fresh_ms():
             fresh.append(item)
         else:
             stale.append(item)
@@ -312,7 +323,7 @@ def cameras_ahead(lat, lon, route=None, bearing=None, cameras: list[dict] | None
         if not camera.get("available") or not camera.get("image_url"):
             continue
         age = capture_age_ms(camera.get("capture_ts"))
-        if age is None or age > FRESH_MS:
+        if age is None or age > fresh_ms():
             continue
         if not view_aligns(camera.get("view"), bearing):
             continue

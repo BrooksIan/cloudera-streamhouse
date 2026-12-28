@@ -881,20 +881,22 @@ stack. The flags above restore each Fluss-profile change on its own.
 
 ---
 
-## 13. Next phase: Ossie evaluation + EU smart-city profile
+## 13. Next phase: Ossie evaluation + EU smart-city profile + MCP operator surfaces
 
 **Status:** Proposed · **Owner:** Ian Brooks · **Created:** 27 December 2026
 
 Phases 0–6, Ossie, MCP, the pull agent, and the Flink Agents pack are in the
 demo. London already serves live current state, HITL, Iceberg history, and a
-governed freshness SLA. The next phase uses that stack in two tracks: Ossie
-becomes the evaluated city definition, and a second EU city plus the
+governed freshness SLA. The next phase uses that stack in three tracks: Ossie
+becomes the evaluated city definition, a second EU city plus the
 Living-in.EU / NAPCORE standards sit on the same Kafka, Fluss, Iceberg, MCP,
-and HITL path.
+and HITL path, and the board opens the MCP tools it does not call yet.
 
 London stays the default board. `CITY=london` keeps TfL and BODS ingest.
 Ossie stays a YAML specification. Fluss, Iceberg SQL, MCP, and the console
-remain the runtimes that evaluate it. HITL stays the only write path.
+remain the runtimes that evaluate it. HITL stays the only write path. A third
+track opens the MCP tools the board does not call yet, without a free-text
+box that starts the Flink agent.
 
 ### 13.1 Motivation
 
@@ -903,7 +905,8 @@ The YAML also declares seven metrics, three camera relationships, synonyms,
 and example questions. The highest-leverage next use is to evaluate those
 metrics: the SLA clock, MCP, and pull agent now evaluate those Ossie
 expressions. History queries still have hand-written Iceberg SQL beside the
-governed metric path. Remaining Ossie work is 7.2–7.5.
+governed metric path. Phases 7.2–7.5 then widened the model, wired
+history and chat names, added operator labels, and landed the Iceberg BI beat.
 
 EU city programmes in 2026 buy a different proof. Living-in.EU MIMs Plus v9
 asks for open APIs, shared models, linked context, catalogued sharing,
@@ -925,23 +928,50 @@ that the Streamhouse is city-portable.
 
 ### 13.3 Ossie evaluation track
 
-**Highest-leverage next use: evaluate the metrics.** Phases 7.0 and 7.1
-landed that evaluation. The SLA clock, MCP, and pull agent share one metric
-SQL. Remaining Ossie work starts at 7.2.
+**Highest-leverage next use: evaluate the metrics.** Phases 7.0–7.5 landed
+that evaluation and the follow-on Ossie track. The SLA clock, MCP, and pull
+agent share one metric SQL. The EU track starts at 8.0.
 
 | Phase | Scope | Effort | Exit criteria |
 |---|---|---|---|
 | **7.0 — Evaluate declared metrics** | **Implemented.** MCP evaluates live Ossie metrics on Fluss rows and history metrics through Iceberg SQL. The SLA drawer and fleet strip show those values. `city_fleet_freshness` cites the same `sla_breach_count` and `fleet_fresh_pct`. MCP `city_metric` is on `/mcp` and stays off `/mcp/read`. `OSSIE_EVAL=0` restores the name list and Python fleet counts | ½ d | SLA drawer shows live metric values. MCP and the pull agent cite the same `fleet_fresh_pct` as the board |
 | **7.1 — One SLA number** | **Implemented.** `freshness_sla_breach` uses `freshness_sla_ms()`. Detector, console, MCP, and metric SQL read `freshness_sla_ms` from the STREAMHOUSE extension, with `FRESHNESS_SLA_MS` as the process override | ¼ d | A model-version bump of the SLA changes the detector, console, MCP, and YAML expression together |
-| **7.2 — Widen the model** | Add Fluss datasets for disruption, weather, air, transit, appliance, incident, bus, and train. Govern the 3-minute GPS TTL, dock empty/full rule, air band, and vision capture age the same way freshness is governed | 1 d | Validator PASS. Those thresholds load from the YAML. Climate and mobility questions have governed fields |
-| **7.3 — History and chat from the model** | History post-mortem, camera replay, and HITL audit follow `observation_to_camera` and `audit_to_camera`. Pull agent and ask-city Skill resolve synonyms (`jamcams`, `sla compliance`) and the three `ai_context` example questions | ½ d | A History beat and a pull-agent answer resolve through Ossie names. Replay still does not write `jamcam.observations` |
-| **7.4 — Operator display metadata** | Add `display_name`, `group_labels`, and `desired_direction` for DUTY drawers: Capture age, Waiting at gate, fleet fresh up, breach count down | ¼ d | Operator SLA drawer uses Ossie labels. Presenter mode still shows the model name and version |
-| **7.5 — Cloudera BI beat** | Same YAML over Iceberg. Impala or a notebook reads `fleet_fresh_pct` with no second definition | ½ d | One governed metric returns from the demo Iceberg tables |
+| **7.2 — Widen the model** | **Implemented.** Fluss datasets now cover disruption, weather, air, transit, appliance, incident, bus, and train. GPS TTL, dock empty/full, air poor bands, vision capture age, and weather rain/wind thresholds load from the STREAMHOUSE extension | 1 d | Validator PASS. Those thresholds load from the YAML. Climate and mobility questions have governed fields |
+| **7.3 — History and chat from the model** | **Implemented.** Camera history and replay cite `observation_to_camera`. HITL audit cites `audit_to_camera`. The corridor post-mortem cites `corridor_history`. The pull agent resolves `jamcams`, `sla compliance`, and the three `ai_context` example questions | ½ d | A History beat and a pull-agent answer resolve through Ossie names. Replay still does not write `jamcam.observations` |
+| **7.4 — Operator display metadata** | **Implemented.** Metrics carry `display_name` and `desired_direction`. STREAMHOUSE `group_labels` name Capture age, Waiting at gate, Fleet fresh, and SLA breaches | ¼ d | Operator SLA drawer uses Ossie labels. Presenter mode still shows the model name and version |
+| **7.5 — Cloudera BI beat** | **Implemented.** `./tools/ossie-bi.py` reads `approved_decision_count` from Iceberg using the YAML SQL. The same expression is what Impala would run | ½ d | One governed metric returns from the demo Iceberg tables |
 
 **Ossie rollback:** `OSSIE_EVAL=0` restores the current SLA-clock name list
 and the Python fleet-freshness counts. The YAML file stays.
 
-### 13.4 EU smart-city track
+### 13.4 MCP operator surfaces
+
+The board already calls three MCP tools: **Ask about this camera**
+(`city_camera_state`), **ROAD WATCH** (`city_road_watch`), and the SLA clock
+(`city_metrics`). The other eleven tools are reachable from an MCP host,
+`./tools/mcp-call.sh`, and `./tools/ask-city.sh`. `prompts/list` and
+`resources/list` return empty lists, so a desktop host sees tools and no
+suggested questions.
+
+These phases keep one tool per click. They do not add a free-text box, and
+they do not start the Flink agent except for the replay button in 9.4.
+`agent_decide` stays on the existing Approve/Reject card. `/mcp/read` stays
+the push-agent subset and still refuses `agent_decide` and
+`city_camera_replay`.
+
+| Phase | Scope | Effort | Exit criteria |
+|---|---|---|---|
+| **9.0 — Entity MCP buttons** | Dock, open rail line, corridor, and pending card each get one read-only button in the same pattern as **Ask about this camera**. Tools: `city_dock_state`, `city_transit_state`, `city_corridor_history`, `agent_audit_tail`. Each answer shows the governance stamp | ½ d | Opening a dock, a line, a corridor, and a pending card returns that MCP payload. The rest of the board keeps serving if MCP is down |
+| **9.1 — Duty question chips** | Chips for the ask-city questions already mapped to one tool: cameras breaching the SLA (`city_fleet_freshness`), empty docks and disrupted lines (`city_mobility_watch`), pending approvals (`agent_pending_actions`), corridor at 14:05 (`city_corridor_history`). No chat box | ½ d | Each chip returns the same tool the pull agent chooses for that sentence |
+| **9.2 — MCP prompts** | `prompts/list` returns those ask-city questions with the tool name and arguments. A desktop host can offer them without the operator learning tool names | ¼ d | `prompts/list` on `:8092/mcp` includes the fleet, mobility, pending, and 14:05 prompts. `tools/call` behaviour is unchanged |
+| **9.3 — Tool inspector** | A board page lists `tools/list`, takes the typed arguments for the selected tool, and shows the JSON plus the governance stamp. `agent_decide` stays behind the existing Approve/Reject card | 1 d | An operator can call a read tool from the inspector and see the stamp. Approve and reject still go through the HITL card |
+| **9.4 — Replay yesterday** | The camera panel gains **Replay yesterday**, which calls `city_camera_replay`. The proposal enters `agent.replay`. The live camera PK row stays on the current capture | ½ d | One replay card appears. `jamcam.observations` is unchanged |
+
+**MCP-surface rollback:** the new buttons and chips are read-only proxies.
+Removing them returns the board to the three MCP calls it has now. Prompts
+are additive. Replay stays off the camera panel until 9.4 lands.
+
+### 13.5 EU smart-city track
 
 Helsinki is the first second city: HSL GTFS-RT vehicle positions update every
 second, City Bikes publishes GBFS, and both feeds are documented. Amsterdam /
@@ -964,7 +994,7 @@ hourly AQI as the second-city backfill.
 **EU rollback:** `CITY=london` restores TfL/BODS ingest. `NGSI_LD=0` and
 `DCAT_AP=0` hide the facades. Climate-ops tickets stay off until 8.4 lands.
 
-### 13.5 Demo beats this unlocks
+### 13.6 Demo beats this unlocks
 
 - Click the SLA clock and read live `fleet_fresh_pct` and `sla_breach_count`
   from the Ossie expressions the agent also uses.
@@ -977,19 +1007,30 @@ hourly AQI as the second-city backfill.
 - A poor-air corridor drafts a HITL ticket that cites the Ossie air field.
 - Open one corridor twin: live Fluss verdict, yesterday’s Iceberg row, still
   ahead, HITL reroute.
+- Open a dock, a line, or a pending card and read the MCP answer with the
+  governance stamp.
+- Click a duty chip for SLA breaches, empty docks, pending approvals, or the
+  14:05 corridor.
+- From Cursor or Claude, pick an MCP prompt instead of naming the tool.
+- Replay yesterday from the camera panel and watch one proposal enter
+  `agent.replay` while the live capture stays put.
 
-### 13.6 Ordering
+### 13.7 Ordering
 
-7.0 and 7.1 have landed: metric evaluation and one SLA number. 7.2 widens the
-model before 8.4 climate-ops tickets. 8.0 is the Helsinki decision gate
-before 8.1. 8.2 and 8.3 can follow 8.1 or run on London Fluss rows alone.
-8.7 waits until DATEX II v3 ingest is in the spike notes. Each phase ends
-with `e2e-check.sh` PASS on `CITY=london`, HITL approve/reject unchanged,
-and a keyless run that still shows a real tool call.
+7.0–7.5 have landed: metric evaluation, one SLA number, the wider model,
+history and chat names, operator labels, and the Iceberg BI beat. 8.4
+climate-ops tickets can cite the 7.2 air and weather fields. 9.0–9.2 can land on the London board
+before the EU track. 9.3 follows 9.0 so the inspector uses the same stamp.
+9.4 is the only MCP-surface phase that publishes a proposal for the Flink
+agent. 8.0 is the Helsinki decision gate before 8.1. 8.2 and 8.3 can follow
+8.1 or run on London Fluss rows alone. 8.7 waits until DATEX II v3 ingest is
+in the spike notes. Each phase ends with `e2e-check.sh` PASS on
+`CITY=london`, HITL approve/reject unchanged, and a keyless run that still
+shows a real tool call.
 
-**Total for 7.0–7.5 and 8.0–8.7:** ~9½ days.
+**Total for 7.0–7.5, 8.0–8.7, and 9.0–9.4:** ~12¼ days.
 
-### 13.7 Known risks
+### 13.8 Known risks
 
 - Ossie metric SQL uses `DATEDIFF` and `CURRENT_TIMESTAMP`. Evaluate on the
   same clock the detector uses, or the SLA clock and the agent will drift.
@@ -1002,7 +1043,11 @@ and a keyless run that still shows a real tool call.
   definition in the YAML first.
 - A second city doubles ingest chatter. Keep London Compose memory limits;
   do not run both cities in one TaskManager without a new measurement.
+- A free-text board box would blur the pull agent and the Flink agent. 9.1
+  stays on chips. 9.4 publishes one replay proposal and does not write
+  `jamcam.observations`.
 
 **Out of scope:** replacing London as the default city, a full FIWARE stack,
 citizen identity wallets, MIM4 personal-data stores, building-energy twins,
-and letting any facade call `agent_decide`.
+a free-text dialog that starts the Flink agent, and letting any facade call
+`agent_decide`.
