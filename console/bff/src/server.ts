@@ -1542,6 +1542,43 @@ app.get("/api/semantics", (_req, res) => {
   res.json(OSSIE);
 });
 
+/** Live Ossie metric values. Proxies MCP city_metrics so the SLA drawer,
+ *  MCP hosts, and the pull agent share one evaluated number. */
+app.get("/api/metrics", async (req, res) => {
+  if ((process.env.OSSIE_EVAL ?? "1").trim() === "0") {
+    return res.status(503).json({ error: "Ossie metric evaluation is off", ossieEval: false });
+  }
+  if (!MCP_URL) {
+    return res.status(503).json({ error: "MCP city tools are not enabled" });
+  }
+  const scope = String(req.query.scope ?? "live");
+  try {
+    const upstream = await fetch(MCP_URL, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json, text/event-stream",
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: { name: "city_metrics", arguments: { scope } },
+      }),
+      signal: AbortSignal.timeout(scope === "live" ? 90_000 : 180_000),
+    });
+    const reply = await upstream.json() as {
+      result?: { content?: { text?: string }[] };
+    };
+    const text = reply.result?.content?.[0]?.text;
+    if (!text) return res.status(502).json({ error: "MCP returned no tool result" });
+    const payload = JSON.parse(text) as { ok?: boolean };
+    res.status(payload.ok === false ? 422 : 200).json(payload);
+  } catch (error) {
+    res.status(502).json({ error: `Ossie metrics failed: ${String(error).slice(0, 160)}` });
+  }
+});
+
 startConsumer().catch((error) => {
   console.error(`[bff] Kafka consumer failed to start: ${String(error)}`);
   // Keep serving /api/health so failure is diagnosable; snapshots stay empty.

@@ -313,6 +313,7 @@ class CityWatch(unittest.TestCase):
 
         with mock.patch.dict(os.environ, {"FRESHNESS_SLA_MS": "600000"}, clear=False):
             report = city_tools.city_fleet_freshness(getter=getter, now=NOW)
+        self.assertTrue(report["ossieEval"])
         self.assertEqual(report["total"], 3)
         self.assertEqual(report["fresh"], 1)
         self.assertEqual(report["stale"], 1)
@@ -322,6 +323,28 @@ class CityWatch(unittest.TestCase):
         self.assertEqual(report["ossieModel"], "streamhouse_city")
         self.assertIn("Ossie", report["evidence"])
         self.assertEqual(report["worst"][0]["camera_id"], "JamCams_stale")
+
+    def test_city_metric_uses_evaluated_sql(self):
+        def getter(url, timeout_s=8.0):
+            if url.endswith("/tables/cameras"):
+                return {"ok": True, "rows": [
+                    {"camera_id": "JamCams_fresh", "common_name": "Fresh Rd", "available": True,
+                     "capture_ts": (NOW - timedelta(minutes=2)).isoformat()},
+                    {"camera_id": "JamCams_stale", "common_name": "Stale Rd", "available": True,
+                     "capture_ts": (NOW - timedelta(minutes=12)).isoformat()},
+                    {"camera_id": "JamCams_dead", "common_name": "Dead Rd", "available": False,
+                     "capture_ts": (NOW - timedelta(minutes=1)).isoformat()},
+                ]}
+            if url.endswith("/tables/docks") or url.endswith("/tables/corridors") or url.endswith("/tables/actions"):
+                return {"ok": True, "rows": []}
+            return {"ok": False, "error": url}
+
+        with mock.patch.dict(os.environ, {"FRESHNESS_SLA_MS": "600000"}, clear=False):
+            live = city_tools.city_metrics(getter=getter, scope="live", now=NOW)
+        self.assertTrue(live["ok"], live)
+        self.assertEqual(live["values"]["sla_breach_count"], 2)
+        self.assertEqual(round(float(live["values"]["fleet_fresh_pct"]), 4), 0.3333)
+        self.assertIn("Ossie", live["evidence"])
 
     def test_mobility_watch_lists_extremes_and_rail(self):
         def getter(url, timeout_s=8.0):
@@ -366,6 +389,8 @@ class ToolDispatch(unittest.TestCase):
             "city_dock_state",
             "city_transit_state",
             "city_road_watch",
+            "city_metrics",
+            "city_metric",
             "city_fleet_freshness",
             "city_mobility_watch",
             "city_corridor_history",

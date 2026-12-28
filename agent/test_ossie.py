@@ -60,6 +60,55 @@ class SlaFromModel(unittest.TestCase):
             self.assertEqual(ossie.freshness_sla_ms({}), ossie.DEFAULT_SLA_MS)
 
 
+class MetricEval(unittest.TestCase):
+    def test_breach_sql_uses_governed_sla_function(self):
+        model = ossie.load_model(MODEL)
+        assert model is not None
+        camera = next(d for d in model["datasets"] if d["name"] == "camera_state")
+        field = next(f for f in camera["fields"] if f["name"] == "freshness_sla_breach")
+        self.assertIn("freshness_sla_ms()", field["expression"]["sql"])
+        self.assertNotIn("600000", field["expression"]["sql"])
+
+    def test_live_metrics_match_fixture_rows(self):
+        model = ossie.load_model(MODEL)
+        report = ossie.evaluate_live({
+            "camera_state": [
+                {"camera_id": "a", "available": True, "capture_ts": "2020-01-01T00:00:00+00:00"},
+                {"camera_id": "b", "available": False, "capture_ts": "2099-01-01T00:00:00+00:00"},
+                {"camera_id": "c", "available": True, "capture_ts": "2099-01-01T00:00:00+00:00"},
+            ],
+            "dock_state": [
+                {"dock_id": "d1", "bikes": 0, "empty_docks": 4, "total_docks": 4},
+                {"dock_id": "d2", "bikes": 3, "empty_docks": 0, "total_docks": 3},
+                {"dock_id": "d3", "bikes": 2, "empty_docks": 2, "total_docks": 4},
+            ],
+            "corridor_state": [],
+            "agent_action": [
+                {"action_id": "1", "camera_id": "a", "kind": "camera-stale", "status": "PENDING_APPROVAL"},
+                {"action_id": "2", "camera_id": "b", "kind": "camera-dead", "status": "EXECUTED"},
+            ],
+        }, model)
+        self.assertTrue(report["ok"], report)
+        self.assertEqual(ossie.metric_value(report, "camera_count"), 3)
+        self.assertEqual(ossie.metric_value(report, "sla_breach_count"), 2)
+        self.assertAlmostEqual(float(ossie.metric_value(report, "fleet_fresh_pct")), 1 / 3, places=4)
+        self.assertEqual(ossie.metric_value(report, "extreme_dock_count"), 2)
+        self.assertEqual(ossie.metric_value(report, "pending_approval_count"), 1)
+
+    def test_env_sla_rewrites_metric_sql(self):
+        model = ossie.load_model(MODEL)
+        with mock.patch.dict(os.environ, {"FRESHNESS_SLA_MS": "1"}):
+            report = ossie.evaluate_live({
+                "camera_state": [
+                    {"camera_id": "c", "available": True, "capture_ts": "2026-12-21T15:00:00+00:00"},
+                ],
+                "dock_state": [],
+                "corridor_state": [],
+                "agent_action": [],
+            }, model, as_of="2026-12-21 15:00:02")
+        self.assertEqual(ossie.metric_value(report, "sla_breach_count"), 1)
+
+
 class PromptContext(unittest.TestCase):
     def test_drafting_prompt_includes_governed_sla(self):
         model = ossie.load_model(MODEL)

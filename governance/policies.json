@@ -11,6 +11,8 @@
         "city_transit_state",
         "city_road_watch",
         "city_fleet_freshness",
+        "city_metrics",
+        "city_metric",
         "city_mobility_watch",
         "camera-stale",
         "camera-dead",

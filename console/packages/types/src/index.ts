@@ -398,3 +398,24 @@ export interface OssieSemantics {
   datasets: string[];
   metrics: string[];
 }
+
+export interface OssieMetricValue {
+  name: string;
+  value: number | null;
+  sql?: string;
+  dataset?: string | null;
+  scope?: string;
+  ok?: boolean;
+  error?: string;
+}
+
+export interface OssieMetricReport {
+  ok: boolean;
+  scope?: string;
+  ossieModel?: string;
+  freshnessSlaMs?: number;
+  metrics: OssieMetricValue[];
+  values?: Record<string, number | null>;
+  evidence?: string;
+  error?: string;
+}

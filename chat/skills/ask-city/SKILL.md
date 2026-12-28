@@ -17,6 +17,7 @@ freshness lookup.
 - Dock id: `city_dock_state`.
 - Which roads are closed or have no camera: `city_road_watch`.
 - Which cameras breach the SLA: `city_fleet_freshness`.
+- A named Ossie metric such as `fleet_fresh_pct`: `city_metric`.
 - Empty docks or disrupted lines: `city_mobility_watch`.
 - Corridor at 14:05: `city_corridor_history`.
 - Replay yesterday's camera freshness: `city_camera_replay`.
@@ -25,7 +26,8 @@ freshness lookup.
 
 ## Answers
 
-- Fleet answers cite Ossie `sla_breach_count` and `fleet_fresh_pct`.
+- Fleet answers cite Ossie `sla_breach_count` and `fleet_fresh_pct` from the
+  evaluated metric SQL.
 - Replay cites yesterday and leaves the live camera PK on the current
   capture.
 - Keep the governance stamp when the tool returns one.

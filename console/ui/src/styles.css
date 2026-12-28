@@ -86,7 +86,8 @@ body {
 .transit-stations { margin-top: 8px; max-height: 220px; overflow-y: auto; }
 .transit-stations ul { margin: 6px 0 0; padding-left: 18px; color: var(--text-dim); }
 .transit-stations li { margin: 0 0 4px; }
-.semantics-metrics { font-size: 11px; }
+.semantics-metrics { font-size: 11px; margin: 8px 0 0; padding-left: 18px; }
+.semantics-metrics li { margin: 0 0 3px; }
 .header .live { color: var(--fresh); }
 
 .main { flex: 1; display: flex; min-height: 0; overflow-x: auto; }

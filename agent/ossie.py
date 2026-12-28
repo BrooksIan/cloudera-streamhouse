@@ -1,14 +1,17 @@
-"""Load the Streamhouse Ossie semantic model.
+"""Load the Streamhouse Ossie semantic model and evaluate its metrics.
 
 Stdlib only so host unit tests and the PyFlink image need no extra packages.
 The YAML subset covers the city-semantics document: mappings, lists, folded
 scalars, quoted strings, and comments. Runtime consumers read SLA numbers
-and ai_context from this one file.
+and ai_context from this one file. Metric SQL is rewritten onto SQLite so
+the console, MCP, and pull agent share one evaluated number.
 """
 
 from __future__ import annotations
 
 import os
+import re
+import sqlite3
 from pathlib import Path
 from typing import Any
 
@@ -297,3 +300,243 @@ def summary(model: dict[str, Any] | None = None) -> dict[str, Any]:
         "datasets": datasets,
         "metrics": metrics,
     }
+
+
+LIVE_DATASETS = frozenset({"camera_state", "dock_state", "corridor_state", "agent_action"})
+HISTORY_DATASETS = frozenset({"corridor_history", "agent_audit", "camera_observations"})
+LOOKUP_TABLE = {
+    "camera_state": "cameras",
+    "dock_state": "docks",
+    "corridor_state": "corridors",
+    "agent_action": "actions",
+}
+_IDENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_DATEDIFF_MS = re.compile(
+    r"DATEDIFF\(\s*second\s*,\s*([A-Za-z_][A-Za-z0-9_]*)\s*,\s*CURRENT_TIMESTAMP\s*\)\s*\*\s*1000",
+    re.IGNORECASE,
+)
+
+
+def eval_enabled() -> bool:
+    return (os.environ.get("OSSIE_EVAL") or "1").strip() != "0"
+
+
+def metric_catalog(model: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+    loaded = model if model is not None else load_model()
+    if not loaded:
+        return []
+    rows: list[dict[str, Any]] = []
+    for dataset in loaded.get("datasets") or []:
+        if not isinstance(dataset, dict) or not dataset.get("name"):
+            continue
+        dataset_name = str(dataset["name"])
+        for metric in dataset.get("metrics") or []:
+            if isinstance(metric, dict) and metric.get("name"):
+                rows.append(_metric_row(metric, dataset_name, str(dataset.get("source") or "")))
+    for metric in loaded.get("metrics") or []:
+        if isinstance(metric, dict) and metric.get("name"):
+            rows.append(_metric_row(metric, None, ""))
+    return rows
+
+
+def _metric_row(metric: dict[str, Any], dataset: str | None, source: str) -> dict[str, Any]:
+    expression = metric.get("expression") if isinstance(metric.get("expression"), dict) else {}
+    return {
+        "name": str(metric["name"]),
+        "dataset": dataset,
+        "source": source,
+        "sql": str(expression.get("sql") or ""),
+        "datatype": metric.get("datatype"),
+        "description": metric.get("description"),
+        "scope": "history" if dataset in HISTORY_DATASETS else "live",
+    }
+
+
+def find_metric(name: str, model: dict[str, Any] | None = None) -> dict[str, Any] | None:
+    wanted = (name or "").strip()
+    for row in metric_catalog(model):
+        if row["name"] == wanted:
+            return row
+    return None
+
+
+def _sqlite_clock(as_of: Any) -> str:
+    if as_of is None:
+        return "now"
+    if hasattr(as_of, "strftime"):
+        stamp = as_of.strftime("%Y-%m-%d %H:%M:%S")
+    else:
+        stamp = str(as_of).replace("T", " ").replace("Z", "")[:19]
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}", stamp):
+        return "now"
+    return stamp
+
+
+def rewrite_sql(sql: str, sla_ms: float, dialect: str = "sqlite", as_of: Any = None) -> str:
+    text = (sql or "").strip()
+    text = text.replace("freshness_sla_ms()", str(int(sla_ms)))
+    if dialect == "flink":
+        return text
+    clock = _sqlite_clock(as_of)
+    quoted = f"'{clock}'" if clock != "now" else "'now'"
+    text = _DATEDIFF_MS.sub(
+        rf"CAST((julianday({quoted}) - julianday(\1)) * 86400000 AS INTEGER)",
+        text,
+    )
+    text = re.sub(r"\bCURRENT_TIMESTAMP\b", f"datetime({quoted})", text, flags=re.IGNORECASE)
+    text = re.sub(r"\bFALSE\b", "0", text, flags=re.IGNORECASE)
+    text = re.sub(r"\bTRUE\b", "1", text, flags=re.IGNORECASE)
+    return text
+
+
+def _dataset(model: dict[str, Any], name: str) -> dict[str, Any] | None:
+    for dataset in model.get("datasets") or []:
+        if isinstance(dataset, dict) and dataset.get("name") == name:
+            return dataset
+    return None
+
+
+def _field_sql(field: dict[str, Any], sla_ms: float, as_of: Any = None) -> str:
+    expression = field.get("expression") if isinstance(field.get("expression"), dict) else {}
+    sql = str(expression.get("sql") or field.get("name") or "")
+    return rewrite_sql(sql, sla_ms, "sqlite", as_of)
+
+
+def _coerce(value: Any) -> Any:
+    if isinstance(value, bool):
+        return 1 if value else 0
+    if isinstance(value, str) and value.strip().lower() in {"true", "false"}:
+        return 1 if value.strip().lower() == "true" else 0
+    return value
+
+
+def _load_table(conn: sqlite3.Connection, table: str, rows: list[dict[str, Any]]) -> None:
+    if not _IDENT.match(table):
+        raise ValueError(f"invalid table {table}")
+    columns: list[str] = []
+    seen: set[str] = set()
+    for row in rows:
+        for key in row:
+            if _IDENT.match(str(key)) and key not in seen:
+                seen.add(str(key))
+                columns.append(str(key))
+    if not columns:
+        columns = ["_empty"]
+    conn.execute(f"CREATE TABLE {table} ({', '.join(columns)})")
+    if not rows or columns == ["_empty"]:
+        return
+    placeholders = ", ".join("?" for _ in columns)
+    conn.executemany(
+        f"INSERT INTO {table} ({', '.join(columns)}) VALUES ({placeholders})",
+        [tuple(_coerce(row.get(column)) for column in columns) for row in rows],
+    )
+
+
+def _create_view(
+    conn: sqlite3.Connection,
+    dataset: dict[str, Any],
+    sla_ms: float,
+    as_of: Any = None,
+) -> None:
+    name = str(dataset.get("name") or "")
+    if not _IDENT.match(name):
+        raise ValueError(f"invalid dataset {name}")
+    source = f"{name}_src"
+    fields = [field for field in (dataset.get("fields") or []) if isinstance(field, dict) and field.get("name")]
+    if not fields:
+        conn.execute(f"CREATE VIEW {name} AS SELECT * FROM {source}")
+        return
+    selects = []
+    for field in fields:
+        field_name = str(field["name"])
+        if not _IDENT.match(field_name):
+            raise ValueError(f"invalid field {field_name}")
+        selects.append(f"{_field_sql(field, sla_ms, as_of)} AS {field_name}")
+    conn.execute(f"CREATE VIEW {name} AS SELECT {', '.join(selects)} FROM {source}")
+
+
+def evaluate_live(
+    tables: dict[str, list[dict[str, Any]]],
+    model: dict[str, Any] | None = None,
+    as_of: Any = None,
+) -> dict[str, Any]:
+    """Evaluate live Ossie metrics against Fluss lookup rows."""
+    loaded = model if model is not None else load_model()
+    if not loaded:
+        return {"ok": False, "error": "Ossie model not loaded", "metrics": []}
+    sla = freshness_sla_ms(loaded)
+    conn = sqlite3.connect(":memory:")
+    try:
+        for dataset_name in LIVE_DATASETS:
+            dataset = _dataset(loaded, dataset_name)
+            if dataset is None:
+                continue
+            rows = [dict(row) for row in (tables.get(dataset_name) or [])]
+            declared = [
+                str(field["name"])
+                for field in (dataset.get("fields") or [])
+                if isinstance(field, dict) and field.get("name")
+            ]
+            if rows:
+                for row in rows:
+                    for name in declared:
+                        row.setdefault(name, None)
+            elif declared:
+                rows = [{name: None for name in declared}]
+                _load_table(conn, f"{dataset_name}_src", rows)
+                conn.execute(f"DELETE FROM {dataset_name}_src")
+                _create_view(conn, dataset, sla, as_of)
+                continue
+            _load_table(conn, f"{dataset_name}_src", rows)
+            _create_view(conn, dataset, sla, as_of)
+        values = []
+        for metric in metric_catalog(loaded):
+            if metric["scope"] != "live":
+                continue
+            sql = rewrite_sql(metric["sql"], sla, "sqlite", as_of)
+            dataset = metric["dataset"] or _referenced_dataset(sql)
+            if dataset:
+                query = f"SELECT {sql} AS value FROM {dataset}"
+            else:
+                query = f"SELECT {sql} AS value"
+            try:
+                row = conn.execute(query).fetchone()
+                value = None if row is None else row[0]
+                if value is None and metric.get("datatype") == "Integer":
+                    value = 0
+            except sqlite3.Error as error:
+                values.append({**metric, "ok": False, "error": str(error), "value": None})
+                continue
+            values.append({**metric, "ok": True, "value": value})
+        return {
+            "ok": all(item.get("ok") for item in values) if values else False,
+            "ossieModel": loaded.get("name"),
+            "freshnessSlaMs": int(sla),
+            "scope": "live",
+            "metrics": values,
+        }
+    finally:
+        conn.close()
+
+
+def _referenced_dataset(sql: str) -> str | None:
+    for name in LIVE_DATASETS:
+        if re.search(rf"\b{name}\.", sql):
+            return name
+    return None
+
+
+def metric_value(report: dict[str, Any], name: str) -> Any:
+    for row in report.get("metrics") or []:
+        if row.get("name") == name and row.get("ok"):
+            return row.get("value")
+    return None
+
+
+def flink_metric_sql(metric: dict[str, Any], sla_ms: float) -> str:
+    sql = rewrite_sql(str(metric.get("sql") or ""), sla_ms, "flink")
+    source = str(metric.get("source") or "")
+    if not source:
+        raise ValueError(f"metric {metric.get('name')} has no Iceberg source")
+    return f"SELECT {sql} AS `{metric['name']}` FROM {source}"
+

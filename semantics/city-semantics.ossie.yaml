@@ -70,7 +70,7 @@ datasets:
             - staleness
       - name: freshness_sla_breach
         expression:
-          sql: available = FALSE OR DATEDIFF(second, capture_ts, CURRENT_TIMESTAMP) * 1000 > 600000
+          sql: available = FALSE OR DATEDIFF(second, capture_ts, CURRENT_TIMESTAMP) * 1000 > freshness_sla_ms()
         datatype: Boolean
         description: True when the camera is unavailable or older than the 10-minute freshness SLA
         ai_context:

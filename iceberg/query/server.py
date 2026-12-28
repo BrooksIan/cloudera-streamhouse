@@ -8,6 +8,7 @@ queries and returns JSON:
   GET /corridor/postmortem   — yesterday + today, including the 14:05 seed
   GET /audit                 — approved HITL decisions from yesterday and today
   GET /camera/{id}           — one camera's observations, last 24 h
+  GET /metrics               — Ossie history metrics from the governed YAML
 """
 
 from __future__ import annotations
@@ -209,6 +210,41 @@ def audit_rows() -> dict[str, object]:
     }
 
 
+def _ossie():
+    import sys
+    here = Path(__file__).resolve().parent
+    for candidate in (here, Path("/agent"), here.parent.parent / "agent"):
+        if (candidate / "ossie.py").is_file() and str(candidate) not in sys.path:
+            sys.path.insert(0, str(candidate))
+    import ossie
+    return ossie
+
+
+def history_metrics() -> dict[str, object]:
+    ossie = _ossie()
+    model = ossie.load_model()
+    sla = ossie.freshness_sla_ms(model)
+    values = []
+    for metric in ossie.metric_catalog(model):
+        if metric.get("scope") != "history":
+            continue
+        try:
+            rows = run_sql(ossie.flink_metric_sql(metric, sla))
+            raw = next(iter(rows[0].values()), None) if rows else None
+            value: object = raw
+            if raw not in (None, "") and metric.get("datatype") in ("Integer", "Float"):
+                value = float(raw) if metric.get("datatype") == "Float" else int(float(raw))
+            values.append({**metric, "ok": True, "value": value})
+        except Exception as error:  # noqa: BLE001 — one metric must not hide the rest
+            values.append({**metric, "ok": False, "error": str(error)[:240], "value": None})
+    return {
+        "ok": all(item.get("ok") for item in values) if values else False,
+        "scope": "history",
+        "ossieModel": None if model is None else model.get("name"),
+        "metrics": values,
+    }
+
+
 def camera_rows(camera_id: str, day: str = "") -> dict[str, object]:
     start = utc_day(-1)
     if day:
@@ -261,6 +297,9 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if path == "/audit":
                 self._send(200, cached("audit", audit_rows))
+                return
+            if path == "/metrics":
+                self._send(200, cached("metrics", history_metrics))
                 return
             if path.startswith("/camera/"):
                 camera_id = path.split("/", 2)[-1]

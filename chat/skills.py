@@ -12,6 +12,8 @@ TOOL_SKILLS = {
     "city_dock_state": "ask-city",
     "city_road_watch": "ask-city",
     "city_fleet_freshness": "ask-city",
+    "city_metric": "ask-city",
+    "city_metrics": "ask-city",
     "city_mobility_watch": "ask-city",
     "city_corridor_history": "ask-city",
     "agent_pending_actions": "ask-city",

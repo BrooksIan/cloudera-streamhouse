@@ -686,6 +686,105 @@ def city_road_watch(
     return payload
 
 
+def _ossie_module():
+    return _agent_module("ossie")
+
+
+def _live_metric_tables(getter: HttpGet) -> tuple[dict[str, list[dict[str, Any]]] | None, str | None]:
+    tables: dict[str, list[dict[str, Any]]] = {}
+    for dataset, lookup in (
+        ("camera_state", "cameras"),
+        ("dock_state", "docks"),
+        ("corridor_state", "corridors"),
+        ("agent_action", "actions"),
+    ):
+        rows, error = _table_rows(lookup, getter)
+        if rows is None:
+            return None, error
+        tables[dataset] = rows
+    return tables, None
+
+
+def city_metrics(
+    getter: HttpGet = http_get,
+    scope: str = "live",
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """Evaluate Ossie metric SQL. Live metrics read Fluss; history metrics read Iceberg."""
+    ossie = _ossie_module()
+    if not ossie.eval_enabled():
+        return {"ok": False, "error": "Ossie metric evaluation is off", "ossieEval": False}
+    wanted = (scope or "live").strip().lower()
+    if wanted not in {"live", "history", "all"}:
+        return {"ok": False, "error": "scope must be live, history, or all"}
+    model = ossie.load_model()
+    sla = ossie_sla()
+    metrics: list[dict[str, Any]] = []
+    if wanted in {"live", "all"}:
+        tables, error = _live_metric_tables(getter)
+        if tables is None:
+            return {"ok": False, "error": error or "live metric scan failed", "source": "fluss"}
+        live = ossie.evaluate_live(tables, model, as_of=now)
+        if not live.get("ok"):
+            return live
+        metrics.extend(live.get("metrics") or [])
+    if wanted in {"history", "all"}:
+        history = getter(f"{history_base()}/metrics", 180.0)
+        if history.get("ok") is False or history.get("error"):
+            return {
+                "ok": False,
+                "error": history.get("error") or "history metric query failed",
+                "source": "iceberg",
+            }
+        metrics.extend(history.get("metrics") or [])
+    by_name = {row.get("name"): row.get("value") for row in metrics if row.get("ok")}
+    return {
+        "ok": True,
+        "source": "ossie",
+        "scope": wanted,
+        "ossieModel": sla["ossieModel"],
+        "freshnessSlaMs": sla["freshnessSlaMs"],
+        "metrics": metrics,
+        "values": by_name,
+        "evidence": (
+            f"sla_breach_count={by_name.get('sla_breach_count')} "
+            f"fleet_fresh_pct={by_name.get('fleet_fresh_pct')} "
+            f"from Ossie {sla['ossieModel']} metric SQL"
+        ),
+    }
+
+
+def city_metric(
+    name: str,
+    getter: HttpGet = http_get,
+) -> dict[str, Any]:
+    ossie = _ossie_module()
+    metric = ossie.find_metric(name)
+    if metric is None:
+        return {"ok": False, "error": f"unknown Ossie metric {name}"}
+    report = city_metrics(getter=getter, scope=metric["scope"])
+    if not report.get("ok"):
+        return report
+    for row in report.get("metrics") or []:
+        if row.get("name") == metric["name"]:
+            return {
+                "ok": bool(row.get("ok")),
+                "name": row.get("name"),
+                "value": row.get("value"),
+                "sql": row.get("sql"),
+                "dataset": row.get("dataset"),
+                "scope": row.get("scope"),
+                "ossieModel": report.get("ossieModel"),
+                "freshnessSlaMs": report.get("freshnessSlaMs"),
+                "evidence": (
+                    f"{row.get('name')}={row.get('value')} from Ossie "
+                    f"{report.get('ossieModel')} metric SQL"
+                ),
+                "error": row.get("error"),
+            }
+    return {"ok": False, "error": f"metric {name} was not evaluated"}
+
+
 def city_fleet_freshness(
     getter: HttpGet = http_get,
     now: datetime | None = None,
@@ -704,6 +803,20 @@ def city_fleet_freshness(
     dead = sum(1 for _camera, view in scored if view["freshness"] == "dead")
     sla = ossie_sla()
     worst = sorted(scored, key=lambda item: (item[1]["ageMs"] is None, -(item[1]["ageMs"] or 0)))
+    breach = stale + dead
+    pct = round(fresh / total, 4) if total else None
+    ossie = _ossie_module()
+    evaluated = None
+    if ossie.eval_enabled():
+        evaluated = city_metrics(getter=getter, scope="live", now=now)
+        if evaluated.get("ok"):
+            values = evaluated.get("values") or {}
+            if values.get("sla_breach_count") is not None:
+                breach = int(values["sla_breach_count"])
+            if values.get("fleet_fresh_pct") is not None:
+                pct = round(float(values["fleet_fresh_pct"]), 4)
+            if values.get("camera_count") is not None:
+                total = int(values["camera_count"])
     return {
         "ok": True,
         "source": "fluss",
@@ -711,14 +824,15 @@ def city_fleet_freshness(
         "fresh": fresh,
         "stale": stale,
         "dead": dead,
-        "sla_breach_count": stale + dead,
-        "fleet_fresh_pct": round(fresh / total, 4) if total else None,
+        "sla_breach_count": breach,
+        "fleet_fresh_pct": pct,
         "freshnessSlaMs": sla["freshnessSlaMs"],
         "staleFactor": sla["staleFactor"],
         "ossieModel": sla["ossieModel"],
+        "ossieEval": bool(evaluated and evaluated.get("ok")),
         "evidence": (
-            f"sla_breach_count={stale + dead} fleet_fresh_pct="
-            f"{(round(fresh / total, 4) if total else 0)} "
+            f"sla_breach_count={breach} fleet_fresh_pct="
+            f"{(pct if pct is not None else 0)} "
             f"SLA fresh≤{int(sla['freshnessSlaMs'])}ms from Ossie {sla['ossieModel']}"
         ),
         "worst": [_camera_brief(camera, view) for camera, view in worst[:WATCH_CAP]],
@@ -882,6 +996,36 @@ TOOL_SPECS: list[dict[str, Any]] = [
         "inputSchema": {"type": "object", "properties": {}},
     },
     {
+        "name": "city_metrics",
+        "description": (
+            "Evaluate the governed Ossie metrics. Live scope reads Fluss; "
+            "history scope reads Iceberg. Read-only."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "scope": {
+                    "type": "string",
+                    "description": "live, history, or all. Default live.",
+                },
+            },
+        },
+    },
+    {
+        "name": "city_metric",
+        "description": "Evaluate one governed Ossie metric by name. Read-only.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "name": {
+                    "type": "string",
+                    "description": "Metric name, for example sla_breach_count or fleet_fresh_pct",
+                },
+            },
+            "required": ["name"],
+        },
+    },
+    {
         "name": "city_fleet_freshness",
         "description": (
             "Count cameras against the Ossie freshness SLA and name the oldest "
@@ -997,6 +1141,10 @@ def _dispatch(name: str, args: dict[str, Any]) -> dict[str, Any]:
         return city_transit_state(str(args.get("line_id") or ""))
     if name == "city_road_watch":
         return city_road_watch()
+    if name == "city_metrics":
+        return city_metrics(scope=str(args.get("scope") or "live"))
+    if name == "city_metric":
+        return city_metric(str(args.get("name") or ""))
     if name == "city_fleet_freshness":
         return city_fleet_freshness()
     if name == "city_mobility_watch":

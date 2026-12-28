@@ -383,10 +383,11 @@ No Trino sidecar in this cut.
 `semantics/city-semantics.ossie.yaml` is the Apache Ossie 0.3.0.dev0 model over
 the Fluss current-state tables and Iceberg history tables. It declares the
 freshness SLA, corridor verdicts, and HITL audit metrics once. The agent
-detector, Mistral/ReAct drafting prompts, and console SLA strip all read that
-file. `./tools/validate-ossie.sh` runs the spec validator. Click the SLA clock
-on the board for the governance beat: the agent does not invent what *stale*
-means. No new containers.
+detector, Mistral/ReAct drafting prompts, console SLA strip, MCP, and pull
+agent evaluate that file. `freshness_sla_breach` uses `freshness_sla_ms()`.
+`./tools/validate-ossie.sh` runs the spec validator. Click the SLA clock
+on the board for the governance beat: the drawer shows live metric values
+from the same SQL MCP `city_metric` returns. No new containers.
 
 ---
 
@@ -625,8 +626,10 @@ freshness and the Ossie SLA. A rail line name, `line <id>`,
 or `bus <route>` calls `city_transit_state`. Three read-only scans sit on the
 same lookup sidecar. `city_road_watch` names closures with no camera within
 750 m, closures on a dead or stale camera, and roads with two or more dead
-cameras. `city_fleet_freshness` counts `sla_breach_count` and `fleet_fresh_pct`
-from `streamhouse_city` and names the five oldest cameras. `city_mobility_watch`
+cameras. `city_metrics` and `city_metric` evaluate the Ossie metric SQL.
+`city_fleet_freshness` cites those same `sla_breach_count` and `fleet_fresh_pct`
+values and names the five oldest cameras. `city_metric` stays off `/mcp/read`.
+`city_mobility_watch`
 lists empty and full docks, disrupted rail lines, and a short bus-diversion
 count. The console ROAD WATCH button calls `city_road_watch`. `approve` /
 `reject` plus an action id calls `agent_decide`, so the write still lands on
@@ -898,13 +901,9 @@ remain the runtimes that evaluate it. HITL stays the only write path.
 Ossie already owns the 10-minute freshness SLA and the agent `ai_context`.
 The YAML also declares seven metrics, three camera relationships, synonyms,
 and example questions. The highest-leverage next use is to evaluate those
-metrics: the SLA clock lists `camera_count`, `sla_breach_count`,
-`fleet_fresh_pct`, and the other metric names, and the board never computes
-those Ossie expressions. MCP `city_fleet_freshness` recomputes freshness in
-Python. Drive the strip, MCP, and pull agent from the same metric SQL so
-“SLA breach” stays one number. History queries are hand-written Iceberg SQL.
-The field `freshness_sla_breach` still hard-codes `600000` while the
-STREAMHOUSE extension holds `freshness_sla_ms`.
+metrics: the SLA clock, MCP, and pull agent now evaluate those Ossie
+expressions. History queries still have hand-written Iceberg SQL beside the
+governed metric path. Remaining Ossie work is 7.2–7.5.
 
 EU city programmes in 2026 buy a different proof. Living-in.EU MIMs Plus v9
 asks for open APIs, shared models, linked context, catalogued sharing,
@@ -926,16 +925,14 @@ that the Streamhouse is city-portable.
 
 ### 13.3 Ossie evaluation track
 
-**Highest-leverage next use: evaluate the metrics.** The SLA clock lists
-`camera_count`, `sla_breach_count`, `fleet_fresh_pct`, and the other metric
-names. The board never computes those Ossie expressions. MCP
-`city_fleet_freshness` recomputes freshness in Python. Drive the strip, MCP,
-and pull agent from the same metric SQL so “SLA breach” stays one number.
+**Highest-leverage next use: evaluate the metrics.** Phases 7.0 and 7.1
+landed that evaluation. The SLA clock, MCP, and pull agent share one metric
+SQL. Remaining Ossie work starts at 7.2.
 
 | Phase | Scope | Effort | Exit criteria |
 |---|---|---|---|
-| **7.0 — Evaluate declared metrics** | Compute `sla_breach_count`, `fleet_fresh_pct`, `pending_approval_count`, `extreme_dock_count`, `corridor_blocked_count`, and `approved_decision_count` from the YAML. Show live values on the SLA clock. Point MCP fleet freshness at those expressions. Add MCP `city_metric` | ½ d | SLA drawer shows live metric values. MCP and the pull agent cite the same `fleet_fresh_pct` as the board |
-| **7.1 — One SLA number** | Generate `freshness_sla_breach` and detector thresholds from `freshness_sla_ms` in the STREAMHOUSE extension. Drop the hard-coded `600000` in field SQL | ¼ d | A model-version bump of the SLA changes the detector, console, MCP, and YAML expression together |
+| **7.0 — Evaluate declared metrics** | **Implemented.** MCP evaluates live Ossie metrics on Fluss rows and history metrics through Iceberg SQL. The SLA drawer and fleet strip show those values. `city_fleet_freshness` cites the same `sla_breach_count` and `fleet_fresh_pct`. MCP `city_metric` is on `/mcp` and stays off `/mcp/read`. `OSSIE_EVAL=0` restores the name list and Python fleet counts | ½ d | SLA drawer shows live metric values. MCP and the pull agent cite the same `fleet_fresh_pct` as the board |
+| **7.1 — One SLA number** | **Implemented.** `freshness_sla_breach` uses `freshness_sla_ms()`. Detector, console, MCP, and metric SQL read `freshness_sla_ms` from the STREAMHOUSE extension, with `FRESHNESS_SLA_MS` as the process override | ¼ d | A model-version bump of the SLA changes the detector, console, MCP, and YAML expression together |
 | **7.2 — Widen the model** | Add Fluss datasets for disruption, weather, air, transit, appliance, incident, bus, and train. Govern the 3-minute GPS TTL, dock empty/full rule, air band, and vision capture age the same way freshness is governed | 1 d | Validator PASS. Those thresholds load from the YAML. Climate and mobility questions have governed fields |
 | **7.3 — History and chat from the model** | History post-mortem, camera replay, and HITL audit follow `observation_to_camera` and `audit_to_camera`. Pull agent and ask-city Skill resolve synonyms (`jamcams`, `sla compliance`) and the three `ai_context` example questions | ½ d | A History beat and a pull-agent answer resolve through Ossie names. Replay still does not write `jamcam.observations` |
 | **7.4 — Operator display metadata** | Add `display_name`, `group_labels`, and `desired_direction` for DUTY drawers: Capture age, Waiting at gate, fleet fresh up, breach count down | ¼ d | Operator SLA drawer uses Ossie labels. Presenter mode still shows the model name and version |
@@ -983,7 +980,7 @@ hourly AQI as the second-city backfill.
 
 ### 13.6 Ordering
 
-7.0 and 7.1 land first: metric evaluation and one SLA number. 7.2 widens the
+7.0 and 7.1 have landed: metric evaluation and one SLA number. 7.2 widens the
 model before 8.4 climate-ops tickets. 8.0 is the Helsinki decision gate
 before 8.1. 8.2 and 8.3 can follow 8.1 or run on London Fluss rows alone.
 8.7 waits until DATEX II v3 ingest is in the spike notes. Each phase ends

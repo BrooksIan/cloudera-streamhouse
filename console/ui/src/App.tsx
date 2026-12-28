@@ -9,6 +9,7 @@ import type {
   CityCorridorCase,
   CityTrain,
   RailLine,
+  OssieMetricReport,
   OssieSemantics,
   StateSnapshot,
 } from "@streamhouse/types";
@@ -73,6 +74,7 @@ export function App() {
   const [busRoute, setBusRoute] = useState<BusRoute | null>(null);
   const [busRouteStatus, setBusRouteStatus] = useState<"loading" | "missing" | "idle">("idle");
   const [semantics, setSemantics] = useState<OssieSemantics | null>(null);
+  const [ossieMetrics, setOssieMetrics] = useState<OssieMetricReport | null>(null);
   const toggleDrawer = (id: WatchDrawer) => {
     setDrawer((current) => (current === id ? null : id));
   };
@@ -95,10 +97,54 @@ export function App() {
         if (!cancelled && data) setSemantics(data);
       })
       .catch(() => undefined);
+    const loadMetrics = () => {
+      fetch("/api/metrics?scope=live")
+        .then((r) => (r.ok ? r.json() : null))
+        .then((data: OssieMetricReport | null) => {
+          if (cancelled || !data?.ok) return;
+          setOssieMetrics((current) => {
+            const history = (current?.metrics ?? []).filter((metric) => metric.scope === "history");
+            const historyValues = Object.fromEntries(
+              history.filter((metric) => metric.ok).map((metric) => [metric.name, metric.value]),
+            );
+            return {
+              ...data,
+              metrics: [...(data.metrics ?? []), ...history],
+              values: { ...(data.values ?? {}), ...historyValues },
+            };
+          });
+        })
+        .catch(() => undefined);
+    };
+    loadMetrics();
+    const timer = window.setInterval(loadMetrics, 30_000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, []);
+  useEffect(() => {
+    if (drawer !== "semantics") return;
+    let cancelled = false;
+    fetch("/api/metrics?scope=history")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data: OssieMetricReport | null) => {
+        if (cancelled || !data?.ok) return;
+        setOssieMetrics((current) => {
+          const live = (current?.metrics ?? []).filter((metric) => metric.scope !== "history");
+          return {
+            ...(current ?? data),
+            ok: true,
+            metrics: [...live, ...(data.metrics ?? [])],
+            values: { ...(current?.values ?? {}), ...(data.values ?? {}) },
+          };
+        });
+      })
+      .catch(() => undefined);
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [drawer]);
   useEffect(() => {
     let cancelled = false;
     fetch("/api/transit-geometry")
@@ -718,7 +764,21 @@ export function App() {
                     : (semantics?.instructions ??
                       "The agent and console share one freshness SLA definition.")}
                 </p>
-                {semantics?.metrics?.length ? (
+                {ossieMetrics?.metrics?.length ? (
+                  <ul className="semantics-metrics">
+                    {ossieMetrics.metrics.map((metric) => (
+                      <li key={metric.name}>
+                        <strong>{metric.name}</strong>
+                        {" = "}
+                        {metric.value === null || metric.value === undefined
+                          ? "—"
+                          : metric.name.endsWith("_pct")
+                            ? `${Math.round(Number(metric.value) * 1000) / 10}%`
+                            : String(metric.value)}
+                      </li>
+                    ))}
+                  </ul>
+                ) : semantics?.metrics?.length ? (
                   <p className="semantics-metrics">Metrics: {semantics.metrics.join(" · ")}</p>
                 ) : null}
               </div>
@@ -750,6 +810,7 @@ export function App() {
           disruptedRoads={(snapshot?.roadStatus ?? []).filter((road) => road.disrupted).length}
           pending={pendingCameraIds.length}
           operatorMode={operatorMode}
+          ossieMetrics={ossieMetrics}
         />
       </footer>
     </>

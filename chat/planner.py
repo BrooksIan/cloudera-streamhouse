@@ -20,6 +20,15 @@ NAMED_LINE_RE = re.compile(r"\b([a-z0-9][a-z0-9-]*)\s+line\b")
 LINE_WORD_RE = re.compile(r"\bline\s+([a-z0-9][a-z0-9-]*)\b")
 BUS_RE = re.compile(r"\bbus\s+(\d+[a-z]?)\b")
 LINE_STOP = {"blocked", "status", "service", "disrupted", "delay", "delays", "running"}
+METRIC_NAMES = (
+    "camera_count",
+    "sla_breach_count",
+    "extreme_dock_count",
+    "pending_approval_count",
+    "corridor_blocked_count",
+    "approved_decision_count",
+    "fleet_fresh_pct",
+)
 # Rail ids the ingest poller stores. Bus routes need an explicit "bus 214".
 RAIL_LINES = {
     "bakerloo", "central", "circle", "district", "hammersmith-city",
@@ -68,6 +77,10 @@ def plan(question: str) -> tuple[str, dict[str, Any], float] | dict[str, Any]:
         elif "14:05" in text:
             args["as_of"] = "14:05"
         return ("city_corridor_history", args, 180.0)
+    for metric in METRIC_NAMES:
+        if metric in lowered or metric.replace("_", " ") in lowered:
+            timeout = 180.0 if metric in {"corridor_blocked_count", "approved_decision_count"} else 90.0
+            return ("city_metric", {"name": metric}, timeout)
     if "pending" in lowered or "approval" in lowered:
         return ("agent_pending_actions", {}, 15.0)
     if "audit" in lowered or "approved this week" in lowered:
@@ -204,6 +217,43 @@ def render(tool: str, payload: dict[str, Any]) -> dict[str, Any]:
                 f"On a dead camera: {', '.join(watched) or 'none'}. "
                 f"Dead clusters: {clusters}.{cause}"
             ),
+            "payload": payload,
+        }
+    if tool == "city_metric":
+        evidence = str(payload.get("evidence") or "")
+        value = payload.get("value")
+        name = payload.get("name")
+        shown = (
+            f"{round(float(value) * 1000) / 10}%"
+            if isinstance(value, (int, float)) and str(name).endswith("_pct")
+            else str(value)
+        )
+        return {
+            "ok": True,
+            "tool": tool,
+            "answer": f"{name} is {shown}. {evidence}",
+            "name": name,
+            "value": value,
+            "ossieModel": payload.get("ossieModel"),
+            "evidence": evidence,
+            "citesOssie": "Ossie" in evidence and bool(payload.get("ossieModel")),
+            "payload": payload,
+        }
+    if tool == "city_metrics":
+        evidence = str(payload.get("evidence") or "")
+        values = payload.get("values") or {}
+        return {
+            "ok": True,
+            "tool": tool,
+            "answer": (
+                f"sla_breach_count={values.get('sla_breach_count')} "
+                f"fleet_fresh_pct={values.get('fleet_fresh_pct')}. {evidence}"
+            ),
+            "sla_breach_count": values.get("sla_breach_count"),
+            "fleet_fresh_pct": values.get("fleet_fresh_pct"),
+            "ossieModel": payload.get("ossieModel"),
+            "evidence": evidence,
+            "citesOssie": "Ossie" in evidence and bool(payload.get("ossieModel")),
             "payload": payload,
         }
     if tool == "city_fleet_freshness":

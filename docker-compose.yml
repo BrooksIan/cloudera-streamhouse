@@ -306,6 +306,8 @@ services:
     volumes:
       - flink-lib:/opt/flink/lib
       - ./iceberg/query:/query:ro
+      - ./agent:/agent:ro
+      - ./semantics:/semantics:ro
     command: ["python3", "/query/server.py"]
     environment:
       FLINK_PROPERTIES: "rest.address: flink-jobmanager\nrest.port: 8081"
