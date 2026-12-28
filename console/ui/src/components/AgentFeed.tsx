@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import type { AgentAction } from "@streamhouse/types";
-import { decide, injectIncident, setHitl } from "../api";
+import { askAudit, decide, injectIncident, setHitl, type McpAsk } from "../api";
+import { McpAnswer } from "./McpAnswer";
 import { DUTY_KINDS, dutyRank, loadOfficer, saveOfficer } from "../operatorMode";
 
 const KIND_LABEL: Record<string, string> = {
@@ -247,6 +248,8 @@ function AgentCard({
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [asking, setAsking] = useState(false);
+  const [audit, setAudit] = useState<McpAsk | null>(null);
   const named = officer.trim();
   const canDecide = !operatorMode || named.length > 0;
 
@@ -262,6 +265,12 @@ function AgentCard({
     }
   };
   const locate = () => onLocate(action.camera_id, action.kind, correlate(), evidencePoint(action.evidence) ?? undefined);
+
+  const ask = async () => {
+    setAsking(true);
+    setAudit(await askAudit(5));
+    setAsking(false);
+  };
 
   const gate = async (decision: "APPROVED" | "REJECTED") => {
     if (!canDecide) {
@@ -339,6 +348,23 @@ function AgentCard({
         <div className="actions" onClick={(e) => e.stopPropagation()}>
           <button disabled={busy || !canDecide} onClick={() => gate("APPROVED")}>Approve</button>
           <button className="ghost" disabled={busy || !canDecide} onClick={() => gate("REJECTED")}>Reject</button>
+          <button className="ghost" disabled={asking} onClick={() => void ask()}>
+            {asking ? "Asking…" : "Ask approval audit"}
+          </button>
+        </div>
+      )}
+      {audit && (
+        <div onClick={(e) => e.stopPropagation()}>
+          <McpAnswer
+            answer={audit}
+            summary={
+              audit.ok === false
+                ? ""
+                : (audit.rows ?? []).some((row) => row.camera_id === action.camera_id)
+                  ? `${audit.headline ?? "Approval audit"} · this camera is in the tail`
+                  : (audit.headline ?? `${audit.count ?? 0} approved decisions`)
+            }
+          />
         </div>
       )}
       {error && <div className="evidence error">{error}</div>}

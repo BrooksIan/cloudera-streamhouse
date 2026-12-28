@@ -234,6 +234,77 @@ export async function askCamera(cameraId: string): Promise<CameraAsk> {
   return body as CameraAsk;
 }
 
+export interface McpAsk {
+  ok?: boolean;
+  error?: string;
+  tool?: string;
+  headline?: string;
+  evidence?: string;
+  status?: string;
+  reason?: string | null;
+  common_name?: string;
+  line_name?: string;
+  bikes?: number | null;
+  empty_docks?: number | { common_name?: string; bikes?: number | null; total_docks?: number | null }[] | null;
+  count?: number;
+  total?: number;
+  sla_breach_count?: number;
+  fleet_fresh_pct?: number | null;
+  extreme_dock_count?: number;
+  rail?: { line_name?: string; status?: string }[];
+  bus_special_count?: number;
+  ossieDataset?: string;
+  governance?: { effect?: string; policy_id?: string; tags?: string[] };
+  rows?: { camera_id?: string; decision?: string; actor?: string; updated_ts?: string }[];
+  actions?: { action_id?: string; kind?: string; camera_id?: string }[];
+}
+
+async function readMcpAsk(path: string): Promise<McpAsk> {
+  const response = await fetch(path);
+  const body = await response.json().catch(() => ({}));
+  if (!response.ok && !body.error) return { ok: false, error: `HTTP ${response.status}` };
+  return body as McpAsk;
+}
+
+/** Read-only dock lookup. Same MCP tool an external host calls. */
+export async function askDock(dockId: string): Promise<McpAsk> {
+  return readMcpAsk(`/api/dock-ask/${encodeURIComponent(dockId)}`);
+}
+
+/** Read-only rail or bus line lookup. Same MCP tool an external host calls. */
+export async function askTransit(lineId: string): Promise<McpAsk> {
+  return readMcpAsk(`/api/transit-ask/${encodeURIComponent(lineId)}`);
+}
+
+/** Read-only corridor history. Same MCP tool an external host calls. */
+export async function askCorridor(segmentId?: string, asOf?: string): Promise<McpAsk> {
+  const params = new URLSearchParams();
+  if (segmentId) params.set("segment_id", segmentId);
+  if (asOf) params.set("as_of", asOf);
+  const query = params.toString() ? `?${params.toString()}` : "";
+  return readMcpAsk(`/api/corridor-ask${query}`);
+}
+
+/** Duty chip: cameras breaching the Ossie freshness SLA. */
+export async function askFleet(): Promise<McpAsk> {
+  return readMcpAsk("/api/fleet-ask");
+}
+
+/** Duty chip: empty docks and disrupted lines. */
+export async function askMobility(): Promise<McpAsk> {
+  return readMcpAsk("/api/mobility-ask");
+}
+
+/** Duty chip: tickets waiting at the HITL gate. */
+export async function askPending(): Promise<McpAsk> {
+  return readMcpAsk("/api/pending-ask");
+}
+
+/** Read-only approval audit. Same MCP tool an external host calls. */
+export async function askAudit(n = 5): Promise<McpAsk> {
+  return readMcpAsk(`/api/audit-ask?n=${encodeURIComponent(String(n))}`);
+}
+
 /** Flip the HITL enforcement gate. When off, arriving actions auto-execute. */
 export async function setHitl(
   enforced: boolean,

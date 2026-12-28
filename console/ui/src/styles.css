@@ -259,6 +259,39 @@ body {
 }
 .detail .ask:disabled { opacity: 0.6; cursor: wait; }
 .detail .ask-result { margin-top: 8px; font-size: 12px; color: var(--text-dim); }
+.mcp-ask {
+  margin-top: 8px;
+  width: 100%;
+  background: var(--accent);
+  color: #06121f;
+  border: 0;
+  border-radius: 4px;
+  padding: 6px 10px;
+  font: inherit;
+  cursor: pointer;
+}
+.mcp-ask:disabled { opacity: 0.6; cursor: wait; }
+.mcp-ask-result { margin-top: 8px; font-size: 12px; color: var(--text-dim); }
+.duty-chips {
+  flex: 1 1 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.duty-chip:disabled { opacity: 0.6; cursor: wait; }
+.duty-chips .mcp-ask-result { margin-top: 0; }
+.transit-lines { margin-top: 8px; }
+.transit-lines button {
+  font: inherit;
+  background: none;
+  border: none;
+  color: inherit;
+  cursor: pointer;
+  padding: 0;
+  text-align: left;
+}
+.transit-lines button.active { color: var(--accent); }
+.transit-line-detail { margin-top: 8px; }
 
 .feed {
   width: 380px;

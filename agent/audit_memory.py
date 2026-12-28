@@ -11,6 +11,8 @@ import hashlib
 import math
 import os
 import shutil
+import subprocess
+import sys
 import threading
 from typing import Any
 
@@ -82,11 +84,42 @@ def _ensure_persist_cap(path: str) -> None:
     # A 46G index filled the Docker disk and SIGSEGV'd the TaskManager.
     if not persist_over_cap(path):
         return
-    print("[ltm] persist dir exceeded cap; resetting", flush=True)
+    print("[ltm] persist dir exceeded cap; resetting")
     _drop_collection()
     _reset_persist(path)
     if persist_over_cap(path):
         raise RuntimeError("ltm persist still over cap after reset")
+
+
+def persist_opens(path: str) -> bool:
+    """Open Chroma in a child process so a native SIGSEGV cannot kill the worker."""
+    script = (
+        "import chromadb\n"
+        "from chromadb.config import Settings\n"
+        "client = chromadb.PersistentClient("
+        f"path={path!r}, settings=Settings(anonymized_telemetry=False))\n"
+        f"client.get_or_create_collection({COLLECTION!r}).count()\n"
+    )
+    try:
+        proc = subprocess.run(
+            [sys.executable, "-c", script],
+            capture_output=True,
+            timeout=20,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return proc.returncode == 0
+
+
+def _ensure_persist_opens(path: str) -> None:
+    if persist_opens(path):
+        return
+    print("[ltm] persist open failed; resetting")
+    _drop_collection()
+    _reset_persist(path)
+    if not persist_opens(path):
+        raise RuntimeError("ltm persist still fails after reset")
 
 
 def _collection():
@@ -96,6 +129,7 @@ def _collection():
     if _COLLECTION is not None and not persist_over_cap(path):
         return _COLLECTION
     _ensure_persist_cap(path)
+    _ensure_persist_opens(path)
     import chromadb
     from chromadb.config import Settings
 
@@ -150,7 +184,7 @@ def remember(record: dict[str, Any]) -> str | None:
             _trim(col)
             path = persist_dir()
             if persist_over_cap(path):
-                print("[ltm] persist dir exceeded cap; resetting", flush=True)
+                print("[ltm] persist dir exceeded cap; resetting")
                 _drop_collection()
                 _reset_persist(path)
         print(f"[ltm] remember {action_id}")

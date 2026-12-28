@@ -16,6 +16,7 @@ class Protocol(unittest.TestCase):
         assert reply is not None
         self.assertEqual(reply["result"]["protocolVersion"], "2024-11-05")
         self.assertIn("tools", reply["result"]["capabilities"])
+        self.assertIn("prompts", reply["result"]["capabilities"])
         self.assertEqual(reply["result"]["serverInfo"]["name"], "streamhouse-city")
 
     def test_initialized_notification_has_no_reply(self):
@@ -78,6 +79,44 @@ class Protocol(unittest.TestCase):
         payload = json.loads(denied["result"]["content"][0]["text"])
         self.assertFalse(payload["ok"])
         self.assertIn("read-only", payload["error"])
+
+    def test_prompts_list_duty_questions(self):
+        reply = protocol.handle_rpc({"jsonrpc": "2.0", "id": 6, "method": "prompts/list"})
+        assert reply is not None
+        prompts = {row["name"]: row for row in reply["result"]["prompts"]}
+        self.assertEqual(prompts["fleet-sla-breaches"]["tool"], "city_fleet_freshness")
+        self.assertEqual(prompts["empty-docks-disrupted-lines"]["tool"], "city_mobility_watch")
+        self.assertEqual(prompts["pending-approvals"]["tool"], "agent_pending_actions")
+        self.assertEqual(prompts["corridor-14-05"]["tool"], "city_corridor_history")
+        self.assertEqual(prompts["corridor-14-05"]["toolArguments"], {"as_of": "14:05"})
+        self.assertIn("Which cameras breach the freshness SLA right now?", prompts["fleet-sla-breaches"]["description"])
+
+    def test_prompts_get_corridor(self):
+        reply = protocol.handle_rpc({
+            "jsonrpc": "2.0",
+            "id": 7,
+            "method": "prompts/get",
+            "params": {"name": "corridor-14-05"},
+        })
+        assert reply is not None
+        self.assertEqual(reply["result"]["tool"], "city_corridor_history")
+        self.assertEqual(reply["result"]["toolArguments"], {"as_of": "14:05"})
+        text = reply["result"]["messages"][0]["content"]["text"]
+        self.assertIn("city_corridor_history", text)
+        self.assertIn("14:05", text)
+
+    def test_tools_call_unchanged_after_prompts(self):
+        with mock.patch("protocol.call_tool", return_value={"ok": True, "count": 2}):
+            reply = protocol.handle_rpc({
+                "jsonrpc": "2.0",
+                "id": 8,
+                "method": "tools/call",
+                "params": {"name": "agent_pending_actions", "arguments": {}},
+            })
+        assert reply is not None
+        payload = json.loads(reply["result"]["content"][0]["text"])
+        self.assertEqual(payload["count"], 2)
+        self.assertFalse(reply["result"]["isError"])
 
 
 if __name__ == "__main__":

@@ -1,4 +1,7 @@
+import { useEffect, useState } from "react";
 import type { CityCorridorCase } from "@streamhouse/types";
+import { askCorridor, type McpAsk } from "../api";
+import { McpAnswer } from "./McpAnswer";
 
 function flags(row: CityCorridorCase): string {
   const bits = [
@@ -24,6 +27,22 @@ export function CaseInbox({
   onCamera: (cameraId: string) => void;
 }) {
   const selected = cases.find((row) => row.case_id === selectedId) ?? null;
+  const [asking, setAsking] = useState(false);
+  const [answer, setAnswer] = useState<McpAsk | null>(null);
+
+  useEffect(() => {
+    setAnswer(null);
+  }, [selectedId]);
+
+  const ask = async () => {
+    if (!selected) return;
+    setAsking(true);
+    // Iceberg corridor history is keyed by appliance, not the watched-road
+    // case id. The post-mortem call still returns the governed MCP payload.
+    setAnswer(await askCorridor());
+    setAsking(false);
+  };
+
   return (
     <aside className="semantics-banner case-inbox">
       <p>
@@ -64,6 +83,15 @@ export function CaseInbox({
                 </li>
               ))}
             </ul>
+          )}
+          <button className="mcp-ask" disabled={asking} onClick={() => void ask()}>
+            {asking ? "Asking…" : "Ask about this corridor"}
+          </button>
+          {answer && (
+            <McpAnswer
+              answer={answer}
+              summary={answer.ok === false ? "" : (answer.headline ?? `${answer.count ?? 0} corridor verdicts`)}
+            />
           )}
           {selected.cameras.length > 0 && (
             <ul>

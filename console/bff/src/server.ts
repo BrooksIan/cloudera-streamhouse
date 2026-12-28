@@ -60,6 +60,7 @@ const IMAGE_CACHE_MS = Number(process.env.IMAGE_CACHE_MS ?? 30_000);
 const IMAGE_CACHE_MAX = Number(process.env.IMAGE_CACHE_MAX ?? 64);
 const MCP_URL = (process.env.MCP_URL ?? "").replace(/\/$/, "");
 const CAMERA_ID_RE = /^JamCams_[A-Za-z0-9._-]+$/;
+const ROW_ID_RE = /^[A-Za-z0-9._:-]+$/;
 const FLUSS_POLL_MS = Number(process.env.FLUSS_POLL_MS ?? 2000);
 const FLUSS_CHANGELOG_MS = Number(process.env.FLUSS_CHANGELOG_MS ?? 1000);
 const FLUSS_SERVE = (process.env.FLUSS_SERVE ?? "changelog").toLowerCase();
@@ -1198,6 +1199,108 @@ app.get("/api/camera-ask/:id", async (req, res) => {
   } catch (error) {
     res.status(502).json({ error: `camera ask failed: ${String(error).slice(0, 160)}` });
   }
+});
+
+/** One read-only MCP tools/call. The board uses this for the entity buttons
+ *  so a dock, line, corridor, or pending card sees the same payload and
+ *  governance stamp an MCP host sees. It does not approve or inject. */
+async function callMcpTool(
+  name: string,
+  args: Record<string, unknown>,
+  timeoutMs: number,
+): Promise<{ status: number; body: Record<string, unknown> }> {
+  if (!MCP_URL) {
+    return { status: 503, body: { ok: false, error: "MCP city tools are not enabled" } };
+  }
+  try {
+    const upstream = await fetch(MCP_URL, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json, text/event-stream",
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: { name, arguments: args },
+      }),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    const reply = await upstream.json() as {
+      result?: { content?: { text?: string }[] };
+    };
+    const text = reply.result?.content?.[0]?.text;
+    if (!text) return { status: 502, body: { ok: false, error: "MCP returned no tool result" } };
+    const payload = JSON.parse(text) as Record<string, unknown>;
+    return { status: payload.ok === false ? 422 : 200, body: payload };
+  } catch (error) {
+    return {
+      status: 502,
+      body: { ok: false, error: `${name} failed: ${String(error).slice(0, 160)}` },
+    };
+  }
+}
+
+app.get("/api/dock-ask/:id", async (req, res) => {
+  const dockId = req.params.id;
+  if (!ROW_ID_RE.test(dockId)) {
+    return res.status(400).json({ ok: false, error: "invalid dock_id" });
+  }
+  const reply = await callMcpTool("city_dock_state", { dock_id: dockId }, 20_000);
+  res.status(reply.status).json(reply.body);
+});
+
+app.get("/api/transit-ask/:id", async (req, res) => {
+  const lineId = req.params.id;
+  if (!ROW_ID_RE.test(lineId)) {
+    return res.status(400).json({ ok: false, error: "invalid line_id" });
+  }
+  const reply = await callMcpTool("city_transit_state", { line_id: lineId }, 20_000);
+  res.status(reply.status).json(reply.body);
+});
+
+app.get("/api/corridor-ask", async (req, res) => {
+  const segment = typeof req.query.segment_id === "string" ? req.query.segment_id.trim() : "";
+  const asOf = typeof req.query.as_of === "string" ? req.query.as_of.trim() : "";
+  if (segment && !ROW_ID_RE.test(segment)) {
+    return res.status(400).json({ ok: false, error: "invalid segment_id" });
+  }
+  const args: Record<string, unknown> = {};
+  if (segment) args.segment_id = segment;
+  if (asOf) args.as_of = asOf;
+  const reply = await callMcpTool("city_corridor_history", args, 180_000);
+  res.status(reply.status).json({ ...reply.body, tool: "city_corridor_history" });
+});
+
+app.get("/api/audit-ask", async (req, res) => {
+  const raw = typeof req.query.n === "string" ? Number(req.query.n) : 5;
+  const n = Number.isFinite(raw) ? Math.max(1, Math.min(80, Math.trunc(raw))) : 5;
+  const reply = await callMcpTool("agent_audit_tail", { n }, 180_000);
+  res.status(reply.status).json(reply.body);
+});
+
+/** Duty chips: one ask-city sentence, one MCP tool, no chat box. */
+async function sendDutyAsk(
+  res: Response,
+  tool: string,
+  args: Record<string, unknown>,
+  timeoutMs: number,
+) {
+  const reply = await callMcpTool(tool, args, timeoutMs);
+  res.status(reply.status).json({ ...reply.body, tool });
+}
+
+app.get("/api/fleet-ask", async (_req, res) => {
+  await sendDutyAsk(res, "city_fleet_freshness", {}, 90_000);
+});
+
+app.get("/api/mobility-ask", async (_req, res) => {
+  await sendDutyAsk(res, "city_mobility_watch", {}, 90_000);
+});
+
+app.get("/api/pending-ask", async (_req, res) => {
+  await sendDutyAsk(res, "agent_pending_actions", {}, 20_000);
 });
 
 /** Read-only road watch. Proxies MCP city_road_watch so the board can state

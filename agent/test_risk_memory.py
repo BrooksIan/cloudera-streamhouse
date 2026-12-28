@@ -117,6 +117,9 @@ class AuditMemoryTest(unittest.TestCase):
         self.assertEqual(hit["action_id"], "act-past")
         self.assertIn("APPROVED", hit["note"])
 
+    def test_persist_opens_on_empty_dir(self):
+        self.assertTrue(audit_memory.persist_opens(self._dir.name))
+
     def test_trim_keeps_collection_card_sized(self):
         previous = audit_memory.MAX_NOTES
         audit_memory.MAX_NOTES = 2

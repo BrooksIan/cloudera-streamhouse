@@ -30,6 +30,7 @@ import { TransitWatch } from "./components/TransitWatch";
 import { AirWatch } from "./components/AirWatch";
 import { RoadStatusWatch } from "./components/RoadStatusWatch";
 import { CaseInbox } from "./components/CaseInbox";
+import { DutyChips } from "./components/DutyChips";
 import { askRoadWatch, fetchBusRoute, useConsoleState, type BusRoute, type RoadWatchReport } from "./api";
 import { camerasAlongPath, responsePath } from "./response";
 import { DUTY_LAYERS, ALL_LAYERS, loadMapLayers, saveMapLayers, type MapLayerState } from "./mapLayers";
@@ -581,6 +582,7 @@ export function App() {
         >
           {operatorMode ? "YESTERDAY" : "HISTORY"}
         </button>
+        <DutyChips />
       </header>
       <div className="main">
         <div className="map-panel">

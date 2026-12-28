@@ -1,7 +1,8 @@
-"""Minimal MCP JSON-RPC surface: initialize, tools/list, tools/call.
+"""Minimal MCP JSON-RPC surface: initialize, tools/list, tools/call, prompts.
 
 Stdlib only. Streamable HTTP and stdio share this dispatcher so any MCP host
-can list the city tools and call them.
+can list the city tools and call them. prompts/list offers the ask-city
+duty questions with the tool name and arguments.
 """
 
 from __future__ import annotations
@@ -22,6 +23,80 @@ READ_TOOL_NAMES = frozenset({
     "agent_pending_actions",
     "agent_audit_tail",
 })
+
+# Ask-city duty questions. Each prompt names one tool and the arguments
+# the pull agent already uses for that sentence.
+PROMPT_SPECS = (
+    {
+        "name": "fleet-sla-breaches",
+        "description": (
+            "Which cameras breach the freshness SLA right now? "
+            "Call city_fleet_freshness with {}."
+        ),
+        "tool": "city_fleet_freshness",
+        "arguments": {},
+    },
+    {
+        "name": "empty-docks-disrupted-lines",
+        "description": (
+            "Which docks are empty and which lines are disrupted? "
+            "Call city_mobility_watch with {}."
+        ),
+        "tool": "city_mobility_watch",
+        "arguments": {},
+    },
+    {
+        "name": "pending-approvals",
+        "description": (
+            "Which actions are waiting at PENDING_APPROVAL? "
+            "Call agent_pending_actions with {}."
+        ),
+        "tool": "agent_pending_actions",
+        "arguments": {},
+    },
+    {
+        "name": "corridor-14-05",
+        "description": (
+            "Why was the corridor blocked at 14:05? "
+            "Call city_corridor_history with {\"as_of\": \"14:05\"}."
+        ),
+        "tool": "city_corridor_history",
+        "arguments": {"as_of": "14:05"},
+    },
+)
+
+
+def _prompt_list() -> list[dict[str, Any]]:
+    return [
+        {
+            "name": spec["name"],
+            "description": spec["description"],
+            "arguments": [],
+            "tool": spec["tool"],
+            "toolArguments": spec["arguments"],
+        }
+        for spec in PROMPT_SPECS
+    ]
+
+
+def _prompt_get(name: str) -> dict[str, Any] | None:
+    spec = next((row for row in PROMPT_SPECS if row["name"] == name), None)
+    if spec is None:
+        return None
+    args = json.dumps(spec["arguments"], separators=(",", ":"))
+    text = (
+        f"{spec['description']} "
+        f"Use tools/call name={spec['tool']} arguments={args}."
+    )
+    return {
+        "description": spec["description"],
+        "messages": [{
+            "role": "user",
+            "content": {"type": "text", "text": text},
+        }],
+        "tool": spec["tool"],
+        "toolArguments": spec["arguments"],
+    }
 
 
 def _result(req_id: Any, result: dict[str, Any]) -> dict[str, Any]:
@@ -57,7 +132,10 @@ def handle_rpc(message: dict[str, Any], read_only: bool = False) -> dict[str, An
         version = requested if requested in PROTOCOL_VERSIONS else PROTOCOL_VERSIONS[0]
         return _result(req_id, {
             "protocolVersion": version,
-            "capabilities": {"tools": {"listChanged": False}},
+            "capabilities": {
+                "tools": {"listChanged": False},
+                "prompts": {"listChanged": False},
+            },
             "serverInfo": SERVER_INFO,
             "instructions": (
                 "Streamhouse city tools. Reads come from Fluss lookups and "
@@ -84,9 +162,16 @@ def handle_rpc(message: dict[str, Any], read_only: bool = False) -> dict[str, An
             }))
         payload = call_tool(name, arguments)
         return _result(req_id, _tool_result(payload))
-    if method in ("resources/list", "prompts/list"):
-        key = "resources" if method.startswith("resources") else "prompts"
-        return _result(req_id, {key: []})
+    if method == "resources/list":
+        return _result(req_id, {"resources": []})
+    if method == "prompts/list":
+        return _result(req_id, {"prompts": _prompt_list()})
+    if method == "prompts/get":
+        name = str((params or {}).get("name") or "")
+        prompt = _prompt_get(name)
+        if prompt is None:
+            return _error(req_id, -32602, f"unknown prompt: {name}")
+        return _result(req_id, prompt)
     return _error(req_id, -32601, f"method not found: {method}")
 
 
