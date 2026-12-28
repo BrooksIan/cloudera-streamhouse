@@ -247,7 +247,7 @@ body {
 .detail .kv { display: flex; justify-content: space-between; margin: 4px 0; }
 .detail .kv .k { color: var(--text-dim); }
 .detail .ask {
-  margin-top: 10px;
+  margin-top: 8px;
   width: 100%;
   background: var(--accent);
   color: #06121f;
@@ -280,6 +280,49 @@ body {
 }
 .duty-chip:disabled { opacity: 0.6; cursor: wait; }
 .duty-chips .mcp-ask-result { margin-top: 0; }
+.tool-inspector { display: flex; flex-direction: column; gap: 10px; }
+.tool-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.tool-pick {
+  font: inherit;
+  background: none;
+  border: 1px solid var(--panel-edge);
+  color: inherit;
+  border-radius: 4px;
+  padding: 4px 8px;
+  cursor: pointer;
+}
+.tool-pick.active { color: var(--accent); border-color: var(--accent); }
+.tool-detail p { margin: 0 0 8px; color: var(--text-dim); }
+.tool-arg {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 8px;
+  font-size: 12px;
+}
+.tool-arg input, .tool-arg select {
+  font: inherit;
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--panel-edge);
+  border-radius: 4px;
+  padding: 6px 8px;
+}
+.tool-json {
+  margin: 8px 0 0;
+  max-height: 280px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-size: 11px;
+}
 .transit-lines { margin-top: 8px; }
 .transit-lines button {
   font: inherit;

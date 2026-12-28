@@ -31,6 +31,7 @@ import { AirWatch } from "./components/AirWatch";
 import { RoadStatusWatch } from "./components/RoadStatusWatch";
 import { CaseInbox } from "./components/CaseInbox";
 import { DutyChips } from "./components/DutyChips";
+import { ToolInspector } from "./components/ToolInspector";
 import { askRoadWatch, fetchBusRoute, useConsoleState, type BusRoute, type RoadWatchReport } from "./api";
 import { camerasAlongPath, responsePath } from "./response";
 import { DUTY_LAYERS, ALL_LAYERS, loadMapLayers, saveMapLayers, type MapLayerState } from "./mapLayers";
@@ -40,7 +41,7 @@ import {
   type BoardMode,
 } from "./operatorMode";
 
-type WatchDrawer = "air" | "cases" | "roads" | "transit" | "roadWatch" | "history" | "semantics";
+type WatchDrawer = "air" | "cases" | "roads" | "transit" | "roadWatch" | "history" | "semantics" | "tools";
 
 /** Max pulsing rings on the map: the N most-stale pending breaches. */
 const MAP_PENDING_CAP = 25;
@@ -582,6 +583,13 @@ export function App() {
         >
           {operatorMode ? "YESTERDAY" : "HISTORY"}
         </button>
+        <button
+          className={`history-toggle ${drawer === "tools" ? "active" : ""}`}
+          onClick={() => toggleDrawer("tools")}
+          title="List MCP tools, call a read tool, and read the governance stamp"
+        >
+          TOOLS
+        </button>
         <DutyChips />
       </header>
       <div className="main">
@@ -801,6 +809,7 @@ export function App() {
                 operatorMode={operatorMode}
               />
             )}
+            {drawer === "tools" && <ToolInspector />}
           </aside>
         ) : (
           <aside className="feed">
@@ -835,6 +844,7 @@ function drawerTitle(drawer: WatchDrawer, operatorMode: boolean): string {
   if (drawer === "transit") return "Transit";
   if (drawer === "roadWatch") return "Road watch";
   if (drawer === "history") return operatorMode ? "Yesterday" : "History";
+  if (drawer === "tools") return "MCP tools";
   return operatorMode ? "Freshness limit" : "Governed semantics";
 }
 

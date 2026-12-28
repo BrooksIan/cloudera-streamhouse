@@ -1280,6 +1280,18 @@ app.get("/api/audit-ask", async (req, res) => {
   res.status(reply.status).json(reply.body);
 });
 
+/** Replay yesterday for one camera. Proxies MCP city_camera_replay so the
+ *  camera panel publishes the same replay-freshness proposal an MCP host
+ *  would. The live camera PK row stays on the current capture. */
+app.post("/api/camera-replay/:id", async (req, res) => {
+  const cameraId = req.params.id;
+  if (!CAMERA_ID_RE.test(cameraId)) {
+    return res.status(400).json({ ok: false, error: "invalid camera_id" });
+  }
+  const reply = await callMcpTool("city_camera_replay", { camera_id: cameraId }, 360_000);
+  res.status(reply.status).json({ ...reply.body, tool: "city_camera_replay" });
+});
+
 /** Duty chips: one ask-city sentence, one MCP tool, no chat box. */
 async function sendDutyAsk(
   res: Response,
@@ -1301,6 +1313,91 @@ app.get("/api/mobility-ask", async (_req, res) => {
 
 app.get("/api/pending-ask", async (_req, res) => {
   await sendDutyAsk(res, "agent_pending_actions", {}, 20_000);
+});
+
+const TOOL_NAME_RE = /^[a-z][a-z0-9_]*$/;
+const INSPECTOR_BLOCKED = new Set(["agent_decide", "city_camera_replay"]);
+const HISTORY_TOOLS = new Set([
+  "city_camera_history",
+  "city_corridor_history",
+  "agent_audit_tail",
+  "city_metrics",
+]);
+
+async function mcpRpc(
+  method: string,
+  params: Record<string, unknown>,
+  timeoutMs: number,
+): Promise<{ status: number; body: Record<string, unknown> }> {
+  if (!MCP_URL) {
+    return { status: 503, body: { ok: false, error: "MCP city tools are not enabled" } };
+  }
+  try {
+    const upstream = await fetch(MCP_URL, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json, text/event-stream",
+      },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    const reply = await upstream.json() as {
+      result?: Record<string, unknown>;
+      error?: { message?: string };
+    };
+    if (reply.error) {
+      return { status: 502, body: { ok: false, error: reply.error.message ?? "MCP error" } };
+    }
+    return { status: 200, body: reply.result ?? {} };
+  } catch (error) {
+    return {
+      status: 502,
+      body: { ok: false, error: `${method} failed: ${String(error).slice(0, 160)}` },
+    };
+  }
+}
+
+/** Inspector catalog. Same tools/list an MCP host sees. */
+app.get("/api/mcp/tools", async (_req, res) => {
+  const reply = await mcpRpc("tools/list", {}, 20_000);
+  if (reply.status !== 200) {
+    res.status(reply.status).json(reply.body);
+    return;
+  }
+  const tools = Array.isArray(reply.body.tools) ? reply.body.tools : [];
+  res.json({ ok: true, tools });
+});
+
+/** Inspector call. Read tools only. Approve and reject stay on the HITL card. */
+app.post("/api/mcp/call", async (req, res) => {
+  const name = typeof req.body?.name === "string" ? req.body.name.trim() : "";
+  const args = req.body?.arguments;
+  if (!TOOL_NAME_RE.test(name)) {
+    res.status(400).json({ ok: false, error: "invalid tool name" });
+    return;
+  }
+  if (args !== undefined && (typeof args !== "object" || args === null || Array.isArray(args))) {
+    res.status(400).json({ ok: false, error: "arguments must be an object" });
+    return;
+  }
+  if (name === "agent_decide") {
+    res.status(403).json({
+      ok: false,
+      error: "Approve and reject stay on the HITL card",
+    });
+    return;
+  }
+  if (INSPECTOR_BLOCKED.has(name)) {
+    res.status(403).json({
+      ok: false,
+      error: `${name} is not callable from the inspector`,
+    });
+    return;
+  }
+  const timeoutMs = HISTORY_TOOLS.has(name) ? 180_000 : 90_000;
+  const reply = await callMcpTool(name, (args ?? {}) as Record<string, unknown>, timeoutMs);
+  res.status(reply.status).json({ ...reply.body, tool: name });
 });
 
 /** Read-only road watch. Proxies MCP city_road_watch so the board can state

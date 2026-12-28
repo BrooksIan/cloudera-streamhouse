@@ -254,6 +254,12 @@ export interface McpAsk {
   rail?: { line_name?: string; status?: string }[];
   bus_special_count?: number;
   ossieDataset?: string;
+  camera_id?: string;
+  freshness?: string;
+  replay_day?: string;
+  action_id?: string;
+  published?: boolean;
+  write_path?: string;
   governance?: { effect?: string; policy_id?: string; tags?: string[] };
   rows?: { camera_id?: string; decision?: string; actor?: string; updated_ts?: string }[];
   actions?: { action_id?: string; kind?: string; camera_id?: string }[];
@@ -303,6 +309,53 @@ export async function askPending(): Promise<McpAsk> {
 /** Read-only approval audit. Same MCP tool an external host calls. */
 export async function askAudit(n = 5): Promise<McpAsk> {
   return readMcpAsk(`/api/audit-ask?n=${encodeURIComponent(String(n))}`);
+}
+
+/** Replay yesterday for one camera. Same MCP tool the pull agent calls. */
+export async function replayCamera(cameraId: string): Promise<McpAsk> {
+  const response = await fetch(`/api/camera-replay/${encodeURIComponent(cameraId)}`, {
+    method: "POST",
+  });
+  const body = await response.json().catch(() => ({}));
+  if (!response.ok && !body.error) return { ok: false, error: `HTTP ${response.status}` };
+  return body as McpAsk;
+}
+
+export interface McpToolSpec {
+  name: string;
+  description?: string;
+  inputSchema?: {
+    type?: string;
+    properties?: Record<string, { type?: string; description?: string }>;
+    required?: string[];
+  };
+}
+
+/** MCP tools/list for the board inspector. */
+export async function listMcpTools(): Promise<McpToolSpec[]> {
+  const response = await fetch("/api/mcp/tools");
+  const body = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    throw new Error(typeof body.error === "string" ? body.error : `HTTP ${response.status}`);
+  }
+  return Array.isArray(body.tools) ? body.tools as McpToolSpec[] : [];
+}
+
+/** Read-only inspector call. Same MCP tools/call an external host uses. */
+export async function callMcpTool(
+  name: string,
+  args: Record<string, unknown>,
+): Promise<Record<string, unknown>> {
+  const response = await fetch("/api/mcp/call", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name, arguments: args }),
+  });
+  const body = await response.json().catch(() => ({}));
+  if (!response.ok && body.ok !== false && !body.error) {
+    return { ok: false, error: `HTTP ${response.status}` };
+  }
+  return body as Record<string, unknown>;
 }
 
 /** Flip the HITL enforcement gate. When off, arriving actions auto-execute. */

@@ -885,12 +885,11 @@ stack. The flags above restore each Fluss-profile change on its own.
 
 **Status:** In progress · **Owner:** Ian Brooks · **Created:** 27 December 2026
 
-Phases 0–6, Ossie 7.0–7.5, MCP 9.0–9.2, the pull agent, and the Flink Agents pack
+Phases 0–6, Ossie 7.0–7.5, MCP 9.0–9.4, the pull agent, and the Flink Agents pack
 are in the demo. London already serves live current state, HITL, Iceberg
 history, and a governed freshness SLA. The remaining work uses that stack in
-three tracks: a second EU city plus the Living-in.EU / NAPCORE standards sit
-on the same Kafka, Fluss, Iceberg, MCP, and HITL path, and the board opens
-the MCP tools it does not call yet.
+two tracks: a second EU city plus the Living-in.EU / NAPCORE standards sit
+on the same Kafka, Fluss, Iceberg, MCP, and HITL path.
 
 London stays the default board. `CITY=london` keeps TfL and BODS ingest.
 Ossie stays a YAML specification. Fluss, Iceberg SQL, MCP, and the console
@@ -955,8 +954,11 @@ audit** (`agent_audit_tail`). Duty chips ask the same four sentences the
 pull agent already maps to one tool: SLA breaches (`city_fleet_freshness`),
 empty docks and disrupted lines (`city_mobility_watch`), pending approvals
 (`agent_pending_actions`), and the corridor at 14:05 (`city_corridor_history`).
-The remaining tools are reachable from an MCP host, `./tools/mcp-call.sh`,
-and `./tools/ask-city.sh`. `prompts/list` returns the four duty questions
+**TOOLS** lists `tools/list`, takes the typed arguments for the selected
+tool, and shows the JSON plus the governance stamp. The camera panel
+gains **Replay yesterday**, which calls `city_camera_replay`. The same
+tools remain reachable from an MCP host, `./tools/mcp-call.sh`, and
+`./tools/ask-city.sh`. `prompts/list` returns the four duty questions
 with the tool name and arguments. `resources/list` stays empty.
 
 These phases keep one tool per click. They do not add a free-text box, and
@@ -970,12 +972,12 @@ the push-agent subset and still refuses `agent_decide` and
 | **9.0 — Entity MCP buttons** | **Implemented.** Dock, open rail line, corridor, and pending card each get one read-only button in the same pattern as **Ask about this camera**. Tools: `city_dock_state`, `city_transit_state`, `city_corridor_history`, `agent_audit_tail`. Each answer shows the governance stamp. Corridor ask calls `city_corridor_history` with no `segment_id`, because that history key is an appliance id | ½ d | Opening a dock, a line, a corridor, and a pending card returns that MCP payload. The rest of the board keeps serving if MCP is down |
 | **9.1 — Duty question chips** | **Implemented.** Chips for the ask-city questions already mapped to one tool: cameras breaching the SLA (`city_fleet_freshness`), empty docks and disrupted lines (`city_mobility_watch`), pending approvals (`agent_pending_actions`), corridor at 14:05 (`city_corridor_history`). No chat box | ½ d | Each chip returns the same tool the pull agent chooses for that sentence |
 | **9.2 — MCP prompts** | **Implemented.** `prompts/list` returns those ask-city questions with the tool name and arguments. A desktop host can offer them without the operator learning tool names | ¼ d | `prompts/list` on `:8092/mcp` includes the fleet, mobility, pending, and 14:05 prompts. `tools/call` behaviour is unchanged |
-| **9.3 — Tool inspector** | A board page lists `tools/list`, takes the typed arguments for the selected tool, and shows the JSON plus the governance stamp. `agent_decide` stays behind the existing Approve/Reject card | 1 d | An operator can call a read tool from the inspector and see the stamp. Approve and reject still go through the HITL card |
-| **9.4 — Replay yesterday** | The camera panel gains **Replay yesterday**, which calls `city_camera_replay`. The proposal enters `agent.replay`. The live camera PK row stays on the current capture | ½ d | One replay card appears. `jamcam.observations` is unchanged |
+| **9.3 — Tool inspector** | **Implemented.** **TOOLS** lists `tools/list`, takes the typed arguments for the selected tool, and shows the JSON plus the governance stamp. `agent_decide` stays behind the existing Approve/Reject card. `city_camera_replay` stays off the inspector; the camera panel owns that button | 1 d | An operator can call a read tool from the inspector and see the stamp. Approve and reject still go through the HITL card |
+| **9.4 — Replay yesterday** | **Implemented.** The camera panel gains **Replay yesterday**, which calls `city_camera_replay`. The proposal enters `agent.replay`. The live camera PK row stays on the current capture | ½ d | One replay card appears. `jamcam.observations` is unchanged |
 
 **MCP-surface rollback:** the new buttons and chips are read-only proxies.
 Removing them returns the board to the three MCP calls it has now. Prompts
-are additive. Replay stays off the camera panel until 9.4 lands.
+are additive. Replay stays off the inspector.
 
 ### 13.5 EU smart-city track
 
@@ -1018,6 +1020,8 @@ hourly AQI as the second-city backfill.
 - Click a duty chip for SLA breaches, empty docks, pending approvals, or the
   14:05 corridor.
 - From Cursor or Claude, pick an MCP prompt instead of naming the tool.
+- Open **TOOLS**, call a read tool with typed arguments, and read the JSON
+  plus the governance stamp.
 - Replay yesterday from the camera panel and watch one proposal enter
   `agent.replay` while the live capture stays put.
 
@@ -1027,12 +1031,11 @@ hourly AQI as the second-city backfill.
 history and chat names, operator labels, and the Iceberg BI beat. 9.0 has
 landed: dock, rail line, corridor, and pending-card MCP buttons. 9.1 has
 landed: duty chips for SLA breaches, empty docks, pending approvals, and the
-14:05 corridor. 9.2 has landed: MCP prompts for those same questions. 8.4
-climate-ops tickets can cite the 7.2 air and weather fields. 9.3 can land
-on the London board before the EU track, and it follows 9.0 so the inspector
-uses the same stamp.
-9.4 is the only MCP-surface phase that publishes a proposal for the Flink
-agent. 8.0 is the Helsinki decision gate before 8.1. 8.2 and 8.3 can follow
+14:05 corridor. 9.2 has landed: MCP prompts for those same questions. 9.3
+has landed: the board tool inspector. 9.4 has landed: Replay yesterday on
+the camera panel. 8.4 climate-ops tickets can cite the 7.2 air and weather
+fields. 9.4 is the only MCP-surface phase that publishes a proposal for
+the Flink agent. 8.0 is the Helsinki decision gate before 8.1. 8.2 and 8.3 can follow
 8.1 or run on London Fluss rows alone. 8.7 waits until DATEX II v3 ingest is
 in the spike notes. Each phase ends with `e2e-check.sh` PASS on
 `CITY=london`, HITL approve/reject unchanged, and a keyless run that still
