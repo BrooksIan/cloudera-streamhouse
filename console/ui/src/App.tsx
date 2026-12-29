@@ -34,7 +34,7 @@ import { DutyChips } from "./components/DutyChips";
 import { ToolInspector } from "./components/ToolInspector";
 import { askRoadWatch, fetchBusRoute, useConsoleState, type BusRoute, type RoadWatchReport } from "./api";
 import { camerasAlongPath, responsePath } from "./response";
-import { DUTY_LAYERS, ALL_LAYERS, loadMapLayers, saveMapLayers, type MapLayerState } from "./mapLayers";
+import { DUTY_LAYERS, ALL_LAYERS, PRESENTER_LAYERS, loadMapLayers, saveMapLayers, type MapLayerState } from "./mapLayers";
 import {
   loadBoardMode,
   saveBoardMode,
@@ -69,7 +69,7 @@ export function App() {
   const [boardMode, setBoardMode] = useState<BoardMode>(() => loadBoardMode());
   const operatorMode = boardMode === "operator";
   const [mapLayers, setMapLayers] = useState<MapLayerState>(() =>
-    loadMapLayers(loadBoardMode() === "operator" ? DUTY_LAYERS : ALL_LAYERS),
+    loadMapLayers(loadBoardMode() === "operator" ? DUTY_LAYERS : PRESENTER_LAYERS),
   );
   const [roadWatchLoading, setRoadWatchLoading] = useState(false);
   const [roadWatch, setRoadWatch] = useState<RoadWatchReport | null>(null);
@@ -87,7 +87,7 @@ export function App() {
   const switchBoardMode = (next: BoardMode) => {
     setBoardMode(next);
     saveBoardMode(next);
-    const layers = next === "operator" ? DUTY_LAYERS : ALL_LAYERS;
+    const layers = next === "operator" ? DUTY_LAYERS : PRESENTER_LAYERS;
     setMapLayers({ ...layers, cameraFreshness: { ...layers.cameraFreshness } });
     saveMapLayers(layers);
   };

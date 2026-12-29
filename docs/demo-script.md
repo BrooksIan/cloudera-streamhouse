@@ -38,10 +38,10 @@ Record only when all of these are true:
 - **SLA** clock reads `Ossie streamhouse_city`
 - Header shows **ASK** chips: **SLA breaches**, **Empty docks**, **Pending approvals**, **Corridor 14:05**
 - Header shows **TOOLS**
-- **BUSES** is in the thousands and purple clusters reach outer London
 - Agent feed has at least one **PENDING_APPROVAL** card, preferably **INFRA FAULT · MULTI-DOMAIN**
 - Browser zoom 100%, window about 1440×900 or 1920×1080, bookmarks bar hidden
-- Map layers on **ALL**, watch drawer closed, no leftover camera or incident panel
+- Buses hidden: **BUSES** chip dimmed, no purple bus clusters on the map
+- Watch drawer closed, no leftover camera or incident panel
 
 If every camera is **DEAD** and capture age is hours old, stop. The current-state job is not serving fresh JamCam rows. Do not record that board.
 
@@ -71,9 +71,9 @@ Do not flip **HITL GATE** to AUTO-EXECUTE. Do not bounce Flink during the take.
 
 **Do:** Open [http://localhost:8200](http://localhost:8200). Pause on the full board. Move the cursor across the header groups **DUTY**, **MOBILITY**, **AIR**, then the **ASK** chips.
 
-**Say:** This is the city current-state board. Cameras, buses, docks, roadworks, rail, air, and fire appliances share one map. The numbers are live. Nothing here is a nightly refresh.
+**Say:** This is the city current-state board. Cameras, docks, roadworks, rail, air, and fire appliances share one map. The numbers are live. Nothing here is a nightly refresh.
 
-**Hold:** 15s on the map at city zoom. Point at camera clusters, then bus clusters, then the freshness strip.
+**Hold:** 15s on the map at city zoom. Point at camera clusters, then the freshness strip.
 
 **Say:** Freshness is a governed SLA: a camera is fresh only if its last capture is within ten minutes. The strip is the fleet view of that SLA. Fleet percent fresh and SLA breaches are the Ossie metrics `fleet_fresh_pct` and `sla_breach_count`.
 
@@ -87,13 +87,9 @@ Do not flip **HITL GATE** to AUTO-EXECUTE. Do not bounce Flink during the take.
 
 ### 2. Map as the operating picture (1:30–2:20)
 
-**Do:** Click **DUTY**. Pause. Click **MOBILITY**. Pause. Click **ALL**.
+**Do:** Click **DUTY**. Pause. Click **MOBILITY**. Pause. Click **PRESENTER** so the recording picture returns, with buses still hidden.
 
 **Say:** Duty hides the mobility layers and keeps stale cameras, works, and fire. Mobility does the reverse. The officer chooses the picture; the stream stays the same.
-
-**Do:** Click the **BUSES** chip to hide buses, then click it again to restore them. Hover a bus cluster, then zoom into central London until individual buses appear. Click one bus so the route draws. Close the panel.
-
-**Say:** Buses are live GPS across Greater London. At city zoom they cluster. Open one vehicle and the board draws that line only.
 
 **Do:** Click **LAYERS**, uncheck **Bike docks**, check it again, close the panel.
 
@@ -179,7 +175,7 @@ Do not flip **HITL GATE** to AUTO-EXECUTE. Do not bounce Flink during the take.
 
 ### 9. Close (10:40–11:20)
 
-**Do:** Close panels. Return to the full map on **ALL**. Hold on **● LIVE** and **HITL GATE: ENFORCED**.
+**Do:** Close panels. Return to the full map on **PRESENTER**, buses still hidden. Hold on **● LIVE** and **HITL GATE: ENFORCED**.
 
 **Say:** Capture, transport, transform, govern, serve. Current state is the product. The agent works on that state. The human decision is itself an event. The same topology maps onto Cloudera Flow Management, Streams Messaging, Streaming Analytics, Iceberg, and SDX. This recording is the local blueprint of that path.
 
@@ -189,26 +185,93 @@ Do not flip **HITL GATE** to AUTO-EXECUTE. Do not bounce Flink during the take.
 
 ## Short cut (3 min)
 
-1. **0:00–0:25** Board at city zoom.  
-   **Say:** Live London current state: cameras, buses, docks, works, and rail on one governed stream. The strip is the Ossie fleet freshness.
+Speak the **Say** lines. Point at the **On screen** items while you talk. Read every number, camera name, works distance, and call sign off the board. Do not invent them.
 
-2. **0:25–0:50** Click **CASES**, open one corridor, close.  
-   **Say:** A disrupted road becomes one duty case, with works and cameras joined.
+Value arc for this cut: one live city picture, one duty case from many feeds, one correlated ticket, a human gate, a fire on the same map, and an approval trail in Iceberg.
 
-3. **0:50–1:30** **INFRA FAULT** + **PENDING ONLY**, open one card, fly to the camera.  
-   **Say:** A stale camera next to roadworks becomes one infrastructure ticket, with the evidence on the card.
+### 1. Live board (0:00–0:25)
 
-4. **1:30–1:55** **Approve**.  
-   **Say:** The agent proposes. A human decision on the stream is what executes.
+**On screen:** Title **STREAMHOUSE · CITY CURRENT-STATE BOARD**. **PRESENTER** selected. **● LIVE**. SLA clock `fresh ≤ 10 min · Ossie streamhouse_city`. Map at city zoom: camera clusters, dock squares, works, rail, fire triangles. Buses hidden. Bottom strip: **fleet % fresh**, **p95 staleness**, **SLA breaches**, **fleet size**, **newest capture age**, **open cases**, **disrupted roads**, **pending rings**. Right rail: **Agent activity · HITL gates**, **INJECT INCIDENT**, **HITL GATE: ENFORCED**.
 
-5. **1:55–2:25** **INJECT INCIDENT**. If a fire from earlier is already returning, click that truck instead.  
-   **Say:** The nearest appliance takes the route. When the fire is out, the incident clears and the truck returns to station.
+**Do:** Hold on the full board. Move the cursor across the map, then the freshness strip, then **HITL GATE: ENFORCED**.
 
-6. **2:25–2:45** **HISTORY** → **Approval audit**. Skip if the query is still running after 15 seconds.  
-   **Say:** The approval trail is an Iceberg query, not a slide.
+**Say:** This is live London, not a nightly dashboard. Cameras, docks, roadworks, rail, and fire share one current-state map. A camera is fresh only if its last capture is within ten minutes. The strip is that SLA for the whole fleet: percent fresh, breach count, newest capture age. The agent on the right is already watching this state. Every consequential action waits at the human gate.
 
-7. **2:45–3:00** Back to the map.  
-   **Say:** Current state, a Flink agent, and a human gate. That is the Streamhouse.
+**Hold:** 8s on the map and strip.
+
+**Value:** The audience sees one operating picture. Current state is the product. Freshness is governed. The agent and the human gate sit on the same board as the city.
+
+### 2. Duty case (0:25–0:50)
+
+**On screen:** Header chip **CASES** with the open-case count. Drawer **Duty cases**. Each row is a watched road, severity, fresh-camera count, and works count. Opening a case fits the corridor on the map. Detail shows camera count, dead cameras, linked works with severity, and the corridor cameras with freshness.
+
+**Do:** Click **CASES**. Open one disrupted road, for example **A40**. Let the map zoom the corridor. Point at the joined works and cameras. Close the drawer.
+
+**Say:** When a watched road leaves Good, the board opens one duty case. The case joins nearby works and the cameras that can see that corridor. A case with no fresh camera is blind. The officer does not hunt three screens for one road.
+
+**Hold:** 6s on the zoomed corridor.
+
+**Value:** Disruption, works, and cameras become one case. The map zooms to the road the officer actually has to work.
+
+### 3. One fault, one ticket (0:50–1:30)
+
+**On screen:** Feed chips **INFRA FAULT** and **PENDING ONLY**. Card title **INFRA FAULT · MULTI-DOMAIN**. Camera name with ⌖. Line **stale by N min vs 10 min SLA**. **Trace Log** with tools such as `lookup_camera` and `lookup_disruption`. Governance stamp **ALLOW city-current-read**. Recommendation naming nearby works and a TIMS reference. Status **PENDING_APPROVAL**. **Approve** and **Reject**. Map flies to the camera. Camera panel: still, **state**, **capture age**, **available**. Pulsing rings mark pending breaches.
+
+**Do:** Click **INFRA FAULT**, then **PENDING ONLY**. Open one multi-domain card. Click the camera name so the map flies in. Point at stale age, works distance, Trace Log, and the recommendation. Leave the camera panel open through Approve, or close it if it covers the card.
+
+**Say:** A stale camera is not always a camera fault. This card is the Flink agent reading live current state. The frame is past the ten-minute SLA, and roadworks sit a few hundred metres away. The agent raises one infrastructure ticket, with the evidence on the card: how stale, which works, which lookups it ran. The recommendation is a proposal. It is not an action.
+
+**Hold:** 8s on the card and the zoomed camera.
+
+**Value:** Correlation beats three separate dispatches. The audience sees the evidence, the tools, and the governance stamp. The ticket waits for a person.
+
+### 4. Human gate (1:30–1:55)
+
+**On screen:** **HITL GATE: ENFORCED**. **Approve** on the same card. After the click, status moves to **EXECUTED**, or the card leaves the pending filter. Pending rings on the map drop for that camera.
+
+**Do:** Click **Approve** once. Wait. Do not click twice. If the card is still **PENDING_APPROVAL** after five seconds, wait again and keep talking. Do not click Approve a second time.
+
+**Say:** Approve writes a human decision onto the stream. The executor acts only on that event. Reject is recorded and never acted on. The gate is in the data plane, not only on the button. The agent cannot approve itself.
+
+**Hold:** 6s on the executed card or the updated feed.
+
+**Value:** The audience sees that a proposal is not a dispatch. The human decision is itself an event.
+
+### 5. Fire corridor (1:55–2:25)
+
+**On screen:** **INJECT INCIDENT**, then **DISPATCHING…**. A red incident ring on the map. A fire triangle with a call sign. Incident or appliance panel: **assigned**, **status**, **route** reading **driving route drawn**. The map fits the route. JamCam stills along the path when a fresh camera is within 750 m. If a truck is already returning, its panel shows **returning to station**.
+
+**Do:** Close leftover panels. If a fire from earlier is already returning, click that truck and zoom the route home. Otherwise click **INJECT INCIDENT**. Wait for the route. Open the incident or the assigned appliance. Read the call sign and station off the panel. If no route appears after 15 seconds, stay on the map, narrate the open incident, and go to History.
+
+**Say:** Injecting an incident assigns the nearest appliance and draws the driving route on the same city map. The agent checks the corridor the truck is committing to. When the fire is out, the incident clears and the truck returns to station. If this fire is still open, the appliance is on scene.
+
+**Hold:** 6s on the route.
+
+**Value:** Emergency response uses the same current-state board as cameras and works. The audience sees assign, route, and the live corridor, not a separate CAD screen.
+
+### 6. Approval audit (2:25–2:45)
+
+**On screen:** **HISTORY** drawer. Lead line: **Iceberg time-travel over Flink SQL. The live board still reads Fluss.** Button **Approval audit**. Result: question, headline, **Ossie audit_to_camera**, table columns `action_id`, `camera_id`, `decision`, `actor`, `outcome`, `updated_ts`.
+
+**Do:** Close the fire panel. Click **HISTORY**, then **Approval audit**. If rows appear, point at the newest decision, actor, and timestamp. If the panel is still **Querying…** after 15 seconds, close it and skip to the close.
+
+**Say:** The live board reads Fluss current state. History is Iceberg. This audit asks what the officer approved. The answer is a query over the lake, not a slide and not a reconstruction from logs. The decision we just made is an event that can be read back.
+
+**Hold:** 6s on the table if it returns.
+
+**Value:** Accountability is queryable. Current state and history are two serving paths on the same city.
+
+### 7. Close (2:45–3:00)
+
+**On screen:** Full map, city zoom, **PRESENTER**, buses hidden, **● LIVE**, **HITL GATE: ENFORCED**, freshness strip still moving.
+
+**Do:** Close drawers. Return to the map. Hold on LIVE and the gate.
+
+**Say:** Current state, a Flink agent, and a human gate. Capture, govern, serve. That is the Streamhouse.
+
+**Hold:** 6s on the board. Cut.
+
+**Value:** Leave the audience with the three things the tool is for: live city state, an agent that proposes from that state, and a human decision that executes.
 
 ---
 

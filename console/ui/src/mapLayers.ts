@@ -52,6 +52,14 @@ export const ALL_LAYERS: MapLayerState = {
   responseRoute: true,
 };
 
+/** Recording picture: every city layer except live buses, which crowd city zoom. */
+export const PRESENTER_LAYERS: MapLayerState = {
+  ...ALL_LAYERS,
+  cameraFreshness: { ...ALL_FRESHNESS },
+  buses: false,
+  busRoute: false,
+};
+
 export const DUTY_LAYERS: MapLayerState = {
   cameras: true,
   cameraFreshness: { fresh: false, stale: true, dead: true },
